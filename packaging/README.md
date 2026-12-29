@@ -19,7 +19,18 @@ From the WhatsBlood root, with `build/FioUI`, `build/fiod`, `build/fio`, `build/
 
 ## Disk image
 
-Run `./scripts/local dmg` on Apple silicon. The [packager](../qa/dmg.py) stages only WhatsBlood.app and an Applications shortcut. It mounts the image read-only, copies the app to a new folder, ejects the disk, verifies the copy’s signature and checks the sample through the bundled launcher. The finished files are `build/WhatsBlood.dmg` and `build/WhatsBlood.dmg.sha256`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/screenshots/installer-dark.png">
+  <img src="../docs/screenshots/installer-light.png" width="600" alt="Drag WhatsBlood from the left to the Applications folder on the right.">
+</picture>
+
+AppKit previews with the [light icon](../docs/screenshots/installer-light.png) and [dark icon](../docs/screenshots/installer-dark.png). The Finder background is the same in both appearances.
+
+Run `./scripts/local dmg` on Apple silicon to create `build/WhatsBlood.dmg` and `build/WhatsBlood.dmg.sha256`. The first run uses pip to install [three hash-pinned build tools](dmg/requirements.txt) under `.tools/dmg/`. They stay out of the app and disk image.
+
+The [packager](../qa/dmg.py) uses dmgbuild to set the Finder window size and icon positions without opening Finder. The [background renderer](dmg/background.m) draws the Soft focus gradient, white cursor trail and drag instruction at 1× and 2×. Finder supplies the two interactive items and their labels. Keep the window and artwork dimensions in sync when changing the layout.
+
+Before packaging, the renderer reopens both PNGs and checks their dimensions, the background opacity at the corner and the white cursor nearest Applications. The build mounts the image read-only and checks the background, volume icon, Finder settings, app and Applications shortcut. It copies the app to a new folder, ejects the disk, verifies the copy’s signature and checks the sample through the bundled launcher before replacing the previous download.
 
 The disk image installs the app by drag and drop. To install the app and command-line tools together, use the [Homebrew tap](https://github.com/jravolio/homebrew-tap). The tap uses the portable Mac and Linux kits below, checks their SHA-256 digests and tests the installed commands outside the checkout.
 

@@ -111,8 +111,13 @@ scenes: binaries seed
 matrix: binaries seed
 	$(PYTHON) qa/desktop.py matrix
 
-dmg: bundle
-	$(PYTHON) qa/dmg.py
+.tools/dmg/.ready: packaging/dmg/requirements.txt
+	$(PYTHON) -m pip --disable-pip-version-check install --only-binary=:all: --require-hashes \
+		--target .tools/dmg --upgrade -r $<
+	touch $@
+
+dmg: bundle .tools/dmg/.ready
+	PYTHONPATH=.tools/dmg $(PYTHON) qa/dmg.py
 
 dist: bundle
 	$(PYTHON) qa/distribution.py
