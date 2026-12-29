@@ -19,7 +19,9 @@ Before schema changes, the engine checks the seed tables, required columns and f
 
 ## Build and test
 
-From `engine/`:
+Run `./scripts/setup` from the project root first. The engine embeds SQLite 3.55.0 with FTS5 enabled and loadable extensions disabled. Older system libraries can reject the search triggers when `trusted_schema` is off. [SQLite 3.44](https://www.sqlite.org/releaselog/3_44_0.html) added support for this combination. The engine keeps that protection on and uses the existing archive format.
+
+From `engine/`, run the following commands.
 
 ```sh
 ../scripts/blood build fiod.main -o ../build/fiod
@@ -38,7 +40,7 @@ python3 tests/test_fiod.py    # drives build/fiod; FIOD=PATH picks another binar
 | `store.blood` | every query and transaction; the only code that touches the archive |
 | `search.blood` | what a person typed to an FTS5 expression of literal words, and how titles compare |
 | `wire.blood` | request and response shapes, error codes, field limits |
-| `sqlite.blood` | the system SQLite binding |
+| `sqlite.blood` | the embedded SQLite binding |
 
 ## Behavior beyond the contract
 

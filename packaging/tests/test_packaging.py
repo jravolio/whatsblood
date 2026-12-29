@@ -231,6 +231,8 @@ class Bundle(Case):
             linked = run('/usr/bin/otool', '-L', contents / name).stdout.split('\n')[1:]
             for line in filter(None, linked):
                 self.assertRegex(line.strip(), r'^(/usr/lib/|/System/Library/)')
+                if name == 'Helpers/fiod':
+                    self.assertNotIn('/libsqlite3', line, 'macOS 15 SQLite rejects the search triggers')
         self.assertEqual(identifiers['MacOS/FioUI'], identifiers['MacOS/WhatsBlood'])
         self.assertEqual(len(set(identifiers.values())), 4)
 

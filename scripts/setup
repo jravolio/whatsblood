@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the pinned compiler under this checkout only. Never change the user's PATH.
+# Keep the compiler and the engine's SQLite source local to this checkout.
 set -eu
 cd "$(dirname "$0")/.."
 version=0.0.25
@@ -13,14 +13,17 @@ case "$(uname -sm)" in
         archive_sha=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 ;;
     *) echo "Use an Apple silicon Mac for WhatsBlood, or Linux x86_64 for headless tests." >&2; exit 1 ;;
 esac
-if [ ! -x "$dir/blood" ]; then
+sqlite=engine/.deps/sqlite3.c
+if [ ! -x "$dir/blood" ] || [ ! -f "$sqlite" ]; then
     mkdir -p .tools
     temp=$(mktemp -d "$PWD/.tools/setup.XXXXXX")
     trap 'rm -rf -- "$temp"' EXIT
+fi
+fetch() {
+    curl --retry 2 --connect-timeout 20 --max-time 300 --proto '=https' --proto-redir '=https' -fsSL "$1" -o "$temp/$2"
+}
+if [ ! -x "$dir/blood" ]; then
     artifact="blood-$version-$platform.tar.gz"
-    fetch() {
-        curl --retry 2 --connect-timeout 20 --max-time 300 --proto '=https' --proto-redir '=https' -fsSL "$1" -o "$temp/$2"
-    }
     # Use the installer from the same release. The website serves a moving version.
     fetch https://raw.githubusercontent.com/anomalyco/blood/427981f4d5a53da52eaa1f70b75170bd23c2de46/tools/install/install.sh install.sh
     (cd "$temp"; printf '%s  install.sh\n' 274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3 | shasum -a 256 -c -)
@@ -31,3 +34,13 @@ if [ ! -x "$dir/blood" ]; then
 fi
 test "$(cat "$dir/.archive-sha256")" = "$archive_sha"
 "$dir/blood" --version
+
+# SQLite before 3.44 rejects the search triggers with trusted_schema disabled.
+if [ ! -f "$sqlite" ]; then
+    fetch https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip sqlite.zip
+    (cd "$temp"; printf '%s  sqlite.zip\n' c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782 | shasum -a 256 -c -)
+    unzip -p "$temp/sqlite.zip" sqlite-amalgamation-3550000/sqlite3.c > "$temp/sqlite3.c"
+    mkdir -p engine/.deps
+    mv "$temp/sqlite3.c" "$sqlite"
+fi
+printf '%s  %s\n' d16663a4682aed21b2e595c68d94758b94c1efba655636093cf18f12b4c1df5a "$sqlite" | shasum -a 256 -c -

@@ -1,4 +1,4 @@
-/// System SQLite, bound directly: the few C entry points the engine needs, behind a connection and
+/// Embedded SQLite, bound directly: the few C entry points the engine needs, behind a connection and
 /// a statement that never hand a C pointer to the rest of the program.
 namespace fiod
 

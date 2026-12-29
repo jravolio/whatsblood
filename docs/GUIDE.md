@@ -35,7 +35,7 @@ From a source checkout on Linux x86_64, build the Blood engine, agent CLI and sy
 ```sh
 sudo apt-get update
 sudo apt-get install -y git make curl ca-certificates python3 libdigest-sha-perl \
-  clang-18 lld-18 libclang-rt-18-dev libsqlite3-dev
+  clang-18 lld-18 libclang-rt-18-dev unzip
 export PATH="/usr/lib/llvm-18/bin:$PATH"
 export BLOOD_CC=/usr/bin/clang-18
 ```
@@ -107,7 +107,7 @@ Agent queries cannot mark chats read, select a conversation, read unfinished hum
 
 Run `BLOOD_NO_VERDICT_CACHE=1 ./scripts/local portable` on either platform. On Linux this exercises both the compiled client and the source launcher. The full test, UI, signing and distribution targets require Apple silicon and macOS.
 
-The Mac build uses the macOS command-line developer tools, Python 3, the system SQLite and Blood 0.0.25. Setup installs the pinned compiler under this checkout and verifies the download. The first app build or test run also fetches the ten dependencies in [the desktop lockfile](../desktop/package.lock) and verifies them with Blood in frozen mode. This step needs internet access on a fresh machine. The packaged app needs no downloads.
+The Mac build uses the macOS command-line developer tools and Python 3. On both platforms, setup verifies Blood 0.0.25 and the [SQLite 3.55.0 source](https://www.sqlite.org/releaselog/3_55_0.html). It keeps the compiler in `.tools/` and SQLite in `engine/.deps/`. The first app build or test run also fetches the ten dependencies in [the desktop lockfile](../desktop/package.lock) and verifies them with Blood in frozen mode. This step needs internet access on a fresh machine. The packaged app needs no downloads.
 
 ```sh
 ./scripts/local bundle

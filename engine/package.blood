@@ -5,6 +5,9 @@ Package {
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock]
     ffi: Ffi {
         symbols: ["sqlite3_*", "memcpy"]
-        common: Link { libs: ["sqlite3"] }
+        common: Link {
+            c_sources: [".deps/sqlite3.c"]
+            c_flags: ["-DSQLITE_ENABLE_FTS5", "-DSQLITE_OMIT_LOAD_EXTENSION"]
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 This local build runs without a screen. It has 100,000 invented messages. It has no WhatsApp account or network transport. No personal data belongs here.
 
-Use a trusted Linux account. The launchers need /usr/bin/python3 with SQLite, Linux process descriptors, /proc, glibc and libsqlite3.so.0 with FTS5. This copy was tested on Ubuntu 24.04 x86_64. There is no installation step or service at login.
+Use a trusted Linux account. The launchers need /usr/bin/python3 with SQLite, Linux process descriptors, /proc and glibc. The engine includes its own SQLite with full-text search. This copy was tested on Ubuntu 24.04 x86_64. There is no installation step or service at login.
 
 ## One request
 

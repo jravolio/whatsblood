@@ -27,7 +27,7 @@ An agent can look up a voice note and suggest a reply while you keep typing. It 
 
 ## Run on Mac
 
-Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools and Python 3. The first build downloads Blood 0.0.25 into the checkout and checks its SHA-256.
+Use an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools and Python 3. The first build downloads Blood 0.0.25 and the SQLite 3.55.0 source into the checkout and verifies both downloads.
 
 ```sh
 git clone https://github.com/jravolio/whatsblood.git

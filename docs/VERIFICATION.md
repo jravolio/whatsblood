@@ -4,9 +4,15 @@
 
 Checked on December 29, 2026 with Blood 0.0.25. All chats, recordings and file offers were synthetic. No personal accounts, live microphone input or network delivery were involved.
 
+### Search on older systems
+
+The macOS 15 runner initially failed 87 of 95 engine tests. Linking the previous engine to SQLite 3.43.2 on Linux reproduced the same 87 failures. SQLite rejected the search triggers with `trusted_schema` disabled. [SQLite 3.44](https://www.sqlite.org/releaselog/3_44_0.html) added support for FTS5 in those triggers.
+
+The engine now embeds SQLite 3.55.0. With 3.43.2 still on the host, all 95 engine tests, 30 engine process tests and 67 live scenarios passed. These included edits, rollback, searches by three readers and a restart. The archive format and `trusted_schema=OFF` setting are unchanged.
+
 ### Linux x86_64
 
-The Ubuntu 24.04 build passed the portable suite with the Blood verdict cache disabled. The installer also ran from an empty toolchain folder and verified both the pinned installer and compiler.
+The Ubuntu 24.04 build passed the portable suite with the Blood verdict cache disabled. A build with an empty home directory verified the installer, compiler and SQLite source. Two builds produced identical Linux archives. Setup also worked offline with a populated cache and refused a modified SQLite source file.
 
 | Check | Result |
 | --- | --- |
@@ -17,11 +23,11 @@ The Ubuntu 24.04 build passed the portable suite with the Blood verdict cache di
 | Linux launcher | 14 tests passed from source and again from the extracted kit. |
 | Native helpers | Endpoint ownership, preference file I/O and the thumbnail queue passed. |
 
-[Three readers](../qa/archive.py) compared ten fields on every available message with SQLite over 1,022 pages. They checked **99,360 messages in 63 chats**. Of the other 640 rows, 481 were deleted and 159 were in the restricted chat. Unread counts and the change sequence stayed the same. The direct client took 1.83 seconds. Reusing a running engine through `./wblood --once` took 9.96 seconds for the same work.
+[Three readers](../qa/archive.py) compared ten fields on every available message with SQLite over 1,022 pages. They checked **99,360 messages in 63 chats**. Of the other 640 rows, 481 were deleted and 159 were in the restricted chat. Unread counts and the change sequence stayed the same. The direct client took 1.74 seconds. Reusing a running engine through `./wblood --once` took 10.63 seconds for the same work.
 
 [Eight competing attempts](../qa/once.py) using three distinct keys created three proposals. After a forced stop, the [headless test](../qa/headless.py) recovered the same archive, applied an approval once and refused the duplicate. The new `wblood` command and the earlier `fio` command opened the same store. The [README example](../README.md#try-the-cli) also ran against the extracted package in a directory with spaces and non-ASCII characters. Three watchers used separate checkpoints and saw a new event without its draft body.
 
-In a separate [benchmark](../qa/bench.py), each of three clients ran 128 searches against a warm engine. Across 384 samples, median latency was 1.032 ms and the 95th percentile was 3.850 ms. The highest engine resident memory sample was 18,516 KiB. The timing includes starting the compiled CLI. It excludes the window and a cold engine startup. These measurements describe this machine and the sample data.
+In a separate [benchmark](../qa/bench.py), each of three clients ran 128 searches against a warm engine. Across 384 samples, median latency was 1.394 ms and the 95th percentile was 3.959 ms. The highest engine resident memory sample was 18,656 KiB. The timing includes starting the compiled CLI. It excludes the window and a cold engine startup. These measurements describe this machine and the sample data.
 
 The extracted kit passed 31 shell examples from its quick start, CLI reference and agent guide. The example watches used a two-second timeout. Three independent watch clients resumed after a restart with no duplicate events in that run. A crash between writing output and saving the checkpoint can still lead to replay.
 
@@ -41,11 +47,11 @@ The Mac suite ran on an M3 Pro with macOS 27.3.1. The minimum build target is ma
 
 The [startup regression test](../packaging/tests/test_packaging.py) stopped the engine between creation of its two sockets. The old supervisor left the first socket behind in all three attempts. The corrected supervisor cleaned it up, and 48 consecutive rapid restart tests passed under load.
 
-After the CLI examples changed, the full test suite and packaging ran again. All six examples from the extracted kit's `wblood --help` worked with an active session and again with `--once`. The screenshots, 16-configuration matrix and upgrade results come from the preceding build. The renderer, engine and supervisor were byte-identical across the two packages.
+Before the SQLite change, all six examples from the extracted Mac kit's `wblood --help` worked with an active session and again with `--once`. The screenshots and 16-configuration matrix also come from that testing round.
 
 The signed app passed verification after extraction and relocation. The Linux and Mac seed databases matched row for row across chats, messages, drafts and events. The app uses an ad hoc signature and has no Apple notarization. macOS may warn about downloaded copies.
 
-The Mac checks ran offscreen. A person dragging a file from Finder, pasting from the system clipboard, recording with a real microphone or listening through speakers remains untested. So do other Mac models and OS versions. The sample transcripts are supplied with the fixtures.
+The Mac checks ran offscreen. A person dragging a file from Finder, pasting from the system clipboard, recording with a real microphone or listening through speakers remains untested. Only the M3 Pro ran the full native suite. The sample transcripts are supplied with the fixtures.
 
 ### Reproduce
 
