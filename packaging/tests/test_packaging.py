@@ -66,6 +66,7 @@ def make_root(path):
     build = root / 'build'
     build.mkdir(parents=True)
     shutil.copytree(PACKAGING, root / 'packaging')
+    shutil.copyfile(PACKAGING.parent / 'LICENSE', root / 'LICENSE')
     notices = root / '.tools/blood/toolchains/v0.0.25'
     notices.mkdir(parents=True)
     for name in ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt'):
@@ -223,7 +224,9 @@ class Bundle(Case):
             'Resources/Fio.icns', 'Resources/FioDark.icns', 'Resources/Assets.car', 'Resources/Contacts.png',
             'Resources/seed.sqlite', 'Resources/voice.wav', 'Resources/Notices/LICENSE',
             'Resources/Notices/THIRD-PARTY-NOTICES.md', 'Resources/Notices/UNICODE-LICENSE.txt',
-            '_CodeSignature/CodeResources']))
+            'Resources/Notices/WhatsBlood-LICENSE.txt', '_CodeSignature/CodeResources']))
+        self.assertEqual((contents / 'Resources/Notices/WhatsBlood-LICENSE.txt').read_bytes(),
+                         (PACKAGING.parent / 'LICENSE').read_bytes())
         self.assertEqual(run('/usr/bin/codesign', '--verify', '--strict', '--deep', self.app).returncode, 0)
         identifiers = {}
         for name in ('MacOS/WhatsBlood', 'MacOS/FioUI', 'Helpers/fio', 'Helpers/fiod', 'Helpers/fio-supervisor'):
@@ -308,6 +311,11 @@ class Bundle(Case):
         with (root / 'build/FioUI').open('ab') as f:
             f.write(b'trailing data that codesign refuses')
         self.rejected(root, 'signing failed')
+
+    def test_rejects_missing_app_license(self):
+        root = self.fixture()
+        (root / 'LICENSE').unlink()
+        self.rejected(root, 'missing WhatsBlood license')
 
     def test_rejects_missing_notices(self):
         root = self.fixture()

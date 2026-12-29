@@ -38,7 +38,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Check Blood projects and build the signed local app
+      - name: Build and test the signed app and disk image
         run: |
-          make check bundle
+          make check dmg
           /usr/bin/python3 -B qa/once.py
+          ./packaging/tests/run.sh
+      - name: Save the verified Mac download
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: WhatsBlood-macOS
+          path: |
+            build/WhatsBlood.dmg
+            build/WhatsBlood.dmg.sha256
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error

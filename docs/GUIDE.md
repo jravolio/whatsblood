@@ -8,7 +8,13 @@ See the [test report](VERIFICATION.md) for platform checks and known limits. See
 
 ## Try it on Mac
 
-On an Apple silicon Mac running macOS 15 or later, build with `./scripts/local bundle` and open `build/WhatsBlood.app`. In the unpacked kit, open `WhatsBlood.app` and keep `wblood` beside it. The app is signed ad hoc for local testing and has no Apple notarization. No login, installation or background service is required.
+WhatsBlood runs on Apple silicon with macOS 15 or later. Pick one installation method.
+
+- **App only.** Open the [disk image](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood.dmg), drag WhatsBlood to Applications, eject the disk and open WhatsBlood from Applications.
+- **App and agent commands.** Run `brew install --cask jravolio/tap/whatsblood`. This installs the app in Applications and puts `wblood` and `wblood-headless` on your PATH. Quit and move aside any existing copy of WhatsBlood.app first.
+- **Portable kit.** Unzip the [Mac kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-macOS-arm64.zip). Open WhatsBlood.app and keep `wblood` beside it.
+
+The app is signed ad hoc for local testing and has no Apple notarization. Gatekeeper may block downloaded copies. See [Apple’s guidance](https://support.apple.com/en-us/102445) or [build locally](#build-and-verify). There is no login or service at startup.
 
 On macOS 26 or later, open [System Settings → Appearance → Icon & widget style](https://support.apple.com/guide/mac-help/change-appearance-settings-mchlp1225/26/mac/26). Choose **Dark** and then **Auto** to follow the system appearance. On macOS 15, Finder shows the light icon and the running Dock icon follows the WhatsBlood window theme.
 
@@ -16,7 +22,7 @@ To run `wblood` from any directory, open a terminal in the checkout or unpacked 
 
 Upgrading from Fio? Finish any edits and quit the previous copy first. Then open the new app. The old `./fio` command still works. The internal file locations and `FIO_*` environment variables are unchanged. It reuses the same archive, saved editors and pending proposals. In a portable kit, use the included `wblood` executable so the CLI and app versions match.
 
-From the repository root or the unpacked kit, try a search with the app closed.
+Try a search with the app closed. The examples use a built checkout or portable kit. With Homebrew, replace `./wblood` with `wblood` and `./scripts/headless` with `wblood-headless` from any folder.
 
 ```sh
 ./wblood --once status
@@ -31,6 +37,8 @@ A one-shot command reuses WhatsBlood if it is open. Otherwise it starts the engi
 A bare `./wblood` command needs an active session. Use it for long-running work such as `./wblood watch --checkpoint "$HOME/.fio-travel.seq" --timeout 60`. Give each agent its own checkpoint. The [agent guide](AGENT.md) shows how to select a recipient, read a conversation, propose a reply and recover after an interrupted request.
 
 ## Work without a window on Linux
+
+Run `brew install jravolio/tap/wblood` or unpack the [portable Linux CLI](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-CLI-linux-x86_64.tar.gz). Both require x86_64, `/usr/bin/python3` with SQLite, glibc and `/proc`. Try `wblood --once status` after Homebrew installation or `./wblood --once status` in the extracted folder.
 
 From a source checkout on Linux x86_64, build the Blood engine, agent CLI and synthetic archive. The launcher uses the Python 3 standard library, Linux process descriptors and private Unix sockets. On Ubuntu 24.04, install the build dependencies if needed. These commands use the distribution's Clang and LLD 18.
 
@@ -107,17 +115,27 @@ Agent queries cannot mark chats read, select a conversation, read unfinished hum
 
 ## Build and verify
 
+On an Apple silicon Mac with Xcode Command Line Tools and Python 3, build and open a local copy with these commands.
+
+```sh
+git clone https://github.com/jravolio/whatsblood.git
+cd whatsblood
+./scripts/local bundle
+open build/WhatsBlood.app
+```
+
 Run `BLOOD_NO_VERDICT_CACHE=1 ./scripts/local portable` on either platform. On Linux this exercises both the compiled client and the source launcher. The full test, UI, signing and distribution targets require Apple silicon and macOS.
 
 The Mac build uses the macOS command-line developer tools and Python 3. On both platforms, setup verifies Blood 0.0.25 and the [SQLite 3.55.0 source](https://www.sqlite.org/releaselog/3_55_0.html). It keeps the compiler in `.tools/` and SQLite in `engine/.deps/`. The first app build or test run also fetches the ten dependencies in [the desktop lockfile](../desktop/package.lock) and verifies them with Blood in frozen mode. This step needs internet access on a fresh machine. The packaged app needs no downloads.
 
+To run the Mac checks and produce both the disk image and portable kit, quit the app first.
+
 ```sh
-./scripts/local bundle
 BLOOD_NO_VERDICT_CACHE=1 ./scripts/local test
 ./scripts/local bench
 ./scripts/local matrix
 ./scripts/local gallery scenes
-./scripts/local dist
+./scripts/local dmg dist
 ```
 
 `scripts/local` uses the Mac's local workload scheduler when installed and falls back to Make. The tests use isolated copies of the archive under a temporary directory. They never use your saved WhatsBlood archive. The app and the verified kit are in `build/`. Screens, probe reports and measurements are in `artifacts/`.

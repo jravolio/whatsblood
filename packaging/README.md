@@ -14,8 +14,14 @@ From the WhatsBlood root, with `build/FioUI`, `build/fiod`, `build/fio`, `build/
 
 - an input is missing, is a symlink, needs a library outside macOS or needs a newer macOS than `Info.plist` says
 - the seed has open journal files, fails SQLite's check, lacks exactly 100,000 messages, holds events or drafts, or was ever opened by an engine (`fiod_archive` exists)
-- a Blood notice is missing, or signing fails
+- the WhatsBlood license or a Blood notice is missing, or signing fails
 - WhatsBlood is running from `build/WhatsBlood.app`, or something else has that name
+
+## Disk image
+
+Run `./scripts/local dmg` on Apple silicon. The [packager](../qa/dmg.py) stages only WhatsBlood.app and an Applications shortcut. It mounts the image read-only, copies the app to a new folder, ejects the disk, verifies the copy’s signature and checks the sample through the bundled launcher. The finished files are `build/WhatsBlood.dmg` and `build/WhatsBlood.dmg.sha256`.
+
+The disk image installs the app by drag and drop. To install the app and command-line tools together, use the [Homebrew tap](https://github.com/jravolio/homebrew-tap). The tap uses the portable Mac and Linux kits below, checks their SHA-256 digests and tests the installed commands outside the checkout.
 
 ## Portable kit
 
