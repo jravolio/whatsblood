@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/icon.png" width="76" height="76" alt="">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.png">
+    <img src="docs/icon.png" width="76" height="76" alt="">
+  </picture>
 </p>
 
 <h1 align="center">WhatsBlood</h1>

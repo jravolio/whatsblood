@@ -10,6 +10,8 @@ See the [test report](VERIFICATION.md) for platform checks and known limits. See
 
 On an Apple silicon Mac running macOS 15 or later, build with `./scripts/local bundle` and open `build/WhatsBlood.app`. In the unpacked kit, open `WhatsBlood.app` and keep `wblood` beside it. The app is signed ad hoc for local testing and has no Apple notarization. No login, installation or background service is required.
 
+On macOS 26 or later, open [System Settings → Appearance → Icon & widget style](https://support.apple.com/guide/mac-help/change-appearance-settings-mchlp1225/26/mac/26). Choose **Dark** and then **Auto** to follow the system appearance. On macOS 15, Finder shows the light icon and the running Dock icon follows the WhatsBlood window theme.
+
 To run `wblood` from any directory, open a terminal in the checkout or unpacked kit and run `export PATH="$PATH:$PWD"`. The launcher finds the app relative to its own location. Moving just the launcher or symlinking it into a different directory breaks that lookup.
 
 Upgrading from Fio? Finish any edits and quit the previous copy first. Then open the new app. The old `./fio` command still works. The internal file locations and `FIO_*` environment variables are unchanged. It reuses the same archive, saved editors and pending proposals. In a portable kit, use the included `wblood` executable so the CLI and app versions match.

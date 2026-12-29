@@ -10,6 +10,7 @@ pub shareable extern service Native {
     fn media_options(downloads: u64, animate: u64) = "fio_ui_media_options";
     fn spelling(enabled: u64) = "fio_ui_spelling";
     fn badge(n: u64, sound: u64) = "fio_ui_badge";
+    fn dock_icon(dark: u64) = "fio_ui_dock_icon";
     fn new_window(chat: u64) -> u64 = "fio_ui_new_window";
     fn export_file(name: [u8], data: [u8]) -> u64 = "fio_ui_export";
     fn can_unlock() -> u64 = "fio_ui_can_unlock";

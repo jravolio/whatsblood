@@ -194,9 +194,24 @@ static void check_offers(void) {
     REQUIRE(!hostWindow.visible && !NSApp.active);
 }
 
+// Exercise the macOS 15 fallback even on a Mac that normally uses the system icon catalog.
+static void check_dock_icon(void) {
+    NSBundle *app = [NSBundle bundleWithURL:[NSURL fileURLWithPath:@"build/WhatsBlood.app" isDirectory:YES]];
+    REQUIRE(app != nil);
+    // AppKit reuses one NSImage for the icon, so compare what it draws.
+    NSData *original = NSApp.applicationIconImage.TIFFRepresentation;
+    legacy_dock_icon(YES, app);
+    NSData *dark = NSApp.applicationIconImage.TIFFRepresentation;
+    REQUIRE(dark.length && ![dark isEqualToData:original]);
+    legacy_dock_icon(NO, app);
+    REQUIRE([NSApp.applicationIconImage.TIFFRepresentation isEqualToData:original]);
+    REQUIRE(!hostWindow.visible && !NSApp.active);
+}
+
 int main(void) {
     @autoreleasepool {
         make_window();
+        check_dock_icon();
         CGFloat edge = check_geometry(1180,760,NO);
         check_geometry(820,520,YES);
         check_geometry(1440,900,NO);

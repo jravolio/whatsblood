@@ -15,6 +15,8 @@
 	<string>WhatsBlood</string>
 	<key>CFBundleIconFile</key>
 	<string>Fio</string>
+	<key>CFBundleIconName</key>
+	<string>WhatsBlood</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.fio.offline</string>
 	<key>CFBundleInfoDictionaryVersion</key>

@@ -773,6 +773,27 @@ void fio_ui_spelling(uint64_t enabled) {
         ((FioTextView *)box.documentView).continuousSpellCheckingEnabled = g_spell;
 }
 
+static void legacy_dock_icon(BOOL dark, NSBundle *bundle) {
+    static BOOL showingDark;
+    if (dark == showingDark) return;
+    NSImage *image = nil;
+    if (dark) {
+        NSURL *file = [bundle URLForResource:@"FioDark" withExtension:@"icns"];
+        if (!file) return;
+        image = [[NSImage alloc] initWithContentsOfURL:file];
+        if (!image.valid) return;
+    }
+    NSApp.applicationIconImage = image; // nil restores the original bundle icon.
+    showingDark = dark;
+}
+
+void fio_ui_dock_icon(uint64_t dark) {
+    if (g_offscreen) return;
+    // Newer Macs choose icon style separately from the appearance of windows.
+    if (@available(macOS 26.0, *)) return;
+    @autoreleasepool { legacy_dock_icon(dark != 0, NSBundle.mainBundle); }
+}
+
 void fio_ui_badge(uint64_t n, uint64_t sound) {
     if (g_offscreen) return;
     @autoreleasepool {

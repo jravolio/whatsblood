@@ -3,11 +3,13 @@ build/ or the real data folder. Run it with packaging/tests/run.sh."""
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import signal
 import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import tempfile
 import time
@@ -218,7 +220,8 @@ class Bundle(Case):
         files = sorted(str(p.relative_to(contents)) for p in contents.rglob('*') if p.is_file())
         self.assertEqual(files, sorted([
             'Info.plist', 'PkgInfo', 'MacOS/WhatsBlood', 'MacOS/FioUI', 'Helpers/fio', 'Helpers/fiod', 'Helpers/fio-supervisor',
-            'Resources/Fio.icns', 'Resources/Contacts.png', 'Resources/seed.sqlite', 'Resources/voice.wav', 'Resources/Notices/LICENSE',
+            'Resources/Fio.icns', 'Resources/FioDark.icns', 'Resources/Assets.car', 'Resources/Contacts.png',
+            'Resources/seed.sqlite', 'Resources/voice.wav', 'Resources/Notices/LICENSE',
             'Resources/Notices/THIRD-PARTY-NOTICES.md', 'Resources/Notices/UNICODE-LICENSE.txt',
             '_CodeSignature/CodeResources']))
         self.assertEqual(run('/usr/bin/codesign', '--verify', '--strict', '--deep', self.app).returncode, 0)
@@ -235,6 +238,24 @@ class Bundle(Case):
                     self.assertNotIn('/libsqlite3', line, 'macOS 15 SQLite rejects the search triggers')
         self.assertEqual(identifiers['MacOS/FioUI'], identifiers['MacOS/WhatsBlood'])
         self.assertEqual(len(set(identifiers.values())), 4)
+
+    def test_jade_appearances(self):
+        contents = self.app / 'Contents'
+        info = plistlib.loads((contents / 'Info.plist').read_bytes())
+        self.assertEqual(info['CFBundleIconName'], 'WhatsBlood')
+        self.assertEqual(info['CFBundleIconFile'], 'Fio')
+        resources = contents / 'Resources'
+        self.assertEqual((resources / 'Assets.car').read_bytes(), (PACKAGING / 'icon/Assets.car').read_bytes())
+        self.assertNotEqual((resources / 'Fio.icns').read_bytes(), (resources / 'FioDark.icns').read_bytes())
+        for name in ('Fio', 'FioDark'):
+            folder = self.tmp / (name + '.iconset')
+            result = run('/usr/bin/iconutil', '-c', 'iconset', resources / (name + '.icns'), '-o', folder)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for pt in (16, 32, 128, 256, 512):
+                for suffix, scale in (('', 1), ('@2x', 2)):
+                    png = (folder / f'icon_{pt}x{pt}{suffix}.png').read_bytes()
+                    self.assertEqual(png[:8], b'\x89PNG\r\n\x1a\n')
+                    self.assertEqual(struct.unpack('>II', png[16:24]), (pt * scale, pt * scale))
 
     def test_rebuild_replaces_only_our_bundle(self):
         root = self.fixture()

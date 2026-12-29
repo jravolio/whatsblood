@@ -133,4 +133,12 @@ The tests build a throwaway app from the mock programs in `tests/` under `/tmp`.
 
 ## Icon
 
-The icon is a loop of thread, a nod to the original project name, *Fio*. `icon/draw_icon.c` draws four concepts, shown in order in `icon/concepts.png`. The app uses the first. To switch, run `./packaging/icon/build.sh 2` and bundle again.
+Jade has a white chat bubble with a drop cut out of it. In dark mode, a green outline surrounds a solid drop on charcoal.
+
+| Light | Dark |
+| --- | --- |
+| ![White bubble on green](../docs/icon.png) | ![Green outline on charcoal](../docs/icon-dark.png) |
+
+On macOS 26 and later, `CFBundleIconName` selects WhatsBlood from the compiled catalog in `Assets.car`. The system controls the icon style independently of the app window. On macOS 15, Finder uses `Fio.icns`. While the main window runs, the Dock switches to `FioDark.icns` for the dark theme and restores the bundle icon for the light theme. Agent commands never set the Dock icon.
+
+The repository includes the rendered files so a normal build needs only the Command Line Tools. To change the artwork, edit [the Core Graphics drawing](icon/draw_icon.c) or the [Icon Composer settings](icon/WhatsBlood.icon/icon.json). With full Xcode 26 or later selected, run `./packaging/icon/build.sh` from the repository root and rebuild the app. The script regenerates the catalog, both icon sets and the README images. It also updates the two transparent layers in `WhatsBlood.icon` for preview in Icon Composer.

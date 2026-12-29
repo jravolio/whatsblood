@@ -35,7 +35,7 @@ A separate stress run mixed 12,288 reads from three clients with 256 simulated o
 
 ### Apple silicon
 
-The Mac suite ran on an M3 Pro with macOS 27.3.1. The minimum build target is macOS 15. All 467 Blood tests, 179 system and process tests and 63 packaging tests passed. These totals exclude the native interaction checks below.
+The Mac suite ran on an M3 Pro with macOS 27.3.1. The minimum build target is macOS 15. All 467 Blood tests, 179 system and process tests and 64 packaging tests passed. These totals exclude the native interaction checks below.
 
 | Question | What the Mac tests observed |
 | --- | --- |
@@ -47,7 +47,9 @@ The Mac suite ran on an M3 Pro with macOS 27.3.1. The minimum build target is ma
 
 The [startup regression test](../packaging/tests/test_packaging.py) stopped the engine between creation of its two sockets. The old supervisor left the first socket behind in all three attempts. The corrected supervisor cleaned it up, and 48 consecutive rapid restart tests passed under load.
 
-Before the SQLite change, all six examples from the extracted Mac kit's `wblood --help` worked with an active session and again with `--once`. The screenshots and 16-configuration matrix also come from that testing round.
+Before the SQLite change, all six examples from the extracted Mac kit's `wblood --help` worked with an active session and again with `--once`. The gallery comes from that testing round. After adding [the new icons](../packaging/README.md#icon), the full window matrix passed again. New light and dark captures of the draft view matched the gallery byte for byte.
+
+The [packaging tests](../packaging/tests/test_packaging.py) unpacked ten sizes and scales for each icon. Both 256-pixel images matched the README. With dark icons enabled, macOS returned the green outline and drop on charcoal for the extracted app. The AppKit test switched to the dark icon and restored the original image inside a hidden process. It exercised the macOS 15 fallback on macOS 27.3.1. A visible Dock on macOS 15 remains untested.
 
 The signed app passed verification after extraction and relocation. The Linux and Mac seed databases matched row for row across chats, messages, drafts and events. The app uses an ad hoc signature and has no Apple notarization. macOS may warn about downloaded copies.
 

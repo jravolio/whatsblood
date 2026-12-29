@@ -108,7 +108,7 @@ pub fn Stage.open(o: Options) -> Option<Stage> needs { ui.WindowHost, Native, Cl
         sh: move sh, w: move scene, app: move app, offscreen, attended: !o.probe.is_empty() || o.keeps(), variant: o.variant, follow_system: o.dark is .None && !offscreen
         keys: move keys, ev: Vec.filled(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     }
-    g.style_composer()
+    g.style_window()
     g.prefs_probe = !o.probe.is_empty() && !o.home.is_empty() &&
         (o.scene=="prefs-read" || o.scene=="prefs-write" || o.scene=="prefs-corrupt" || o.scene=="prefs-busy")
     // Saving an unrelated switch also recomputes appearance. Keep an offscreen
@@ -129,9 +129,11 @@ pub fn Stage.open(o: Options) -> Option<Stage> needs { ui.WindowHost, Native, Cl
     .Some(move g)
 }
 
-priv fn Stage.style_composer(g: Stage) needs { Native } {
+priv fn Stage.style_window(g: Stage) needs { Native } {
     let l = g.app.look
-    Native.composer_style(l.body_pt.to_f64(), l.body_line.to_f64(), if l.dark { 1 } else { 0 }, l.ink, l.faint, l.accent)
+    let dark: u64 = if l.dark { 1 } else { 0 }
+    Native.composer_style(l.body_pt.to_f64(), l.body_line.to_f64(), dark, l.ink, l.faint, l.accent)
+    if !g.offscreen && !g.app.secondary { Native.dock_icon(dark) }
 }
 
 /// The code AppKit gives a key, which the composer compares against.
@@ -400,7 +402,7 @@ priv fn Stage.match_system(mut g: Stage) needs { ui.WindowHost, Native } {
     g.app.look = look_of(g.variant, dark)
     g.app.look.paper = g.app.look.paper && g.app.prefs.paper
     let _ = g.sh.set_theme(if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
-    g.style_composer()
+    g.style_window()
     g.dirty = true
 }
 
@@ -589,7 +591,7 @@ priv fn Stage.appearance(mut g: Stage) needs { Native, ui.WindowHost } {
     let _ = g.sh.set_theme(if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
     Native.spelling(if p.spell { 1 } else { 0 })
     Native.media_options(if p.downloads { 1 } else { 0 },if p.gifs { 1 } else { 0 })
-    g.style_composer()
+    g.style_window()
     g.dirty = true
 }
 
