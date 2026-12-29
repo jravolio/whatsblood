@@ -18,6 +18,7 @@ for name in FioUI fiod fio seed.sqlite voice.wav; do
     [ -f "$build/$name" ] && [ ! -L "$build/$name" ] || fail "missing build/$name"
 done
 
+[ -s "$root/LICENSE" ] && [ ! -L "$root/LICENSE" ] || fail "missing WhatsBlood license"
 for name in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
     [ -s "$notices/$name" ] || fail "missing Blood notice $name. Run ./scripts/setup first."
 done
@@ -73,6 +74,7 @@ install -m 644 "$build/seed.sqlite" "$build/voice.wav" "$contents/Resources/"
 install -m 644 "$here/icon/Fio.icns" "$here/icon/FioDark.icns" "$here/icon/Assets.car" "$contents/Resources/"
 install -m 644 "$here/art/Contacts.png" "$contents/Resources/"
 install -m 644 "$notices/LICENSE" "$notices/THIRD-PARTY-NOTICES.md" "$notices/UNICODE-LICENSE.txt" "$contents/Resources/Notices/"
+install -m 644 "$root/LICENSE" "$contents/Resources/Notices/WhatsBlood-LICENSE.txt"
 install -m 644 "$here/Info.plist" "$contents/Info.plist"
 printf 'APPL????' > "$contents/PkgInfo"
 xattr -cr "$stage/WhatsBlood.app"

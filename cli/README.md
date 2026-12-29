@@ -2,6 +2,8 @@
 
 `wblood` lets agents read synthetic WhatsBlood chats and propose replies without using the screen. It talks only to the engine's agent socket, `$FIO_SOCKET.agent`. It cannot send, approve or dismiss anything, or mark chats read.
 
+With Homebrew, run `wblood` and `wblood-headless` from any directory. In the examples below, replace `./wblood` with `wblood` and `./scripts/headless` with `wblood-headless`.
+
 From the project root or either unpacked kit, run `./wblood --once status` for one command with no window. The wrapper reuses the active session or starts a temporary engine. Use `./wblood` directly for a running session. See the [short agent guide](../docs/AGENT.md) for a complete example.
 
 ## Linux

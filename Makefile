@@ -1,6 +1,6 @@
 # Use a single local build at a time. The window, spoken fixture and package require macOS.
 .NOTPARALLEL:
-.PHONY: all setup binaries engine cli desktop-deps desktop seed check system core-processes processes portable test bundle bench gallery scenes matrix dist dist-linux
+.PHONY: all setup binaries engine cli desktop-deps desktop seed check system core-processes processes portable test bundle bench gallery scenes matrix dmg dist dist-linux
 PYTHON := /usr/bin/python3 -B
 BLOOD := ../scripts/blood
 ifeq ($(shell uname -s),Darwin)
@@ -110,6 +110,9 @@ scenes: binaries seed
 
 matrix: binaries seed
 	$(PYTHON) qa/desktop.py matrix
+
+dmg: bundle
+	$(PYTHON) qa/dmg.py
 
 dist: bundle
 	$(PYTHON) qa/distribution.py

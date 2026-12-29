@@ -1,5 +1,7 @@
 # WhatsBlood for agents
 
+With Homebrew, run `wblood` and `wblood-headless` from any directory. In the examples below, replace `./wblood` with `wblood` and `./scripts/headless` with `wblood-headless`.
+
 Use the `wblood` executable beside this guide in the Mac kit, or the one at the root of the source project. The archive contains **synthetic conversations only**. All queries work with the WhatsBlood window closed. No WhatsApp client or computer control is involved.
 
 For ongoing work, share one running WhatsBlood session with the owner. On Linux, run `./scripts/headless` once from the built checkout and use the plain `./wblood` prefix after it reports ready. A one-off `./wblood --once` command can start and stop its own engine. Concurrent cold starts take turns. A watcher needs a running session.
