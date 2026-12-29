@@ -1,0 +1,73 @@
+/// A file or picture pasted or dropped on the open chat's composer opens the same preview as one picked
+/// from the attachment menu. Nothing is attached before Send, and the chat's words and reply stay as
+/// they were. `native.m` decides what is a file and keeps it on a private pasteboard of its own, so the
+/// person's clipboard is read only during their paste.
+namespace desktop
+
+/// What `native.m` took from one paste or drop.
+@derive(Copy, Eq)
+pub enum Offer { Nothing, File, Picture, Many, TooLarge, Unreadable }
+
+pub fn offer_of(kind: u64) -> Offer {
+    match kind { 0 => .Nothing, 1 => .File, 2 => .Picture, 3 => .Many, 4 => .TooLarge, _ => .Unreadable }
+}
+
+/// Opens the attachment preview for `chat` once the copy is made, as the attachment menu does. False
+/// when nothing should be copied: after saying why, or silently when the composer was not showing.
+pub fn Fio.open_offer(mut s: Fio, chat: u64, offer: Offer) -> bool {
+    if offer == Offer.Nothing || chat == 0 || chat == EDITOR || s.help { return false }
+    let title = s.tr("Anexo", "Attachment")
+    if s.menu.name == "file" {
+        // The preview already open keeps its file.
+        if s.menu.chat == chat && !s.media.sending { s.menu.detail = s.tr("Envie ou cancele este anexo antes de adicionar outro.", "Send or cancel this attachment before adding another.") }
+        return false
+    }
+    // A menu over the conversation closes, like a click outside it. A sheet, a recording or a
+    // confirmation is never replaced.
+    if s.menu.up() && !s.menu.modal() && s.menu.name != "mic" { s.menu = Panel {} }
+    if s.menu.up() || s.media.sending || s.media.recording || !s.media.clip.key.is_empty() { return false }
+    if s.find.open {
+        s.info(title, s.tr("Feche a pesquisa antes de anexar um arquivo.", "Close search before attaching a file."))
+        return false
+    }
+    if chat != s.open || s.editor_for() != chat {
+        s.info(title, s.tr("A conversa mudou. Cole ou solte o arquivo de novo.", "The chat changed. Paste or drop the file again."))
+        return false
+    }
+    let .Some(c) = s.chat(chat) else { return false }
+    if c.locked || c.restricted { s.info(title, s.reason("restricted")); return false }
+    if c.blocked { s.info(title, s.reason("blocked")); return false }
+    let .Some(i) = s.thread_at(chat) else { return false }
+    if !s.threads[i].loaded { return false }
+    if s.threads[i].sending is .Some(_) || s.threads[i].approving != 0 {
+        s.info(title, s.tr("Aguarde o envio da mensagem anterior e tente de novo.", "Wait for the previous message to send and try again."))
+        return false
+    }
+    match offer {
+        .Many => { s.info(title, s.tr("Anexe um arquivo por vez.", "Attach one file at a time.")); return false }
+        .TooLarge => { s.info(title, s.media_problem("too_large")); return false }
+        .Unreadable => { s.info(title, s.media_problem("")); return false }
+        _ => {}
+    }
+    // The revision on screen, as for a message sent with Return.
+    s.menu = Panel { name:"file", chat, revision:s.threads[i].revision }
+    true
+}
+
+/// The name a pasted picture gets, before its format's extension.
+pub fn Fio.pasted_name(s: Fio) -> str { s.tr("Imagem colada", "Pasted image") }
+
+/// Takes what the last paste or drop offered and lets go of its private pasteboard. Called right
+/// after the composer reports it, on the main thread.
+pub fn Stage.take_offer(mut g: Stage) needs { Native, Clips } {
+    let info: Vec<u64> = [0, 0]
+    let name: Vec<u8> = Vec.filled(256, 0)
+    let offer = offer_of(Native.offer_take(mut info, mut name))
+    let board = std.text.from_utf8_lossy(name.view_of()[0..std.num.min(info[1], name.len())])
+    // A window that has closed takes nothing: no preview would be left to discard its copy.
+    if !g.offscreen && g.sh.is_open() && g.app.open_offer(info[0], offer) {
+        g.stage_file(paste_clip(g.home, board, g.app.pasted_name()))
+    }
+    Native.offer_release()
+    g.dirty = true
+}

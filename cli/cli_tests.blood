@@ -1,0 +1,252 @@
+namespace fio_cli
+
+priv fn parse(args: Vec<str>) -> Command fails { cli.Usage, Failure } {
+    let command = cli.parse<Command>(args)?
+    validate(command)?
+    command
+}
+
+priv fn refusal(args: Vec<str>) -> str {
+    try {
+        let _ = parse(args)?
+        ""
+    } catch {
+        cli.Usage { .. } => "usage",
+        Failure { error, .. } => error,
+    }
+}
+
+priv fn body_error(bytes: [u8]) -> str {
+    try {
+        let _ = draft_body(bytes)?
+        ""
+    } catch {
+        Failure { error, .. } => error,
+    }
+}
+
+priv fn reply_error(line: str) -> str {
+    try {
+        check_reply(line)?
+        ""
+    } catch {
+        Failure { error, .. } => error,
+    }
+}
+
+test "defaults follow the contract" {
+    assert parse(["chats"])? is .Chats { limit: .None, all: false, .. }
+    assert parse(["chats", "--all"])? is .Chats { limit: .None, all: true, .. }
+    assert parse(["messages", "--chat", "7"])? is .Messages { chat: 7, before: 0, after: 0, around: .None, limit: .None, .. }
+    assert page_limit(.None, .None) == 50
+    assert page_limit(.None, .Some(100)) == 100
+    assert page_limit(.Some(9), .None) == 5
+    assert page_limit(.Some(9), .Some(25)) == 25
+    assert parse(["search", "cafe"])? is .Search { chat: 0, before: 0, limit: 50, .. }
+    assert parse(["changes"])? is .Changes { after: 0, limit: 50, .. }
+    assert parse(["watch"])? is .Watch { after: 0, checkpoint: .None, timeout: 0, interval: 1000, limit: 50, .. }
+}
+
+test "limits include both ends" {
+    assert refusal(["chats", "--limit", "1"]) == ""
+    assert refusal(["chats", "--limit", "100"]) == ""
+    assert refusal(["chats", "--limit", "0"]) == "bad_args"
+    assert refusal(["chats", "--limit", "101"]) == "bad_args"
+    assert refusal(["chats", "--all"]) == ""
+    assert refusal(["chats", "--all", "--query", "marina"]) == ""
+    assert refusal(["chats", "--all", "--limit", "50"]) == "bad_args"
+    assert refusal(["chats", "--all", "--query", " "]) == "bad_args"
+    assert refusal(["messages", "--chat", "9223372036854775807"]) == ""
+    assert refusal(["messages", "--chat", "9223372036854775808"]) == "bad_args"
+    assert refusal(["watch", "--interval", "100", "--timeout", "86400"]) == ""
+}
+
+test "pins, stars and media page like search" {
+    for name in ["pins", "stars", "media"] {
+        assert refusal([name.clone()]) == ""
+        assert refusal([name.clone(), "--chat", "2", "--before", "9", "--limit", "100"]) == ""
+        assert refusal([name.clone(), "--limit", "0"]) == "bad_args"
+        assert refusal([name.clone(), "--limit", "101"]) == "bad_args"
+        assert refusal([name.clone(), "--chat", "9223372036854775808"]) == "bad_args"
+        assert refusal([name.clone(), "words"]) == "usage"
+        assert refusal([name.clone(), "--after", "5"]) == "usage"
+    }
+    assert parse(["pins"])? is .Pins { chat: 0, before: 0, limit: 50, .. }
+    assert parse(["stars", "--chat", "2"])? is .Stars { chat: 2, before: 0, limit: 50, .. }
+    assert parse(["media", "--before", "9", "--limit", "3"])? is .Media { chat: 0, before: 9, limit: 3, .. }
+}
+
+test "history pages in one direction at a time" {
+    assert refusal(["messages", "--chat", "1", "--after", "5"]) == ""
+    assert refusal(["messages", "--chat", "1", "--before", "9", "--after", "0"]) == ""
+    assert refusal(["messages", "--chat", "1", "--before", "0", "--after", "5"]) == ""
+    assert refusal(["messages", "--chat", "1", "--before", "9", "--after", "5"]) == "bad_args"
+}
+
+test "around takes at most 25 messages on each side" {
+    assert refusal(["messages", "--chat", "1", "--around", "5"]) == ""
+    assert refusal(["messages", "--chat", "1", "--around", "5", "--limit", "25"]) == ""
+    assert refusal(["messages", "--chat", "1", "--around", "5", "--limit", "26"]) == "bad_args"
+    assert refusal(["messages", "--chat", "1", "--limit", "26"]) == ""
+    assert refusal(["messages", "--chat", "1", "--around", "0"]) == "bad_args"
+    assert refusal(["messages", "--chat", "1", "--around", "5", "--before", "9"]) == "bad_args"
+    assert refusal(["messages", "--chat", "1", "--around", "5", "--after", "2"]) == "bad_args"
+}
+
+test "around replies must name the anchor" {
+    check_anchor("{\"ok\":true,\"anchor\":5}", 5)?
+    for line in ["{\"ok\":true}", "{\"ok\":true,\"anchor\":6}", "{\"ok\":true,\"anchor\":\"5\"}"] {
+        assert (try check_anchor(line, 5)).is_err()
+    }
+}
+
+test "proposals need an agent and a key" {
+    assert refusal(["proposal", "--agent", "A", "--key", "k"]) == ""
+    assert refusal(["proposal", "--agent", "A"]) == "usage"
+    assert refusal(["proposal", "--key", "k"]) == "usage"
+    assert refusal(["proposal", "--agent", " ", "--key", "k"]) == "bad_args"
+    assert refusal(["proposal", "--agent", "A", "--key", "é"]) == "bad_args"
+}
+
+test "search takes words, a time in one chat, or both" {
+    assert parse(["search", "cafe"])? is .Search { query: .Some(_), since: .None, until: .None, .. }
+    assert parse(["search", "--chat", "2", "--since", "5"])? is .Search { query: .None, chat: 2, since: .Some(5), until: .None, .. }
+    assert parse(["search", "--chat", "2", "--until", "9"])? is .Search { query: .None, chat: 2, since: .None, until: .Some(9), .. }
+    assert refusal(["search", "cafe", "--since", "1798070400", "--until", "1798156800"]) == ""
+    assert refusal(["search"]) == "bad_args"
+    assert refusal(["search", "--chat", "2"]) == "bad_args"
+    assert refusal(["search", "--since", "5"]) == "bad_args"
+    assert refusal(["search", "--since", "5", "--until", "9"]) == "bad_args"
+    assert refusal(["search", "", "--chat", "2", "--since", "5"]) == "bad_args"
+    assert refusal(["search", " ", "--chat", "2", "--since", "5"]) == "bad_args"
+}
+
+test "a time is whole UTC seconds and must end after it starts" {
+    for name in ["--since", "--until"] {
+        for (value, want) in [("1", ""), ("253402300799", ""), ("0", "bad_args"), ("253402300800", "bad_args"), ("1798070400000", "bad_args"), ("", "usage"), ("-1", "usage"), ("1.5", "usage"), ("2026-12-24", "usage"), ("99999999999999999999", "usage")] {
+            std.test.assert_eq("$name $value", refusal(["search", "--chat", "2", name.clone(), value.clone()]), want)
+        }
+    }
+    assert refusal(["search", "cafe", "--since", "5", "--until", "6"]) == ""
+    assert refusal(["search", "cafe", "--since", "5", "--until", "5"]) == "bad_args"
+    assert refusal(["search", "cafe", "--since", "6", "--until", "5"]) == "bad_args"
+}
+
+test "a reply outside the time asked for is refused" {
+    let page = "{\"ok\":true,\"messages\":[{\"id\":2,\"ts\":9},{\"id\":1,\"ts\":5}],\"has_more\":false}"
+    check_dated(page, 0, MAX_ID)?
+    check_dated(page, 5, 10)?
+    check_dated("{\"ok\":true,\"messages\":[]}", 5, 10)?
+    assert (try check_dated(page, 6, 10)).is_err()
+    assert (try check_dated(page, 5, 9)).is_err()
+    for line in ["{\"ok\":true}", "{\"ok\":true,\"messages\":[{\"id\":1}]}"] { assert (try check_dated(line, 5, 10)).is_err() }
+}
+
+test "owner operations do not parse" {
+    for op in ["send", "approve", "dismiss", "read", "incoming", "drafts", "manage", "edit", "react", "rename", "attach", "directory"] {
+        assert refusal([op.clone()]) == "usage"
+    }
+}
+
+test "agent names are short printable text" {
+    let longest = std.text.join(Vec.filled<str>(64, "é"), "")
+    let long = "x$longest"
+    assert refusal(["draft", "--chat", "1", "--revision", "1", "--agent", "José"]) == ""
+    assert refusal(["draft", "--chat", "1", "--revision", "1", "--agent", longest]) == ""
+    assert refusal(["draft", "--chat", "1", "--revision", "1", "--agent", "a\tb"]) == "bad_args"
+    assert refusal(["draft", "--chat", "1", "--revision", "1", "--agent", long]) == "bad_args"
+}
+
+test "queries are at most 512 bytes" {
+    let longest = std.text.join(Vec.filled<str>(256, "é"), "")
+    let long = "x$longest"
+    assert refusal(["search", longest]) == ""
+    assert refusal(["search", long]) == "bad_args"
+}
+
+test "the agent socket is beside the base path" {
+    assert agent_socket("/tmp/fio/s")? == "/tmp/fio/s.agent"
+}
+
+test "draft bodies lose only final newlines" {
+    assert draft_body("  a\n\nb \r\n\n")? == "  a\n\nb "
+    assert body_error("\n") == "bad_body"
+    assert body_error("\u{a0} \n") == "bad_body"
+    assert body_error(b"\xff") == "bad_body"
+    assert body_error(Vec.filled<u8>(4000, 'x')) == ""
+    assert body_error(Vec.filled<u8>(4001, 'x')) == "bad_body"
+}
+
+test "requests escape untrusted text" {
+    let request = std.json.encode(SearchRequest { query: "\"},\n\\", chat: 0, before: 0, limit: 1 })
+    assert request == "{\"op\":\"search\",\"query\":\"\\\"},\\n\\\\\",\"chat\":0,\"before\":0,\"limit\":1}"
+}
+
+test "replies need a real result" {
+    assert reply_error("{\"ok\":true}") == ""
+    assert reply_error("{\"ok\":false,\"error\":\"stale\"}") == "stale"
+    for line in ["", "[]", "{}", "{\"ok\":null}", "{\"ok\":false}", "{\"ok\":true", "{\"ok\":true} x"] {
+        assert reply_error(line) == "bad_response"
+    }
+}
+
+test "checkpoints hold a store and a change number" {
+    let store = "0123456789abcdef0123456789abcdef"
+    let point = Checkpoint { store: store.clone(), seq: 9223372036854775807 }
+    let line = std.json.encode(point)
+    assert line == "{\"store\":\"$store\",\"seq\":9223372036854775807}"
+    let .Some(read) = parse_checkpoint("$line\n") else { fail NotFound {} }
+    assert read.store == store
+    assert read.seq == point.seq
+    for text in [
+        "",
+        "42\n",
+        "{}",
+        "{\"store\":\"$store\"}",
+        "{\"seq\":1}",
+        "{\"store\":\"$store\",\"seq\":-1}",
+        "{\"store\":\"$store\",\"seq\":9223372036854775808}",
+        "{\"store\":\"$store\",\"seq\":1,\"x\":1}",
+        "{\"store\":\"${store}0\",\"seq\":1}",
+        "{\"store\":\"0123456789ABCDEF0123456789abcdef\",\"seq\":1}",
+    ] {
+        assert parse_checkpoint(text).is_none()
+    }
+}
+
+test "keys are short plain ids" {
+    let longest = std.text.join(Vec.filled<str>(96, "k"), "")
+    let long = "k$longest"
+    for key in ["a", "Plan.1_b-2", longest] {
+        assert refusal(["draft", "--chat", "1", "--revision", "1", "--agent", "A", "--key", key.clone()]) == ""
+    }
+    for key in ["", "a b", "a/b", "é", long] {
+        assert refusal(["draft", "--chat", "1", "--revision", "1", "--agent", "A", "--key", key.clone()]) == "bad_args"
+    }
+}
+
+test "optional request fields are left out when empty" {
+    assert std.json.encode(ChatsRequest { limit: 3 }) == "{\"op\":\"chats\",\"limit\":3}"
+    assert std.json.encode(SearchRequest { query: "a", chat: 0, before: 0, limit: 3 }) == "{\"op\":\"search\",\"query\":\"a\",\"chat\":0,\"before\":0,\"limit\":3}"
+    let day = std.json.encode(SearchRequest { chat: 2, since: .Some(5), until: .Some(9), before: 0, limit: 3 })
+    assert day == "{\"op\":\"search\",\"chat\":2,\"since\":5,\"until\":9,\"before\":0,\"limit\":3}"
+    assert std.json.encode(ListRequest { op: "sharedMedia", chat: 2, before: 0, limit: 3 }) == "{\"op\":\"sharedMedia\",\"chat\":2,\"before\":0,\"limit\":3}"
+    assert std.json.encode(AllChatsRequest {}) == "{\"op\":\"chats\",\"all\":true}"
+    let latest = std.json.encode(MessagesRequest { chat: 1, before: 0, after: .None, around: .None, limit: 3 })
+    assert latest == "{\"op\":\"messages\",\"chat\":1,\"before\":0,\"limit\":3}"
+    let newer = std.json.encode(MessagesRequest { chat: 1, before: 0, after: .Some(5), around: .None, limit: 3 })
+    assert newer == "{\"op\":\"messages\",\"chat\":1,\"before\":0,\"after\":5,\"limit\":3}"
+    assert std.json.encode(ChangesRequest { after: 2, limit: 3 }) == "{\"op\":\"changes\",\"after\":2,\"limit\":3}"
+    let draft = std.json.encode(DraftRequest { chat: 1, revision: 2, agent: "A", body: "hi" })
+    assert draft == "{\"op\":\"draft\",\"chat\":1,\"revision\":2,\"agent\":\"A\",\"body\":\"hi\"}"
+}
+
+test "changes must move forward" {
+    let line = "{\"ok\":true,\"events\":[{\"seq\":3,\"kind\":\"read\"},{\"seq\":5}],\"seq\":5}"
+    let changes = parse_changes(line, 2)?
+    assert changes.len() == 2
+    assert changes[0].line == "{\"seq\":3,\"kind\":\"read\"}\n"
+    assert changes[1].seq == 5
+    let repeated = (try parse_changes(line, 3)).is_err()
+    assert repeated
+}

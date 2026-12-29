@@ -1,0 +1,52 @@
+/// Fio's native window. See PROBES.md for its environment variables and offscreen modes.
+namespace desktop
+
+priv fn env(name: str) -> str needs { std.sys.Env } { std.os.env(name) ?? "" }
+
+priv fn options() -> Options needs { std.sys.Env } {
+    let o = Options { socket: env("FIO_SOCKET"), voice: env("FIO_VOICE"), snapshot: env("FIO_SNAPSHOT"), probe: env("FIO_PROBE") }
+    let scene = env("FIO_SCENE")
+    o.open_chat = std.num.parse_u64(env("FIO_OPEN_CHAT")) ?? 0
+    o.home = env("FIO_DATA_HOME")
+    if !scene.is_empty() { o.scene = scene }
+    o.variant = std.num.clamp(std.num.parse_u64(env("FIO_VARIANT")) ?? 1, 1, 4)
+    let theme = env("FIO_THEME")
+    if theme == "dark" { o.dark = .Some(true) }
+    if theme == "light" { o.dark = .Some(false) }
+    let language = env("FIO_LANGUAGE")
+    if language == "pt" { o.pt = .Some(true) }
+    if language == "en" { o.pt = .Some(false) }
+    let size = env("FIO_SIZE")
+    if std.text.find_byte_from(size, 0, { b => b == 120 }) is .Some(x) {
+        let w = std.num.parse_u64(size[0..x]) ?? 0
+        let h = std.num.parse_u64(size[x + 1..size.len()]) ?? 0
+        if w >= 640 && w <= 4000 && h >= 420 && h <= 3000 { o.w = w.to_f32(); o.h = h.to_f32() }
+    }
+    o
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let o = options()
+    provide { ui.WindowHost, Native, Clips, PaperInk, Disk, std.tasks.PoolTasks } {
+        let .Some(g) = move Stage.open(o) else { return 2 }
+        let pipes = Pipes { jobs: std.sync.Channel.new(0), done: std.sync.Channel.new(0) }
+        let code: u8 = 0
+        let (host, live) = (g.sh.host_handle(), !o.offscreen())
+        scope {
+            let worker = fork { serve(o.socket, pipes.jobs, pipes.done, host, live) }
+            code = if live {
+                while g.turn(pipes, g.pace()) { g.tend_storage(pipes) }
+                if g.finish(pipes, FINISH_MS) { 0 } else { 1 }
+            } else if o.probe.is_empty() { snapshot(o, mut g, pipes) } else { probe(o, mut g, pipes) }
+            std.sync.Channel.close(pipes.jobs)
+            std.sync.Channel.close(pipes.done)
+            std.tasks.Task.join_ok(move worker)
+        }
+        if live { g.discard_media() }
+        request_wave(g.home, "")
+        g.sh.close()
+        std.sync.Channel.release(move pipes.jobs)
+        std.sync.Channel.release(move pipes.done)
+        code
+    }
+}

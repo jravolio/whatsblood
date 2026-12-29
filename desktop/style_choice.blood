@@ -1,0 +1,384 @@
+namespace desktop
+
+@derive(std.Json)
+pub struct ChatStyle {
+    id: u64 = 0
+    @std.Json(omit_empty) tint: str = ""
+    @std.Json(omit_empty) wall: str = ""
+    @std.Json(omit_empty) paper: str = ""
+}
+
+@derive(std.Json)
+pub struct RoomStyle {
+    store: str = ""
+    chats: Vec<ChatStyle> = []
+}
+
+@derive(Copy, Eq)
+pub struct Palette {
+    canvas: u32
+    mine: u32
+    mine_soft: u32
+    on_mine: u32
+    played: u32
+}
+
+pub struct Worn {
+    tint: str
+    wall: str
+    paper: bool
+    own: bool
+}
+
+pub fn ChatStyle.blank(c: ChatStyle) -> bool { c.tint.is_empty() && c.wall.is_empty() && c.paper.is_empty() }
+
+pub fn ChatStyle.duplicate(c: ChatStyle) -> ChatStyle { ChatStyle { id: c.id, tint: c.tint.clone(), wall: c.wall.clone(), paper: c.paper.clone() } }
+
+pub const DEFAULT_TINT: str = "green"
+
+pub fn tints() -> Vec<str> { ["green", "blue", "purple", "rose", "amber", "graphite"] }
+
+pub fn known_tint(key: str) -> bool {
+    for t in tints() { if t == key { return true } }
+    false
+}
+
+pub fn palette(tint: str, dark: bool) -> Palette {
+    if dark {
+        return match tint {
+            "blue" => Palette { canvas: 0x0B1420, mine: 0x17406B, mine_soft: 0xAEBCCB, on_mine: 0xCFE5FD, played: 0x62AEF5 }
+            "purple" => Palette { canvas: 0x150F22, mine: 0x432F70, mine_soft: 0xBDB4CF, on_mine: 0xE6DBFD, played: 0xB493F5 }
+            "rose" => Palette { canvas: 0x1C0F14, mine: 0x642A3E, mine_soft: 0xCDB4BB, on_mine: 0xFDD9E1, played: 0xF0819F }
+            "amber" => Palette { canvas: 0x1A140A, mine: 0x5C3D12, mine_soft: 0xCDBDA3, on_mine: 0xFFE3B8, played: 0xF0AE4A }
+            "graphite" => Palette { canvas: 0x111416, mine: 0x3A4147, mine_soft: 0xBCC1C6, on_mine: 0xE4E8EB, played: 0xA9BCCD }
+            _ => Palette { canvas: 0x0B0B0B, mine: 0x174B39, mine_soft: 0xAFBDB6, on_mine: 0xD9FDD3, played: 0x28C467 }
+        }
+    }
+    match tint {
+        "blue" => Palette { canvas: 0xE8EFF6, mine: 0xD3E8FD, mine_soft: 0x4B6178, on_mine: 0x15508A, played: 0x1B69B6 }
+        "purple" => Palette { canvas: 0xF0ECF7, mine: 0xE7DEFC, mine_soft: 0x62587C, on_mine: 0x5B34A0, played: 0x7048C0 }
+        "rose" => Palette { canvas: 0xF7ECEE, mine: 0xFDDDE4, mine_soft: 0x78535E, on_mine: 0x9A2448, played: 0xB93A60 }
+        "amber" => Palette { canvas: 0xF7F0E1, mine: 0xFFE6C2, mine_soft: 0x6F5C3B, on_mine: 0x804A00, played: 0x955B08 }
+        "graphite" => Palette { canvas: 0xEEEFF0, mine: 0xDDE1E5, mine_soft: 0x555C63, on_mine: 0x34495E, played: 0x4A6580 }
+        _ => Palette { canvas: 0xF4EFE8, mine: 0xD9FDD3, mine_soft: 0x4F6B55, on_mine: 0x135E3C, played: 0x087A45 }
+    }
+}
+
+pub fn Fio.tint_name(s: Fio, key: str) -> str {
+    match key {
+        "blue" => s.tr("Azul", "Blue")
+        "purple" => s.tr("Roxo", "Purple")
+        "rose" => s.tr("Rosa", "Rose")
+        "amber" => s.tr("Âmbar", "Amber")
+        "graphite" => s.tr("Grafite", "Graphite")
+        _ => s.tr("Verde", "Green")
+    }
+}
+
+pub fn Preferences.chat_style(p: Preferences, store: str, chat: u64) -> ChatStyle {
+    if !store.is_empty() {
+        for r in p.rooms {
+            if r.store != store { continue }
+            for c in r.chats { if c.id == chat { return c.duplicate() } }
+        }
+    }
+    ChatStyle { id: chat }
+}
+
+pub fn Preferences.set_chat_style(mut p: Preferences, store: str, style: ChatStyle) {
+    if store.is_empty() || style.id == 0 { return }
+    let rooms: Vec<RoomStyle> = []
+    let found = false
+    for r in p.rooms {
+        let here = r.store == store
+        let chats: Vec<ChatStyle> = []
+        for c in r.chats { if !here || c.id != style.id { chats.push(c.duplicate()) } }
+        if here && !found {
+            found = true
+            if !style.blank() { chats.push(style.duplicate()) }
+        }
+        if !chats.is_empty() { rooms.push(RoomStyle { store: r.store.clone(), chats: move chats }) }
+    }
+    if !found && !style.blank() { rooms.push(RoomStyle { store: store.clone(), chats: [style.duplicate()] }) }
+    p.rooms = move rooms
+}
+
+pub fn style_field(part: str, store: str, chat: u64) -> str { "room:$part:$store:$chat" }
+
+pub fn Preferences.update_style(mut p: Preferences, field: str, current: Preferences) {
+    match field {
+        "tint" => { p.tint = current.tint.clone(); return }
+        "wall" => { p.wall = current.wall.clone(); return }
+        "look" => { p.tint = current.tint.clone(); p.wall = current.wall.clone(); return }
+        _ => {}
+    }
+    let parts: Vec<str> = []
+    for part in std.text.split(field, ":") { parts.push(part.clone()) }
+    if parts.len() != 4 || parts[0] != "room" { return }
+    let chat = std.num.parse_u64(parts[3]) ?? 0
+    let part = parts[1]
+    let next = p.chat_style(parts[2], chat)
+    let mine = current.chat_style(parts[2], chat)
+    if part == "tint" || part == "look" || part == "all" { next.tint = mine.tint.clone() }
+    if part == "wall" || part == "look" || part == "all" { next.wall = mine.wall.clone() }
+    if part == "paper" || part == "all" { next.paper = mine.paper.clone() }
+    p.set_chat_style(parts[2], next)
+}
+
+pub fn Preferences.styled_chats(p: Preferences, store: str) -> u64 {
+    if store.is_empty() { return 0 }
+    let n: u64 = 0
+    for r in p.rooms { if r.store == store { n += r.chats.len() } }
+    n
+}
+
+priv fn first_known(own: str, all: str) -> str {
+    if known_tint(own) { own.clone() } else if known_tint(all) { all.clone() } else { DEFAULT_TINT.clone() }
+}
+
+pub fn Fio.worn(s: Fio, chat: u64) -> Worn {
+    let own = s.prefs.chat_style(s.store_id(), chat)
+    let paper = match own.paper { "on" => true, "off" => false, _ => s.prefs.paper }
+    Worn { tint: first_known(own.tint, s.prefs.tint), wall: first_known(own.wall, s.prefs.wall), paper, own: !own.blank() }
+}
+
+pub fn Fio.dress(mut s: Fio) {
+    let worn = s.worn(s.open)
+    let p = palette(worn.tint, s.look.dark)
+    s.look.canvas = palette(worn.wall, s.look.dark).canvas
+    s.look.mine = p.mine
+    s.look.mine_soft = p.mine_soft
+    s.look.on_mine = p.on_mine
+    s.look.played = p.played
+    s.look.paper = worn.paper && !s.look.plain
+}
+
+pub fn Panel.styling(p: Panel) -> bool {
+    match p.name {
+        "chatTheme" | "chatThemeHere" | "chatBubble" | "chatBubbleHere" | "chatWall" | "chatWallHere" => true
+        _ => false
+    }
+}
+
+pub fn Fio.style_heading(s: Fio) -> str {
+    match s.menu.name {
+        "chatBubble" | "chatBubbleHere" => s.tr("Balão de conversa", "Chat bubble")
+        "chatWall" | "chatWallHere" => s.tr("Papel de parede", "Wallpaper")
+        _ => s.tr("Tema da conversa", "Chat theme")
+    }
+}
+
+priv fn Fio.styled_chat(s: Fio) -> u64 { if s.menu.name.ends_with("Here") { s.menu.chat } else { 0 } }
+
+priv fn Fio.stylable(s: Fio, chat: u64) -> bool { if s.chat(chat) is .Some(c) { !c.restricted } else { false } }
+
+pub fn Fio.style_command(mut s: Fio, name: str) -> bool {
+    let at = std.text.find_byte_from(name, 0, { b => b == 58 }) ?? name.len()
+    let (part, key) = (name[0..at].clone(), if at < name.len() { name[at + 1..name.len()].clone() } else { "" })
+    let known = match part {
+        "tint" | "wall" | "look" => known_tint(key)
+        "paper" => key == "on" || key == "off"
+        "styleReset" => key.is_empty() && s.menu.name == "chatThemeHere"
+        _ => return false
+    }
+    if part == "paper" && key.is_empty() { return false }
+    if !known || !s.menu.styling() { return true }
+    if !s.menu.name.ends_with("Here") {
+        if part == "tint" || part == "look" { s.prefs.tint = key.clone() }
+        if part == "wall" || part == "look" { s.prefs.wall = key.clone() }
+        if part == "paper" { s.prefs.paper = key == "on" }
+        s.acts.push(.Preferences(move part))
+        return true
+    }
+    let chat = s.styled_chat()
+    if !s.stylable(chat) { s.failure("not_found"); return true }
+    let store = s.store_id()
+    if store.is_empty() { s.failure("offline"); return true }
+    let next = s.prefs.chat_style(store, chat)
+    if part == "styleReset" { next = ChatStyle { id: chat }; part = "all" }
+    if part == "tint" || part == "look" { next.tint = key.clone() }
+    if part == "wall" || part == "look" { next.wall = key.clone() }
+    if part == "paper" { next.paper = key.clone() }
+    s.prefs.set_chat_style(store, next)
+    s.acts.push(.Preferences(style_field(part, store, chat)))
+    true
+}
+
+priv const PAGE_W: f32 = 440.0
+priv const COLUMNS: u64 = 3
+priv const GAP: f32 = 8.0
+priv const TILE_H: f32 = 72.0
+
+pub fn style_page(s: Fio, mut v: ui.View<Msg>) {
+    let chat = s.styled_chat()
+    let here = s.menu.name.ends_with("Here")
+    if here && !s.stylable(chat) {
+        empty_tip(s, mut v, "paintbrush", s.tr("Conversa indisponível", "Chat unavailable"), s.tr("Ela está protegida ou não está mais neste arquivo.", "It is protected or no longer in this archive."))
+        return
+    }
+    let worn = s.worn(chat)
+    preview(s, mut v, worn)
+    gap_h(mut v, "after", 16.0)
+    match s.menu.name {
+        "chatBubble" | "chatBubbleHere" => grid(s, mut v, "tint", worn)
+        "chatWall" | "chatWallHere" => {
+            let st = group_style(mut v, s.look)
+            v.col("patterns", ui.Box { style: st }) { mut v =>
+                style_row(s, mut v, "paper:on", s.paper_name(true), "", .Some(worn.paper), false)
+                style_row(s, mut v, "paper:off", s.paper_name(false), "", .Some(!worn.paper), true)
+            }
+            style_caption(s, mut v, "color", s.tr("Cor", "Color"))
+            grid(s, mut v, "wall", worn)
+        }
+        _ => {
+            let st = group_style(mut v, s.look)
+            v.col("parts", ui.Box { style: st }) { mut v =>
+                style_row(s, mut v, if here { "chatBubbleHere" } else { "chatBubble" }, s.tr("Balão de conversa", "Chat bubble"), s.tint_name(worn.tint), .None, false)
+                style_row(s, mut v, if here { "chatWallHere" } else { "chatWall" }, s.tr("Papel de parede", "Wallpaper"), s.wall_value(worn), .None, true)
+            }
+            style_caption(s, mut v, "featured", s.tr("Em destaque", "Featured"))
+            grid(s, mut v, "look", worn)
+        }
+    }
+    v.row("scope", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets { left: 12.0, top: 8.0 } }) { mut v =>
+        say_fill(mut v, "text", s.scope_note(chat, worn.own), typed(12.5, 17.0, ui.FACE_REGULAR), s.look.soft)
+        if s.menu.name == "chatThemeHere" && worn.own { push(mut v, s.look, "reset", s.tr("Usar tema padrão", "Use default theme"), .Tinted, action("styleReset")) }
+    }
+}
+
+priv fn Fio.paper_name(s: Fio, on: bool) -> str {
+    if on { s.tr("Papel de parede doodle", "Doodle wallpaper") } else { s.tr("Papel de parede liso", "Plain wallpaper") }
+}
+
+priv fn Fio.wall_name(s: Fio, key: str) -> str { if key == DEFAULT_TINT { s.tr("Padrão", "Default") } else { s.tint_name(key) } }
+
+priv fn Fio.wall_value(s: Fio, worn: Worn) -> str {
+    let kind = if worn.paper { "Doodle" } else { s.tr("Liso", "Plain") }
+    if worn.wall == DEFAULT_TINT { kind } else { "${s.wall_name(worn.wall)}, ${fold(kind)}" }
+}
+
+priv fn Fio.scope_note(s: Fio, chat: u64, own: bool) -> str {
+    if chat != 0 {
+        let title = if s.chat(chat) is .Some(c) { if s.namesakes(c.title) > 1 { "${c.title} #$chat" } else { c.title.clone() } } else { "" }
+        if own { return s.tr("Só em $title.", "Only in $title.") }
+        return s.tr("$title usa o tema padrão das conversas.", "$title uses the default chat theme.")
+    }
+    match s.prefs.styled_chats(s.store_id()) {
+        0 => s.tr("Vale para todas as conversas. Para mudar só uma, abra o menu dela.", "Applies to all chats. To change just one, open its menu.")
+        1 => s.tr("Vale para todas as conversas, menos 1 que tem tema próprio.", "Applies to all chats except 1 with its own theme.")
+        n => s.tr("Vale para todas as conversas, menos $n que têm tema próprio.", "Applies to all chats except $n with their own theme.")
+    }
+}
+
+priv fn style_caption(s: Fio, mut v: ui.View<Msg>, key: str, text: str) {
+    v.col(key, ui.Box { pad: ui.Insets { left: 12.0, top: 16.0, bottom: 8.0 } }) { mut v =>
+        say(mut v, "t", text, plain(ui.FACE_SEMIBOLD), s.look.soft)
+        v.describe_heading()
+    }
+}
+
+priv fn style_row(s: Fio, mut v: ui.View<Msg>, key: str, label: str, value: str, on: Option<bool>, separator: bool) {
+    let l = s.look
+    let st = v.style(ui.Style { hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), radius: 9.0 })
+    let choice = on is .Some(_)
+    let picked = on ?? false
+    v.col(key, ui.Box { style: st, h: .Fixed { pt: 42.0 } }) { mut v =>
+        if separator { v.col("line", ui.Box { pad: ui.Insets { left: 15.0 } }) { mut v => rule(mut v, "r", if l.dark { 0x484848 } else { 0xE4E4E6 }) } }
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 15.0, right: 10.0 } }) { mut v =>
+            say_fill(mut v, "label", label, typed(13.5, 18.0, ui.FACE_MEDIUM), l.ink)
+            if !value.is_empty() { say(mut v, "value", value, plain(ui.FACE_REGULAR), l.soft) }
+            if picked || !choice { v.system_symbol("next", if picked { "checkmark" } else { "chevron.right" }, 14.0, 10.0, 1, .Color { color: ui.Color.from_rgb(if picked { l.accent } else { l.faint }, 1.0) }) }
+        }
+    }
+    v.on_click(action(key))
+    v.describe_click_label(if value.is_empty() { label.clone() } else { "$label, $value" })
+    if choice { v.describe_radio(picked) }
+}
+
+priv fn wallpaper(s: Fio, mut v: ui.View<Msg>, on: bool, w: f32, h: f32) {
+    if !on || s.look.plain { return }
+    let ink = v.style(ui.Style { opacity: s.look.paper_ink })
+    v.stack("ink", ui.Box { style: ink }) { mut v => draw_paper(mut v, s.paper, w, h) }
+}
+
+priv fn preview(s: Fio, mut v: ui.View<Msg>, worn: Worn) {
+    let l = s.look
+    let p = palette(worn.tint, l.dark)
+    let wall = v.style(ui.Style { bg: paint(palette(worn.wall, l.dark).canvas), radius: 11.0, clip_children: true })
+    let high = 3.0 * (l.body_line + 2.0 * l.bubble_y) + l.apart + l.near + 24.0
+    v.stack("preview", ui.Box { h: .Fixed { pt: high }, style: wall }) { mut v =>
+        wallpaper(s, mut v, worn.paper, PAGE_W, high)
+        v.col("chat", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            sample(s, mut v, p, "a", s.tr("Chego às sete. Levo alguma coisa?", "I’ll be there at seven. Need anything?"), false, true)
+            gap_h(mut v, "turn", l.apart)
+            sample(s, mut v, p, "b", s.tr("Só gelo", "Just ice"), true, false)
+            gap_h(mut v, "run", l.near)
+            sample(s, mut v, p, "c", s.tr("E aquela sua playlist!", "And that playlist of yours!"), true, true)
+        }
+    }
+    v.decorative()
+}
+
+priv fn sample(s: Fio, mut v: ui.View<Msg>, p: Palette, key: str, text: str, mine: bool, ends: bool) {
+    let l = s.look
+    let bg = if mine { p.mine } else { l.raised }
+    let soft = if mine { p.mine_soft } else { l.faint }
+    let far: f32 = 12.0
+    let hook = if ends { 0.0 } else { far }
+    let radii = if mine { ui.CornerRadii.new(far, far, hook, far) } else { ui.CornerRadii.new(far, far, far, hook) }
+    let base = if l.dark { ui.Style {} } else { ui.Style { shadow_blur: 1.5, shadow_dy: 0.5, shadow_alpha: 0.12 } }
+    let st = v.style(ui.Style { bg: paint(bg), radii: .Some(radii), ..base })
+    v.col(key, ui.Box { align: if mine { .End } else { .Start } }) { mut v =>
+        v.row("line", ui.Box { w: .Hug, align: .End }) { mut v =>
+            if !mine { tail(mut v, bg, false) }
+            v.row("in", ui.Box { w: .Hug, gap: 12.0, align: .End, pad: ui.Insets.xy(l.bubble_x, l.bubble_y), style: st }) { mut v =>
+                say(mut v, "t", text, body_font(l), l.ink)
+                v.row("sent", ui.Box { w: .Hug, h: .Fixed { pt: 14.0 }, gap: 3.0, align: .Center }) { mut v =>
+                    say(mut v, "when", s.clock(s.now.to_u64()), typed(11.0, 14.0, ui.FACE_REGULAR), soft)
+                    if mine { ticks(mut v, soft) }
+                }
+            }
+            if mine { if ends { tail(mut v, bg, true) } else { v.spacer("tail", .Fixed { pt: TAIL }, .Fixed { pt: 1.0 }) } }
+        }
+    }
+}
+
+priv fn grid(s: Fio, mut v: ui.View<Msg>, part: str, worn: Worn) {
+    let all = tints()
+    v.col("grid", ui.Box { gap: GAP }) { mut v =>
+        for r in 0..(all.len() + COLUMNS - 1) / COLUMNS {
+            v.row_ix(r, ui.Box { gap: GAP }) { mut v =>
+                for i in r * COLUMNS..std.num.min((r + 1) * COLUMNS, all.len()) { swatch(s, mut v, part, all[i], worn) }
+            }
+        }
+    }
+}
+
+priv fn swatch(s: Fio, mut v: ui.View<Msg>, part: str, key: str, worn: Worn) {
+    let l = s.look
+    let on = match part { "tint" => worn.tint == key, "wall" => worn.wall == key, _ => worn.tint == key && worn.wall == key }
+    let name = if part == "wall" { s.wall_name(key) } else { s.tint_name(key) }
+    let p = palette(if part == "wall" { worn.tint } else { key }, l.dark)
+    let canvas = palette(if part == "tint" { worn.wall } else { key }, l.dark).canvas
+    let hit = v.style(ui.Style { bg: wash(l.ink, 0.0), hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), radius: 15.0 })
+    let edge = v.style(ui.Style { bg: paint(canvas), radius: 11.0, clip_children: true, border_w: if on { 2.0 } else { 1.0 }, border: paint(if on { l.accent } else { l.line }) })
+    let theirs = v.style(ui.Style { bg: paint(l.raised), radius: 8.0 })
+    let own = v.style(ui.Style { bg: paint(p.mine), radius: 8.0 })
+    let w = (PAGE_W - GAP * (COLUMNS - 1).to_f32()) / COLUMNS.to_f32()
+    v.col("$part:$key", ui.Box { pad: ui.Insets.all(4.0), style: hit }) { mut v =>
+        v.stack("tile", ui.Box { h: .Fixed { pt: TILE_H }, style: edge }) { mut v =>
+            wallpaper(s, mut v, worn.paper, w - 8.0, TILE_H)
+            v.col("chat", ui.Box { h: .Fill, justify: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.rect("a", ui.Box { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 20.0 }, style: theirs })
+                v.row("mine", ui.Box { justify: .End }) { mut v => v.rect("b", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 24.0 }, style: own }) }
+            }
+        }
+        v.row("name", ui.Box { h: .Fixed { pt: 26.0 }, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+            if on { v.system_symbol("on", "checkmark", 14.0, 11.0, 2, .Color { color: ui.Color.from_rgb(l.accent, 1.0) }) }
+            say(mut v, "t", name, plain(if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), l.ink)
+        }
+    }
+    v.on_click(action("$part:$key"))
+    v.describe_click_label(name)
+    v.describe_radio(on)
+}

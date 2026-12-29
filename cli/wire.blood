@@ -1,0 +1,161 @@
+namespace fio_cli
+
+const REQUEST_NS: u64 = 5_000_000_000
+const CONNECT_RETRY_NS: u64 = 250_000_000
+const MAX_REPLY_BYTES: u64 = 4_194_304
+const MAX_CHATS: u64 = 500
+
+priv fn unavailable() -> Failure {
+    Failure { code: 3, error: "engine_unavailable", detail: "no engine is listening on FIO_SOCKET" }
+}
+
+priv fn bad_response(detail: str) -> Failure {
+    Failure { code: 3, error: "bad_response", detail: detail.clone() }
+}
+
+priv fn connect(path: str) -> std.os.Fd needs { std.sys.Unix, std.sys.Clock } fails { Failure } {
+    let started = std.sys.Clock.now()
+    loop {
+        match (try std.sys.Unix.connect(path)) {
+            .Ok(fd) => return fd,
+            .Err(e) => {
+                let refused = e.kind is .Other(code) && code == std.os.ECONNREFUSED
+                if !refused || std.sys.Clock.now() - started >= CONNECT_RETRY_NS { fail unavailable() }
+            },
+        }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+}
+
+priv fn wait_ready(mut poll: std.sys.Poller, deadline: u64) needs { std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let now = std.sys.Clock.now()
+    if now >= deadline {
+        fail Failure { code: 3, error: "timeout", detail: "the engine did not answer in time" }
+    }
+    let ready: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(deadline - now)) catch {
+        std.sys.IoError { .. } => fail bad_response("waiting for the engine failed"),
+    }
+}
+
+priv fn send_request(fd: std.os.Fd, mut poll: std.sys.Poller, request: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let bytes = std.bytes.Bytes.with_capacity(request.len() + 1)
+    bytes.push_str(request)
+    bytes.push_byte('\n')
+    let sent: u64 = 0
+    while sent < bytes.len() {
+        match (try std.sys.Net.send_from(fd, bytes, sent)) {
+            .Ok(n) => sent += n,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail bad_response("the engine closed the connection early") }
+                wait_ready(mut poll, deadline)?
+            },
+        }
+    }
+}
+
+priv fn read_reply(fd: std.os.Fd, mut poll: std.sys.Poller, deadline: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let bytes = std.bytes.Bytes.with_capacity(65536)
+    loop {
+        let before = bytes.len()
+        match (try std.sys.Net.recv_upto(fd, mut bytes, 65536)) {
+            .Ok(n) => {
+                if n == 0 { fail bad_response("the engine closed the connection before a full reply") }
+                if bytes.len() > MAX_REPLY_BYTES { fail bad_response("the reply is too large") }
+                let at = std.bytes.find_byte(bytes, before, bytes.len(), '\n')
+                if at < bytes.len() {
+                    if at + 1 != bytes.len() { fail bad_response("the engine sent more than one reply") }
+                    bytes.truncate(at)
+                    return bytes.to_str() catch {
+                        std.Malformed { .. } => fail bad_response("the reply is not UTF-8"),
+                    }
+                }
+            },
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail bad_response("the engine closed the connection before a full reply") }
+                wait_ready(mut poll, deadline)?
+            },
+        }
+    }
+}
+
+pub fn check_reply(line: str) fails { Failure } {
+    let refused: Option<str> = try {
+        let doc = std.json.Doc.parse(line)?
+        let _ = doc.root()
+        let root = std.json.Cursor.new(line)
+        if root.field("ok")?.as_bool()? { .None } else { .Some(root.field("error")?.as_str()?) }
+    } catch {
+        std.json.Bad { .. } => fail bad_response("the reply is not a valid result"),
+    }
+    if refused is .Some(error) {
+        fail Failure { code: 1, error: error.clone() }
+    }
+}
+
+pub fn check_anchor(line: str, around: u64) fails { Failure } {
+    let anchor = try { std.json.Cursor.new(line).field("anchor")?.as_u64()? } catch { std.json.Bad { .. } => 0 }
+    if anchor != around { fail bad_response("the engine did not answer --around; it may be an older version") }
+}
+
+/// An older engine ignores a time it is given. Each page it got right anyway is still right.
+pub fn check_dated(line: str, since: u64, until: u64) fails { Failure } {
+    let kept = try {
+        let messages = std.json.Cursor.new(line).field("messages")?
+        let inside = true
+        while messages.next_elem()? is .Some(message) {
+            let ts = message.field("ts")?.as_u64()?
+            if ts < since || ts >= until { inside = false }
+        }
+        inside
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !kept { fail bad_response("the engine did not answer --since or --until; it may be an older version") }
+}
+
+pub fn check_all(line: str) fails { Failure } {
+    let whole = try {
+        let chats = std.json.Cursor.new(line).field("chats")?
+        let count: u64 = 0
+        while chats.next_elem()? is .Some(_) { count += 1 }
+        count >= MAX_CHATS || !std.json.Cursor.new(line).field("has_more")?.as_bool()?
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !whole { fail bad_response("the engine did not answer --all; it may be an older version") }
+}
+
+pub fn check_named(line: str) fails { Failure } {
+    try {
+        let chats = std.json.Cursor.new(line).field("chats")?
+        while chats.next_elem()? is .Some(chat) {
+            let _ = chat.field("pending")?.as_u64()?
+        }
+    } catch {
+        std.json.Bad { .. } => fail bad_response("the engine did not answer --query; it may be an older version"),
+    }
+}
+
+pub fn exchange(path: str, request: str) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let deadline = std.sys.Clock.now() + REQUEST_NS
+    let fd = connect(path)?
+    defer std.sys.Net.close_quiet(move fd)
+    let line = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
+        let token = std.sys.Token { raw: 1 }
+        std.sys.Poll.register_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Writable))?
+        send_request(fd, mut poll, request, deadline)?
+        std.sys.Poll.modify_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Readable)) catch {
+            std.sys.IoError { .. } => fail bad_response("waiting for the engine failed"),
+        }
+        read_reply(fd, mut poll, deadline)?
+    } catch {
+        std.sys.IoError { .. } => fail unavailable(),
+        Failure { code, error, detail } => fail Failure { code, error, detail },
+    }
+    check_reply(line)?
+    line
+}

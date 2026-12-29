@@ -1,0 +1,89 @@
+/// The profile menu uses 24-point outlines. Draw the chat shapes in the same grid in
+/// both appearances so the wide bubbles and the small group heads stay sharp at 2x.
+namespace desktop
+
+priv fn xy(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x,y) }
+
+pub fn section_icon(mut v: ui.View<Msg>, key: str, symbol: str, color: u32) {
+    let ink = ui.Color.from_rgb(color,1.0)
+    if key != "inbox" && key != "updates" && key != "communities" && key != "ai" && key != "locked" && key != "archive" {
+        v.system_symbol("icon",symbol,24.0,19.5,1,.Color { color:ink })
+        return
+    }
+    let st = ui.canvas.StrokeStyle { width:1.28, ink }
+    let center = xy(12.0,12.0)
+    v.canvas_static("icon",ui.Size { w:24.0,h:24.0 }) { mut c =>
+        match key {
+            "inbox" => {
+                c.cubic_bezier(xy(4.0,16.0),xy(-2.2,12.0),xy(1.7,4.0),xy(9.7,4.0),st)
+                c.cubic_bezier(xy(9.7,4.0),xy(21.3,4.0),xy(21.9,17.4),xy(9.6,17.4),st)
+                c.quad_bezier(xy(9.6,17.4),xy(4.9,20.0),xy(3.1,19.7),st)
+                c.line(xy(3.1,19.7),xy(4.0,16.0),st)
+                c.cubic_bezier(xy(12.2,4.2),xy(21.8,2.7),xy(26.4,11.3),xy(20.1,16.0),st)
+                c.line(xy(20.1,16.0),xy(21.0,19.7),st)
+                c.quad_bezier(xy(21.0,19.7),xy(19.2,20.0),xy(14.4,17.4),st)
+                c.line(xy(14.4,17.4),xy(12.0,17.3),st)
+            }
+            "updates" => {
+                c.arc(center,5.1,0.0,6.283185,st)
+                c.arc(center,8.5,0.14,1.93,st)
+                c.line(xy(9.0,20.0),xy(4.1,20.7),st)
+                c.line(xy(4.1,20.7),xy(5.1,17.0),st)
+                c.arc(center,8.5,2.52,3.98,st)
+                c.arc(center,8.5,4.32,5.69,st)
+            }
+            "communities" => {
+                c.arc(xy(12.0,7.6),2.9,0.0,6.283185,st)
+                c.arc(xy(4.8,9.3),1.9,0.0,6.283185,st)
+                c.arc(xy(19.2,9.3),1.9,0.0,6.283185,st)
+                c.cubic_bezier(xy(5.5,18.3),xy(5.5,11.0),xy(18.5,11.0),xy(18.5,18.3),st)
+                c.line(xy(5.5,18.3),xy(18.5,18.3),st)
+                c.quad_bezier(xy(6.1,13.4),xy(1.8,13.0),xy(0.9,17.4),st)
+                c.line(xy(0.9,17.4),xy(3.0,17.4),st)
+                c.quad_bezier(xy(17.9,13.4),xy(22.2,13.0),xy(23.1,17.4),st)
+                c.line(xy(23.1,17.4),xy(21.0,17.4),st)
+            }
+            "ai" => {
+                for n in 0..8 {
+                    let a = n.to_f32()*0.7853982
+                    let start = xy(8.7,4.1).rotate(center,a)
+                    let end = xy(12.5,7.0).rotate(center,a)
+                    let pen = ui.canvas.StrokeStyle { width:1.12, ink }
+                    c.cubic_bezier(start,xy(9.8,2.6).rotate(center,a),xy(14.0,5.5).rotate(center,a),end,pen)
+                    c.cubic_bezier(end,xy(11.6,8.4).rotate(center,a),xy(7.7,5.8).rotate(center,a),start,pen)
+                }
+            }
+            "locked" => {
+                c.arc(xy(12.0,6.0),4.0,3.141593,6.283185,st)
+                c.line(xy(8.0,6.0),xy(8.0,8.0),st)
+                c.line(xy(16.0,6.0),xy(16.0,8.0),st)
+                c.line(xy(6.4,8.0),xy(17.6,8.0),st)
+                c.quad_bezier(xy(17.6,8.0),xy(20.0,8.0),xy(20.0,10.4),st)
+                c.line(xy(20.0,10.4),xy(20.0,16.6),st)
+                c.quad_bezier(xy(20.0,16.6),xy(20.0,19.0),xy(17.6,19.0),st)
+                c.line(xy(17.6,19.0),xy(12.0,19.0),st)
+                c.line(xy(12.0,19.0),xy(8.0,21.5),st)
+                c.line(xy(8.0,21.5),xy(8.0,19.0),st)
+                c.quad_bezier(xy(8.0,19.0),xy(4.0,19.0),xy(4.0,16.6),st)
+                c.line(xy(4.0,16.6),xy(4.0,10.4),st)
+                c.quad_bezier(xy(4.0,10.4),xy(4.0,8.0),xy(6.4,8.0),st)
+                c.line(xy(7.8,12.0),xy(16.0,12.0),st)
+                c.line(xy(7.8,15.0),xy(13.4,15.0),st)
+            }
+            "archive" => {
+                c.line(xy(5.3,8.5),xy(5.3,17.7),st)
+                c.quad_bezier(xy(5.3,17.7),xy(5.3,19.6),xy(7.2,19.6),st)
+                c.line(xy(7.2,19.6),xy(16.8,19.6),st)
+                c.quad_bezier(xy(16.8,19.6),xy(18.7,19.6),xy(18.7,17.7),st)
+                c.line(xy(18.7,17.7),xy(18.7,8.5),st)
+                c.line(xy(9.4,12.0),xy(14.6,12.0),st)
+                c.line(xy(4.0,5.4),xy(20.0,5.4),st)
+                c.line(xy(4.0,5.4),xy(4.0,8.5),st)
+                c.line(xy(20.0,5.4),xy(20.0,8.5),st)
+                c.line(xy(4.0,8.5),xy(20.0,8.5),st)
+            }
+            _ => {}
+        }
+    }
+    v.decorative()
+}

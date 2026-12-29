@@ -1,0 +1,273 @@
+/// Small pictures of attachments, for the bubbles in the open chat and the attachment sheet.
+/// `clips.m` makes them in the background from the private copy, a few at a time, and only what is on
+/// screen or staged is asked for. At most `THUMB_IMAGES` pictures stay uploaded, the least recently
+/// shown going first, and none is saved. A thumbnail holds pixels only: no path, name or metadata.
+namespace desktop
+
+/// The longest side asked for, in pixels: a 240 point bubble on a Retina screen.
+pub const THUMB_EDGE: u64 = 480
+
+/// What `clips.m` found. `THUMB_PLAIN` has no picture: another format, or one that can't be read.
+pub const THUMB_READY: u64 = 1
+pub const THUMB_PLAIN: u64 = 2
+pub const THUMB_MISSING: u64 = 3
+
+/// What the picture is of.
+pub const THUMB_PHOTO: u64 = 1
+pub const THUMB_VIDEO: u64 = 2
+pub const THUMB_PDF: u64 = 3
+
+/// Records kept, with or without a picture.
+priv const THUMB_ROWS: u64 = 48
+/// Pictures uploaded at once, each at most 480 by 480.
+priv const THUMB_IMAGES: u64 = 16
+
+/// One finished thumbnail as `take_thumb` hands it over.
+pub struct ThumbPixels {
+    pub key: str = ""
+    pub status: u64 = 0
+    pub kind: u64 = 0
+    pub w: u64 = 0
+    pub h: u64 = 0
+    /// A video's length.
+    pub ms: u64 = 0
+    /// A PDF's page count.
+    pub pages: u64 = 0
+    pub rgba: Vec<u8> = []
+}
+
+@derive(Copy, Eq)
+pub enum ThumbState { Asked, Ready, Plain, Missing }
+
+pub struct Thumb {
+    pub key: str = ""
+    pub state: ThumbState = .Asked
+    pub kind: u64 = 0
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub ms: u64 = 0
+    pub pages: u64 = 0
+    used: u64 = 0
+}
+
+pub struct Thumbs {
+    rows: Vec<Thumb> = []
+    tick: u64 = 0
+    /// Asked for and not yet taken.
+    pub waiting: u64 = 0
+    /// Cancel the native queue before asking for pictures again.
+    cancel: bool = false
+    /// Pictures of dropped records, to release.
+    loose: Vec<ui.ImageId> = []
+    /// The chat they were last asked for.
+    chat: u64 = 0
+}
+
+pub fn Thumbs.find(t: Thumbs, key: str) -> Option<view Thumb> {
+    if key.is_empty() { return .None }
+    for i in 0..t.rows.len() { if t.rows[i].key == key { return t.rows.get_view(i) } }
+    .None
+}
+
+/// Whether `key` has a picture to show.
+pub fn Thumbs.ready(t: Thumbs, key: str) -> bool { if t.find(key) is .Some(row) { row.state == ThumbState.Ready } else { false } }
+
+priv fn Thumbs.at(t: Thumbs, key: str) -> Option<u64> {
+    for i in 0..t.rows.len() { if t.rows[i].key == key { return .Some(i) } }
+    .None
+}
+
+pub fn Thumbs.images(t: Thumbs) -> u64 {
+    let n: u64 = 0
+    for row in t.rows { if !row.image.is_none() { n += 1 } }
+    n
+}
+
+/// Marks every key in `wanted` as shown now and returns, in order, those never asked for.
+pub fn Thumbs.touch(mut t: Thumbs, wanted: Vec<str>) -> Vec<str> {
+    t.tick += 1
+    let fresh: Vec<str> = []
+    for key in wanted {
+        if t.at(key) is .Some(i) { t.rows[i].used = t.tick } else if !fresh.contains(key) { fresh.push(key.clone()) }
+    }
+    fresh
+}
+
+/// `key` went to `clips.m`, which will hand it back once.
+pub fn Thumbs.asked(mut t: Thumbs, key: str) {
+    t.rows.push(Thumb { key: key.clone(), used: t.tick })
+    t.waiting += 1
+}
+
+/// Keeps what came back for a key still listed and returns true. False when nothing here waits for it
+/// any more, and then the caller keeps `image` and must release it.
+pub fn Thumbs.settle(mut t: Thumbs, p: ThumbPixels, image: ui.ImageId) -> bool {
+    let .Some(i) = t.at(p.key) else { return false }
+    if !(t.rows[i].state == ThumbState.Asked) { return false }
+    if t.waiting > 0 { t.waiting -= 1 }
+    t.rows[i].kind = p.kind
+    t.rows[i].ms = p.ms
+    t.rows[i].pages = p.pages
+    if p.status == THUMB_READY && !image.is_none() {
+        t.rows[i].state = .Ready
+        t.rows[i].image = image
+        t.rows[i].w = p.w
+        t.rows[i].h = p.h
+        return true
+    }
+    t.rows[i].state = if p.status == THUMB_MISSING { .Missing } else { .Plain }
+    image.is_none()
+}
+
+/// Forgets the least recently shown records until no more than the limits are kept. Nothing shown on
+/// the latest `touch` goes, nor what is still being made. Returns the pictures to release.
+pub fn Thumbs.trim(mut t: Thumbs) -> Vec<ui.ImageId> {
+    let gone = std.mem.take(mut t.loose)
+    loop {
+        let over_images = t.images() > THUMB_IMAGES
+        if !over_images && t.rows.len() <= THUMB_ROWS { break }
+        let pick: u64 = t.rows.len()
+        for i in 0..t.rows.len() {
+            let r = t.rows[i]
+            if r.state == ThumbState.Asked || r.used == t.tick { continue }
+            if over_images && r.image.is_none() { continue }
+            if pick == t.rows.len() || r.used < t.rows[pick].used { pick = i }
+        }
+        if pick == t.rows.len() { break }
+        let row = t.rows.remove(pick) catch { std.NotFound {} => break }
+        if !row.image.is_none() { gone.push(row.image) }
+    }
+    gone
+}
+
+/// Forgets one record, such as a staged file that was discarded. Its picture goes on the next `trim`.
+pub fn Thumbs.drop(mut t: Thumbs, key: str) {
+    let .Some(i) = t.at(key) else { return }
+    if t.rows[i].state == ThumbState.Asked { t.restart(t.chat); return }
+    let row = t.rows.remove(i) catch { std.NotFound {} => return }
+    if !row.image.is_none() { t.loose.push(row.image) }
+}
+
+/// Forgets what was asked for and not yet made, with `forget_thumbs`, so another chat's pictures
+/// don't wait behind them. The pictures already made stay.
+pub fn Thumbs.restart(mut t: Thumbs, chat: u64) {
+    if t.waiting > 0 { t.cancel = true }
+    t.rows.retain { row => !(row.state == ThumbState.Asked) }
+    t.waiting = 0
+    t.chat = chat
+}
+
+/// File keys have no chat identifier. On a lock or deletion, release all cached
+/// pictures and request only those the current window can still see.
+pub fn Thumbs.purge(mut t: Thumbs) {
+    t.restart(t.chat)
+    for row in t.rows { if !row.image.is_none() { t.loose.push(row.image) } }
+    t.rows.clear()
+}
+
+/// The attachments that need a picture now: the staged one first, then those in the rows the open
+/// chat lays out. Voice notes have none.
+pub fn Fio.wanted_thumbs(s: Fio) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.menu.name == "file" && !s.media.clip.key.is_empty() && s.media.clip.ms == 0 { out.push(s.media.clip.key.clone()) }
+    let .Some(i) = s.thread_at(s.open) else { return out }
+    let .Some(t) = s.threads.get_view(i) else { return out }
+    let at = t.list.shown()
+    for row in at.first..std.num.min(at.end, t.rows.len()) {
+        let m = t.rows[row]
+        if s.shows_file(m) && !out.contains(m.attachment) { out.push(m.attachment.clone()) }
+    }
+    out
+}
+
+/// Whether `m` is a file rather than words or a voice note.
+pub fn Fio.shows_file(s: Fio, m: WireMessage) -> bool { !m.attachment.is_empty() && m.kind != "voice" && !m.is_card() }
+
+/// What the label of a file says it is, from the mark `clips.m` put before its name.
+pub fn file_glyph(body: str) -> u64 {
+    if std.text.starts_with(body, "📷 ") { THUMB_PHOTO }
+    else if std.text.starts_with(body, "🎥 ") { THUMB_VIDEO }
+    else if std.text.starts_with(body, "🎵 ") || std.text.starts_with(body, "🎙 ") { 4 }
+    else { 0 }
+}
+
+/// The file's name without that mark.
+pub fn file_name(body: str) -> str {
+    for mark in ["📷 ", "🎥 ", "🎵 ", "🎙 ", "📎 "] {
+        if std.text.starts_with(body, mark) { return body[mark.len()..body.len()].clone() }
+    }
+    body.clone()
+}
+
+/// Words about a file without a picture: what it is, or that it isn't here.
+pub fn Fio.file_facts(s: Fio, body: str, t: Option<view Thumb>) -> str {
+    if t is .Some(row) {
+        if row.state == ThumbState.Missing { return s.media_problem("missing") }
+        if row.kind == THUMB_PDF && row.pages > 0 {
+            return if row.pages == 1 { s.tr("PDF · 1 página", "PDF · 1 page") } else { s.tr("PDF · ${row.pages} páginas", "PDF · ${row.pages} pages") }
+        }
+        if row.kind == THUMB_PDF { return "PDF" }
+    }
+    let name = file_name(body)
+    match file_glyph(body) {
+        1 => s.tr("Foto", "Photo")
+        2 => s.tr("Vídeo", "Video")
+        4 => s.tr("Áudio", "Audio")
+        _ => {
+            let dot = std.text.rfind(name, ".") ?? name.len()
+            let ext = if dot + 1 < name.len() && name.len() - dot <= 6 { name[dot + 1..name.len()].upper() } else { "" }
+            if ext.is_empty() { s.tr("Documento", "Document") } else { s.tr("Documento · $ext", "Document · $ext") }
+        }
+    }
+}
+
+/// The SF Symbol for a file without a picture.
+pub fn file_symbol(body: str, t: Option<view Thumb>) -> str {
+    if t is .Some(row) {
+        if row.state == ThumbState.Missing { return "exclamationmark.triangle" }
+        if row.kind == THUMB_PDF { return "doc.richtext" }
+    }
+    match file_glyph(body) { 1 => "photo", 2 => "video", 4 => "music.note", _ => "doc" }
+}
+
+/// A picture `w` by `h` pixels fitted into at most `most_w` by `most_h` points, no smaller than
+/// `least` on either side when it can help it. The frame is what the bubble reserves, and the picture
+/// sits centred in it with its own proportions.
+@derive(Copy)
+pub struct Fitted { pub frame_w: f32, pub frame_h: f32, pub w: f32, pub h: f32 }
+
+pub fn fit_picture(w: u64, h: u64, most_w: f32, most_h: f32, least: f32) -> Fitted {
+    if w == 0 || h == 0 { return Fitted { frame_w: most_w, frame_h: least, w: most_w, h: least } }
+    let ratio = h.to_f32() / w.to_f32()
+    let pw = most_w
+    let ph = pw * ratio
+    if ph > most_h { ph = most_h; pw = ph / ratio }
+    let fw = std.num.clamp(pw, std.num.min(least, most_w), most_w)
+    let fh = std.num.clamp(ph, std.num.min(least, most_h), most_h)
+    Fitted { frame_w: std.f32.round(fw), frame_h: std.f32.round(fh), w: std.f32.round(pw), h: std.f32.round(ph) }
+}
+
+/// Captions share the line-break table with messages, beside every message number.
+pub fn caption_key(id: u64) -> u64 { id | (1 << 62) }
+
+/// Takes what `clips.m` finished, asks for what is on screen and has none yet, and lets go of the
+/// pictures no longer kept. Uploading is the only work here on the main thread.
+pub fn Stage.track_thumbs(mut g: Stage) needs { Clips, ui.WindowHost } {
+    let t = std.mem.replace(mut g.app.thumbs, Thumbs {})
+    if t.chat != g.app.open { t.restart(g.app.open) }
+    if t.cancel { forget_thumbs(); t.cancel = false }
+    while t.waiting > 0 {
+        let .Some(p) = take_thumb() else { break }
+        let wanted = if t.find(p.key) is .Some(row) { row.state == ThumbState.Asked } else { false }
+        let image = if wanted && p.status == THUMB_READY && p.w > 0 && p.h > 0 && p.rgba.len() == p.w * p.h * 4 { g.sh.upload_image(p.rgba, p.w, p.h) } else { ui.ImageId.none() }
+        if !t.settle(p, image) { g.sh.release_image(image) }
+        g.dirty = true
+    }
+    for key in t.touch(g.app.wanted_thumbs()) {
+        if !request_thumb(g.home, key, THUMB_EDGE) { break }
+        t.asked(key)
+    }
+    for image in t.trim() { g.sh.release_image(image) }
+    g.app.thumbs = move t
+}

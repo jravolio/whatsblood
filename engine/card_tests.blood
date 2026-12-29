@@ -1,0 +1,213 @@
+/// Polls and events: messages that hold more than their text.
+namespace fiod
+
+/// A request to make a poll in chat 1 at `revision`, with `options` as JSON.
+fn poll(revision: u64, options: str) -> str {
+    "{\"op\":\"createPoll\",\"chat\":1,\"revision\":$revision,\"body\":\"Where to?\",\"key\":\"$TOKEN\",\"options\":$options}"
+}
+
+test "a poll is one message, and the user's vote is the only one" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let line = poll(1, r#"["Tasca","Café",  "Pizza"]"#).replace("}", ",\"multiple\":true}")
+        assert ask(s, .App, line) == refused("store_changed")
+        assert own(s, line) == r#"{"ok":true,"id":8,"revision":2}"#
+        let (event, _) = last_event(s)?
+        assert event == "1 message 8 2"
+        let shown = r#""body":"Where to?","kind":"text","ts":5000,"mine":true,"duration":0,"title":"Marina Costa","sent_at":"1970-01-01T01:23:20Z","poll":{"options":["Tasca","Café","Pizza"],"multiple":true,"choices":[]}}"#
+        for surface in [Surface.App, Surface.Agent] { std.test.assert_eq("shown", row(s, surface, 1, 8).contains(shown), true) }
+        assert ask(s, .App, r#"{"op":"chats"}"#).contains(r#""preview":"Where to?""#)
+        let _ = ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":2,"agent":"Research","body":"Shall we?"}"#)
+        for (choices, now) in [("[2,0]", "[0,2]"), ("[1]", "[1]"), ("[]", "[]")] {
+            assert act(s, "vote", 1, 2, ",\"id\":8,\"choices\":$choices") == at(2)
+            let (event, seq) = last_event(s)?
+            assert event == "1 read 4503599627370497 2"
+            assert row(s, .Agent, 1, 8).contains("\"choices\":$now")
+            assert act(s, "vote", 1, 2, ",\"id\":8,\"choices\":$now") == at(2)
+            assert events(s)? == seq
+        }
+        for wrong in ["[3]", "[0,0]", "[0,1,2,3]", "[18446744073709551615]"] { assert act(s, "vote", 1, 2, ",\"id\":8,\"choices\":$wrong") == refused("bad_request") }
+        assert act(s, "vote", 1, 2, ",\"id\":1,\"choices\":[0]") == refused("wrong_kind")
+        assert act(s, "vote", 1, 2, ",\"id\":2,\"choices\":[0]") == refused("not_found")
+        assert act(s, "respond", 1, 2, ",\"id\":8,\"body\":\"going\"") == refused("wrong_kind")
+        assert act(s, "cancelEvent", 1, 2, ",\"id\":8") == refused("wrong_kind")
+        assert act(s, "edit", 1, 2, ",\"id\":8,\"body\":\"x\"") == refused("not_editable")
+        assert ask(s, .App, r#"{"op":"drafts","chat":1}"#).contains("Shall we?")
+        // One answer only.
+        let single = poll(2, r#"["Sim","Não"]"#).replace("0123", "aaaa")
+        assert own(s, single) == r#"{"ok":true,"id":9,"revision":3}"#
+        assert act(s, "vote", 1, 3, ",\"id\":9,\"choices\":[0,1]") == refused("bad_request")
+        assert act(s, "vote", 1, 3, ",\"id\":9,\"choices\":[1]") == at(3)
+        // The other things a person does to a message work on this one too.
+        assert act(s, "react", 1, 3, ",\"id\":9,\"body\":\"👍\"") == at(3)
+        assert act(s, "star", 1, 3, ",\"id\":9") == at(3)
+        assert own(s, r#"{"op":"send","chat":1,"revision":3,"body":"ok","reply_to":9}"#) == r#"{"ok":true,"id":10,"revision":4}"#
+        assert row(s, .App, 1, 10).contains(r#""quote":"Where to?","quote_sender":"You""#)
+        assert ask(s, .App, r#"{"op":"stars"}"#).contains(r#""starred":true,"reaction":"👍","poll":{"options":["Sim","Não"],"multiple":false,"choices":[1]}}"#)
+        s.close()
+    }
+}
+
+test "a poll or event that says too little or too much is refused" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        for (options, code) in [
+            ("[]", "bad_request"), (r#"["a"]"#, "bad_request"), (r#"["1","2","3","4","5","6","7","8","9","10","11","12","13"]"#, "bad_request"),
+            (r#"["a"," "]"#, "bad_body"), (r#"["a","b","a"]"#, "bad_body"), ("[\"a\",\"${"b".repeat(401)}\"]", "bad_body"), (r#"["a",1]"#, "bad_request"), ("\"a\"", "bad_request"),
+        ] { std.test.assert_eq(options, own(s, poll(1, options)), refused(code)) }
+        let ok = poll(1, r#"["a","b"]"#)
+        assert own(s, ok.replace("Where to?", " ")) == refused("bad_body")
+        assert own(s, ok.replace("Where to?", "x".repeat(3999))) == refused("bad_body")
+        assert own(s, ok.replace("0123", "012G")) == refused("bad_key")
+        assert own(s, ok.replace("\"revision\":1", "\"revision\":2")) == refused("stale")
+        assert own(s, ok.replace("{", "{\"reply_to\":5,")) == refused("reply_gone")
+        let event = "{\"op\":\"createEvent\",\"chat\":1,\"revision\":1,\"body\":\"Jantar\",\"key\":\"$TOKEN\",\"starts\":6000}"
+        for (from, to, code) in [
+            ("6000", "5000", "bad_request"), ("6000", "0", "bad_request"), ("6000", "18446744073709551615", "bad_request"), ("6000", "6000,\"ends\":6000", "bad_request"),
+            ("6000", "6000,\"ends\":18446744073709551615", "bad_request"), ("Jantar", "", "bad_body"), ("6000", "6000,\"place\":\" \"", "bad_body"),
+        ] { std.test.assert_eq(to, own(s, event.replace(from, to)), refused(code)) }
+        assert own(s, event.replace("6000", "6000,\"details\":\"${"x".repeat(3995)}\"")) == refused("bad_body")
+        assert events(s)? == 0
+        assert own(s, ok.replace("Where to?", "x".repeat(3998))) == r#"{"ok":true,"id":8,"revision":2}"#
+        s.close()
+    }
+}
+
+test "an event takes one response until it is cancelled" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let line = "{\"op\":\"createEvent\",\"chat\":2,\"revision\":1,\"body\":\"Jantar\",\"key\":\"$TOKEN\",\"starts\":6000,\"ends\":7000,\"place\":\"Rua Augusta 1\",\"details\":\"Leva\\nvinho\",\"reply_to\":7}"
+        assert own(s, line) == r#"{"ok":true,"id":8,"revision":2}"#
+        let shown = r#""reply_to":7,"quote":"Don't forget the well-known bakery","quote_sender":"Ana","event":{"starts":6000,"ends":7000,"place":"Rua Augusta 1","details":"Leva\nvinho","response":"","cancelled":false}}"#
+        for surface in [Surface.App, Surface.Agent] { assert row(s, surface, 2, 8).contains(shown) }
+        assert act(s, "respond", 2, 2, ",\"id\":8,\"body\":\"perhaps\"") == refused("bad_body")
+        for response in ["going", "maybe", "declined", ""] {
+            assert act(s, "respond", 2, 2, ",\"id\":8,\"body\":\"$response\"") == at(2)
+            assert row(s, .Agent, 2, 8).contains("\"response\":\"$response\"")
+            let seq = events(s)?
+            assert act(s, "respond", 2, 2, ",\"id\":8,\"body\":\"$response\"") == at(2) && events(s)? == seq
+        }
+        assert act(s, "respond", 2, 2, ",\"id\":8,\"body\":\"going\"") == at(2)
+        let _ = ask(s, .Agent, r#"{"op":"draft","chat":2,"revision":2,"agent":"Research","body":"See you there"}"#)
+        poke(path, "UPDATE messages SET mine=0 WHERE id=8")?
+        assert act(s, "cancelEvent", 2, 2, ",\"id\":8") == refused("not_editable")
+        poke(path, "UPDATE messages SET mine=1 WHERE id=8")?
+        assert act(s, "cancelEvent", 2, 2, ",\"id\":8") == at(3)
+        let (event, seq) = last_event(s)?
+        assert event == "2 read 4503599627370497 3"
+        assert row(s, .App, 2, 8).contains(r#""response":"going","cancelled":true}"#)
+        assert ask(s, .App, r#"{"op":"approve","id":1,"revision":3}"#) == refused("stale")
+        assert act(s, "cancelEvent", 2, 3, ",\"id\":8") == at(3)
+        assert act(s, "respond", 2, 3, ",\"id\":8,\"body\":\"maybe\"") == refused("event_cancelled")
+        assert events(s)? == seq
+        s.close()
+    }
+}
+
+test "a poll or event is made once, whatever was done to it since" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let ask_poll = poll(1, r#"["a","b"]"#)
+        assert own(s, ask_poll) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert act(s, "vote", 1, 2, ",\"id\":8,\"choices\":[1]") == at(2)
+        let event = "{\"op\":\"createEvent\",\"chat\":1,\"revision\":2,\"body\":\"Jantar\",\"key\":\"${TOKEN.replace("0123", "aaaa")}\",\"starts\":6000}"
+        assert own(s, event) == r#"{"ok":true,"id":9,"revision":3}"#
+        assert act(s, "cancelEvent", 1, 3, ",\"id\":9") == at(4)
+        let seq = events(s)?
+        assert own(s, ask_poll) == r#"{"ok":true,"id":8,"revision":4}"#
+        // Even once the event is over.
+        assert own_at(s, event, 9000).contains(r#""id":9,"revision":4"#)
+        for other in [
+            ask_poll.replace("\"a\"", "\"c\""), ask_poll.replace("Where", "When"), ask_poll.replace("\"chat\":1", "\"chat\":2"), ask_poll.replace("{", "{\"multiple\":true,"),
+            ask_poll.replace("{", "{\"reply_to\":1,"), event.replace("6000", "6001"), event.replace("6000", "6000,\"place\":\"x\""), event.replace("aaaa", "0123"),
+        ] { std.test.assert_eq(other, own(s, other), refused("key_conflict")) }
+        assert events(s)? == seq
+        s.close()
+        let s = Store.open(path)?
+        assert row(s, .App, 1, 8).contains(r#""choices":[1]"#)
+        s.close()
+    }
+}
+
+test "agents and closed chats get no say in polls and events" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let line = poll(1, r#"["a","b"]"#)
+        let event = line.replace("createPoll", "createEvent").replace("\"options\"", "\"starts\":6000,\"options\"")
+        let whole = line.replace("{", "{\"store\":\"${s.id}\",")
+        assert ask(s, .Agent, whole) == refused("forbidden") && ask(s, .Agent, whole.replace("Poll", "Event")) == refused("forbidden")
+        assert own(s, line) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert own(s, event.replace("0123", "aaaa").replace("\"revision\":1", "\"revision\":2")) == r#"{"ok":true,"id":9,"revision":3}"#
+        let acts = [("vote", ",\"id\":8,\"choices\":[0]"), ("respond", ",\"id\":9,\"body\":\"going\""), ("cancelEvent", ",\"id\":9")]
+        assert act(s, "block", 1, 3, "") == at(4)
+        for (action, fields) in acts { std.test.assert_eq(action, act(s, action, 1, 4, fields), refused("blocked")) }
+        assert own(s, line) == refused("blocked") && own(s, event) == refused("blocked")
+        assert act(s, "lock", 1, 4, "") == at(5)
+        for (action, fields) in acts { std.test.assert_eq(action, act(s, action, 1, 5, fields), refused("restricted")) }
+        assert own(s, line) == refused("restricted")
+        assert ask(s, .Agent, r#"{"op":"messages","chat":1}"#) == refused("not_found")
+        assert act(s, "unlock", 1, 5, "") == at(5)
+        assert act(s, "unblock", 1, 5, "") == at(5)
+        assert act(s, "deleteMessage", 1, 5, ",\"id\":8") == at(6)
+        assert act(s, "vote", 1, 6, ",\"id\":8,\"choices\":[0]") == refused("not_found")
+        // Neither half of one is left behind when saving the other fails.
+        let before = ask(s, .App, r#"{"op":"messages","chat":1}"#)
+        poke(path, "CREATE TRIGGER broken BEFORE INSERT ON fiod_cards BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        assert own(s, line.replace("0123", "bbbb").replace("\"revision\":1", "\"revision\":6")) == refused("storage")
+        assert ask(s, .App, r#"{"op":"messages","chat":1}"#) == before
+        s.close()
+    }
+}
+
+test "a retry after a deletion or the start time brings nothing back" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        // The first event starts and its chat moves on before the app hears back.
+        let event = "{\"op\":\"createEvent\",\"chat\":1,\"revision\":1,\"body\":\"Jantar\",\"key\":\"$TOKEN\",\"starts\":6000,\"reply_to\":1}"
+        assert own(s, event) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert act(s, "deleteMessage", 1, 2, ",\"id\":1") == at(3)
+        assert own_at(s, event, 9000) == r#"{"ok":true,"id":8,"revision":3}"#
+        let shown = row(s, .App, 1, 8)
+        assert shown.contains("\"reply_to\":1,\"event\":") && !shown.contains("quote")
+        // One never saved is judged by the time and the chat as they are now.
+        let late = event.replace("0123", "aaaa").replace("\"revision\":1", "\"revision\":3")
+        assert own_at(s, late, 6000) == refused("bad_request")
+        assert own(s, late) == refused("reply_gone")
+        // Deleted, it stays deleted: the retry names it and brings nothing back.
+        assert act(s, "respond", 1, 3, ",\"id\":8,\"body\":\"going\"") == at(3)
+        assert act(s, "deleteMessage", 1, 3, ",\"id\":8") == at(4)
+        let seq = events(s)?
+        let page = ask(s, .App, r#"{"op":"messages","chat":1}"#)
+        assert own(s, event) == r#"{"ok":true,"id":8,"revision":4}"#
+        for (action, fields) in [("respond", ",\"id\":8,\"body\":\"\""), ("cancelEvent", ",\"id\":8"), ("vote", ",\"id\":8,\"choices\":[]")] {
+            std.test.assert_eq(action, act(s, action, 1, 4, fields), refused("not_found"))
+        }
+        assert events(s)? == seq && ask(s, .App, r#"{"op":"messages","chat":1}"#) == page
+        assert act(s, "clear", 1, 4, "") == at(5)
+        assert own(s, event) == r#"{"ok":true,"id":8,"revision":5}"#
+        assert act(s, "delete", 1, 5, "") == at(6)
+        assert own(s, event) == refused("not_found")
+        // A message of one chat is no message of another.
+        assert own(s, poll(1, r#"["a","b"]"#).replace("\"chat\":1", "\"chat\":2").replace("0123", "bbbb")) == r#"{"ok":true,"id":9,"revision":2}"#
+        assert act(s, "vote", 1, 6, ",\"id\":9,\"choices\":[0]") == refused("not_found")
+        s.close()
+    }
+}

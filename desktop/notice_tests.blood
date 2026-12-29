@@ -1,0 +1,345 @@
+namespace desktop
+
+/// The chat list as it would come next, with one more message in `chat`.
+priv fn list_with(s: Fio, chat: u64) -> Vec<WireChat> {
+    let next = s.chats.clone()
+    for i in 0..next.len() {
+        if next[i].id != chat { continue }
+        next[i].unread += 1
+        next[i].revision += 1
+        next[i].ts += 60
+        next[i].preview = "Are you there?"
+    }
+    next
+}
+
+/// `at_home` in use at a fixed time, with an empty set of banners.
+priv fn watching() -> Fio {
+    let s = at_home()
+    s.now = 1_798_440_000
+    s.ms = 10_000
+    s
+}
+
+/// The list comes, takes its place, and the banners are looked at once.
+priv fn hear_of(mut n: Notices, mut s: Fio, chat: u64, a: Alerts) {
+    let next = list_with(s, chat)
+    n.arrive(s, next, a)
+    s.chats = move next
+    let _ = n.tend(s, a, ui.Id.none())
+}
+
+priv fn showing(n: Notices, s: Fio) -> Vec<u64> { [x.chat for x in n.up if x.from_ms <= s.ms] }
+
+test "a message in another chat shows one banner and leaves everything else alone" {
+    let s = watching()
+    s.set_draft(1, "half a thought")
+    let n = Notices {}
+    hear_of(mut n, mut s, 6, Alerts {})
+    assert showing(n, s) == [6]
+    assert s.open == 1 && s.acts.is_empty() && s.jobs.is_empty() && s.draft(1) == "half a thought"
+    // Sound starts off.
+    assert !n.take_ring(s.ms)
+    // The same list again is not news.
+    let same = s.chats.clone()
+    n.up.clear()
+    n.arrive(s, same, Alerts {})
+    assert n.up.is_empty()
+}
+
+test "the first list, the open chat and our own reply raise nothing" {
+    let s = watching()
+    let n = Notices {}
+    let a = Alerts { direct_sound: .Some(true) }
+    let first = list_with(s, 6)
+    let empty = Fio.new(look_of(1, false))
+    n.arrive(empty, first, a)
+    assert n.up.is_empty() && !n.ring
+    hear_of(mut n, mut s, 1, a)
+    assert n.up.is_empty() && !n.ring
+    let answered = list_with(s, 6)
+    for i in 0..answered.len() { if answered[i].id == 6 { answered[i].preview_mine = true } }
+    n.arrive(s, answered, a)
+    assert n.up.is_empty() && !n.ring
+}
+
+test "a count that comes back from a list read too early is not a new message" {
+    let s = watching()
+    let n = Notices {}
+    hear_of(mut n, mut s, 6, Alerts {})
+    n.up.clear()
+    let old = s.chats.clone()
+    for i in 0..s.chats.len() { s.chats[i].unread = 0 }
+    n.arrive(s, old, Alerts { group_sound: .Some(true), direct_sound: .Some(true) })
+    assert n.up.is_empty() && !n.ring
+}
+
+test "a message read elsewhere before the next one still counts as new" {
+    let s = watching()
+    let n = Notices {}
+    // Chat 2 had three waiting. They were read, and one more came.
+    let next = list_with(s, 2)
+    for i in 0..next.len() { if next[i].id == 2 { next[i].unread = 1 } }
+    n.arrive(s, next, Alerts {})
+    assert n.up.len() == 1 && n.up[0].chat == 2
+}
+
+test "people and groups each answer to their own switches" {
+    for group in [false, true] {
+        let (chat, other): (u64, u64) = if group { (2, 6) } else { (6, 2) }
+        let off = if group { Alerts { group: false, group_sound: .Some(true), direct_sound: .Some(true) } } else { Alerts { direct: false, group_sound: .Some(true), direct_sound: .Some(true) } }
+        let s = watching()
+        let n = Notices {}
+        let all = s.dock_count(Alerts {})
+        hear_of(mut n, mut s, chat, off)
+        assert showing(n, s).is_empty() && !n.ring && s.dock_count(off) == all - 1
+        hear_of(mut n, mut s, other, off)
+        assert showing(n, s) == [other] && n.ring
+        // Only the sound is off.
+        let hush = if group { Alerts { group_sound: .Some(false), direct_sound: .Some(true) } } else { Alerts { direct_sound: .Some(false), group_sound: .Some(true) } }
+        let t = watching()
+        let m = Notices {}
+        hear_of(mut m, mut t, chat, hush)
+        assert showing(m, t) == [chat] && !m.ring
+    }
+}
+
+test "muted, archived, locked, hidden and blocked chats stay silent" {
+    for how in ["muted", "archived", "locked", "restricted", "blocked"] {
+        let s = watching()
+        for i in 0..s.chats.len() {
+            if s.chats[i].id != 6 { continue }
+            match how {
+                "muted" => s.chats[i].muted_until = s.now.to_u64() + 60
+                "archived" => s.chats[i].archived = true
+                "locked" => s.chats[i].locked = true
+                "restricted" => s.chats[i].restricted = true
+                _ => s.chats[i].blocked = true
+            }
+        }
+        let n = Notices {}
+        let a = Alerts { direct_sound: .Some(true) }
+        hear_of(mut n, mut s, 6, a)
+        assert n.up.is_empty() && !n.ring
+        // The Dock never left out a blocked contact's older messages.
+        assert s.dock_count(a) == if how == "blocked" { 2 } else { 1 }
+    }
+}
+
+test "unlocking a chat does not announce what was waiting in it" {
+    let s = watching()
+    let next = list_with(s, 3)
+    for i in 0..next.len() { next[i].restricted = false }
+    let n = Notices {}
+    n.arrive(s, next, Alerts { direct_sound: .Some(true) })
+    assert n.up.is_empty() && !n.ring
+}
+
+test "a chat that was not listed is announced only when its message is recent" {
+    let s = watching()
+    let next = s.chats.clone()
+    next.push(WireChat { ts: s.now.to_u64() - 5, ..some_chat(9, "Tomás", "direct", 1) })
+    next.push(WireChat { ts: s.now.to_u64() - 86400, ..some_chat(10, "Old friend", "direct", 1) })
+    let n = Notices {}
+    n.arrive(s, next, Alerts {})
+    assert n.up.len() == 1 && n.up[0].chat == 9
+}
+
+test "nothing appears over a menu, the shortcuts, a recording or a file about to go" {
+    for what in ["menu", "help", "recording", "sending", "file"] {
+        let s = watching()
+        let n = Notices {}
+        let a = Alerts { direct_sound: .Some(true) }
+        hear_of(mut n, mut s, 6, a)
+        assert showing(n, s) == [6]
+        assert n.take_ring(s.ms)
+        s.ms += 3000
+        match what {
+            "menu" => s.act(action("settings"))
+            "help" => s.help = true
+            "recording" => s.media.recording = true
+            "sending" => s.media.sending = true
+            _ => s.media.clip.key = "clip"
+        }
+        // What was up goes, and what comes meanwhile stays out.
+        assert n.tend(s, a, ui.Id.none()) && n.up.is_empty()
+        hear_of(mut n, mut s, 6, a)
+        assert n.up.is_empty()
+        // A sound would end up in the recording.
+        assert n.take_ring(s.ms) == (what != "recording")
+    }
+}
+
+test "a banner goes by itself, or waits while the pointer is on it" {
+    let s = watching()
+    let n = Notices {}
+    let a = Alerts {}
+    hear_of(mut n, mut s, 6, a)
+    s.ms += SHOW_MS - 1
+    assert !n.tend(s, a, ui.Id.none()) && n.up.len() == 1
+    let held = n.up.clone()
+    s.ms += 1
+    assert n.tend(s, a, ui.Id.none()) && n.up.is_empty()
+    assert !n.tend(s, a, ui.Id.none())
+    for over in [notice_id(6), notice_id(6).child("close")] {
+        n.up = held.clone()
+        n.shown = 1
+        for _ in 0..20 { s.ms += 1000; assert !n.tend(s, a, over) }
+        s.ms += LINGER_MS
+        assert n.tend(s, a, ui.Id.none()) && n.up.is_empty()
+    }
+}
+
+test "a banner goes as soon as its chat is read, opened, muted, switched off or gone" {
+    for how in ["read", "opened", "muted", "off", "gone"] {
+        let s = watching()
+        let n = Notices {}
+        let a = Alerts {}
+        hear_of(mut n, mut s, 6, a)
+        match how {
+            "read" => { for i in 0..s.chats.len() { if s.chats[i].id == 6 { s.chats[i].unread = 0 } } }
+            "opened" => s.show(6)
+            "muted" => { for i in 0..s.chats.len() { s.chats[i].muted_until = s.now.to_u64() + 60 } }
+            "off" => a.direct = false
+            _ => s.chats.retain { c => c.id != 6 }
+        }
+        assert n.tend(s, a, ui.Id.none()) && n.up.is_empty()
+    }
+}
+
+test "three banners at most, newest first, and more from one chat keeps its place" {
+    let s = watching()
+    let more: Vec<WireChat> = [some_chat(7, "Tomás", "direct", 0), some_chat(8, "Bia", "direct", 0)]
+    s.chats.append_move(move more)
+    let n = Notices {}
+    for chat in [2u64, 6, 7] { hear_of(mut n, mut s, chat, Alerts {}) }
+    assert showing(n, s) == [7, 6, 2]
+    s.ms += 4000
+    hear_of(mut n, mut s, 2, Alerts {})
+    assert showing(n, s) == [7, 6, 2]
+    s.ms += 3000
+    let _ = n.tend(s, Alerts {}, ui.Id.none())
+    assert showing(n, s) == [2]
+    for chat in [6u64, 7, 8] { hear_of(mut n, mut s, chat, Alerts {}) }
+    assert showing(n, s) == [8, 7, 6]
+}
+
+test "a burst makes one sound" {
+    let s = watching()
+    let n = Notices {}
+    let a = Alerts { direct_sound: .Some(true) }
+    let rings: u64 = 0
+    for _ in 0..10 {
+        hear_of(mut n, mut s, 6, a)
+        if n.take_ring(s.ms) { rings += 1 }
+        s.ms += 150
+    }
+    assert rings == 1
+    s.ms += RING_GAP_MS
+    assert !n.take_ring(s.ms)
+    hear_of(mut n, mut s, 6, a)
+    assert n.take_ring(s.ms)
+}
+
+test "a window nobody uses waits before it shows a banner, and a second one stays out of it" {
+    let s = watching()
+    s.active = false
+    let n = Notices {}
+    let a = Alerts { direct_sound: .Some(true) }
+    hear_of(mut n, mut s, 6, a)
+    assert showing(n, s).is_empty() && n.up.len() == 1 && n.ring
+    s.ms += SETTLE_MS
+    assert n.tend(s, a, ui.Id.none()) && showing(n, s) == [6]
+    // The open chat has no banner of its own, but may still be heard.
+    let t = watching()
+    t.active = false
+    let m = Notices {}
+    m.arrive(t, list_with(t, 1), a)
+    assert m.up.is_empty() && m.ring
+    let second = watching()
+    second.active = false
+    second.secondary = true
+    let k = Notices {}
+    hear_of(mut k, mut second, 6, a)
+    assert k.up.is_empty()
+}
+
+test "opening a banner's chat leaves search or a filter that hides it, and keeps the draft" {
+    for how in ["", "search", "groups", "archive"] {
+        let s = watching()
+        s.set_draft(1, "half a thought")
+        match how {
+            "search" => s.act(.FindAnywhere)
+            "groups" => s.act(.Filter(.Groups))
+            "archive" => s.set_section("archive")
+            _ => {}
+        }
+        s.open_notice(6)
+        assert s.open == 6 && !s.find.open && s.draft(1) == "half a thought"
+        assert [s.chats[i].id for i in s.order()].contains(6)
+        assert s.acts[s.acts.len() - 1] is .FocusComposer
+    }
+    let s = watching()
+    s.open_notice(99)
+    assert s.open == 1 && s.acts.is_empty()
+}
+
+test "the one old sound switch speaks for both until each is chosen" {
+    let a = Alerts {}
+    assert !sound_on(a, false, false) && sound_on(a, false, true) && sound_on(a, true, true)
+    assert a.flip("groupSound", true)
+    assert sound_on(a, false, true) && !sound_on(a, true, true)
+    // A source that is off has no sound to choose, and keeps its choice for later.
+    assert a.flip("groupAlerts", true) && !a.flip("groupSound", true)
+    assert a.flip("groupAlerts", true) && !sound_on(a, true, true)
+}
+
+test "a window saves only the switch that was used in it" {
+    for field in ["directAlerts", "directSound", "groupAlerts", "groupSound"] {
+        assert Alerts.owns(field)
+        let disk = Alerts { direct: false, group: false, direct_sound: .Some(true), group_sound: .Some(true) }
+        let mine = Alerts { direct: true, group: true, direct_sound: .Some(false), group_sound: .Some(false) }
+        disk.update(field, mine)
+        assert disk.direct == (field == "directAlerts") && disk.group == (field == "groupAlerts")
+        assert sound_on(disk, false, false) == (field != "directSound") && sound_on(disk, true, false) == (field != "groupSound")
+    }
+}
+
+test "a chat list with a new message raises a banner that opens or dismisses its chat" {
+    for name in ["openNotice", "closeNotice"] {
+        let s = watching()
+        answer(mut s, .Chats, WireResult { chats: list_with(s, 6), ..good() })
+        assert [x.chat for x in s.notices.up] == [6]
+        s.act(.Menu { name: name.clone(), chat: 6, id: 0 })
+        assert s.notices.up.is_empty() && !s.menu.up()
+        assert s.open == if name == "openNotice" { 6 } else { 1 }
+    }
+}
+
+test "the switches save under their own names, and an inert one saves nothing" {
+    let s = watching()
+    s.act(action("settings"))
+    s.act(action("notifications"))
+    s.acts.clear()
+    s.act(action("groupSound"))
+    assert s.prefs.alerts.group_sound == .Some(true) && s.acts.len() == 1
+    assert s.acts[0] is .Preferences(field) && field == "groupSound"
+    s.act(action("groupAlerts"))
+    s.acts.clear()
+    s.act(action("groupSound"))
+    assert s.acts.is_empty() && s.prefs.alerts.group_sound == .Some(true) && s.menu.name == "notifications"
+}
+
+test "settings saved before these switches keep their sound and their badge" {
+    let old = std.json.decode_bytes<Preferences>(std.bytes.of_str("{\"name\":\"Alex\",\"badges\":false,\"sounds\":true}")) ?? Preferences {}
+    assert !old.badges && old.alerts.direct && old.alerts.group
+    assert sound_on(old.alerts, false, old.sounds) && sound_on(old.alerts, true, old.sounds)
+    let mine = old.clone()
+    assert mine.alerts.flip("directSound", mine.sounds)
+    old.name = "Changed elsewhere"
+    old.update_field("directSound", mine)
+    let text = std.json.encode(old)
+    let back = std.json.decode_bytes<Preferences>(std.bytes.of_str(text)) ?? Preferences {}
+    assert back.name == "Changed elsewhere" && !back.badges
+    assert !sound_on(back.alerts, false, back.sounds) && sound_on(back.alerts, true, back.sounds)
+}

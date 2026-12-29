@@ -1,0 +1,81 @@
+/// Bindings for `native.m`: the AppKit composer, voice playback and clock facts.
+namespace desktop
+
+pub shareable extern service Native {
+    fn settings_load(mut out: [u8]) -> u64 = "fio_ui_settings_load";
+    fn settings_save(data: [u8]) -> u64 = "fio_ui_settings_save";
+    fn settings_lock() -> u64 = "fio_ui_settings_lock";
+    fn settings_unlock() = "fio_ui_settings_unlock";
+    fn settings_stamp() -> u64 = "fio_ui_settings_stamp";
+    fn media_options(downloads: u64, animate: u64) = "fio_ui_media_options";
+    fn spelling(enabled: u64) = "fio_ui_spelling";
+    fn badge(n: u64, sound: u64) = "fio_ui_badge";
+    fn new_window(chat: u64) -> u64 = "fio_ui_new_window";
+    fn export_file(name: [u8], data: [u8]) -> u64 = "fio_ui_export";
+    fn can_unlock() -> u64 = "fio_ui_can_unlock";
+    fn authenticate(reason: [u8]) -> u64 = "fio_ui_authenticate";
+    fn photos(mut out: [u8]) -> u64 = "fio_ui_photos";
+    fn portrait(index: u64, mut out: [u8]) -> u64 = "fio_ui_portrait";
+    fn wake(host: u64) = "fio_ui_wake";
+    fn init(host: u64, offscreen: u64, w: f64, h: f64) -> u64 = "fio_ui_init";
+    fn take_command() -> u64 = "fio_ui_take_command";
+    fn offer_take(mut info: [u64], mut board: [u8]) -> u64 = "fio_ui_offer_take";
+    fn offer_release() = "fio_ui_offer_release";
+    fn add_chord(key: u32, mods: u32) = "fio_ui_add_chord";
+    fn composer_style(size: f64, line: f64, dark: u64, ink: u32, faint: u32, accent: u32) = "fio_ui_composer_style";
+    fn composer_place(chat: u64, x: f64, y: f64, w: f64, h: f64, hint: [u8]) = "fio_ui_composer_place";
+    fn composer_height(chat: u64, width: f64) -> f64 = "fio_ui_composer_height";
+    fn composer_text(chat: u64, mut out: [u8]) -> u64 = "fio_ui_composer_text";
+    fn composer_insert(chat: u64, text: [u8], mode: u64) -> u64 = "fio_ui_composer_insert";
+    fn composer_set(chat: u64, text: [u8]) = "fio_ui_composer_set";
+    fn focus_composer(chat: u64) = "fio_ui_focus_composer";
+    fn focus_scene() = "fio_ui_focus_scene";
+    fn composer_focused() -> u64 = "fio_ui_composer_focused";
+    fn window_active() -> u64 = "fio_ui_window_active";
+    fn system_dark() -> u64 = "fio_ui_system_dark";
+    fn pt_br() -> u64 = "fio_ui_pt_br";
+    fn reduce_motion() -> u64 = "fio_ui_reduce_motion";
+    fn utc_offset(unix_seconds: i64) -> i64 = "fio_ui_utc_offset";
+    fn clock_24h() -> u64 = "fio_ui_clock_24h";
+    fn now() -> i64 = "fio_ui_now";
+    fn cpu_us() -> u64 = "fio_ui_cpu_us";
+    fn copy(text: [u8]) = "fio_ui_copy";
+    fn voice_open(path: [u8]) -> u64 = "fio_ui_voice_open";
+    fn voice_volume(volume: f64) = "fio_ui_voice_volume";
+    fn voice_speed(percent: u64) = "fio_ui_voice_speed";
+    fn voice_play() -> u64 = "fio_ui_voice_play";
+    fn voice_pause() = "fio_ui_voice_pause";
+    fn voice_seek(ms: u64) = "fio_ui_voice_seek";
+    fn voice_playing() -> u64 = "fio_ui_voice_playing";
+    fn voice_position() -> u64 = "fio_ui_voice_position";
+    fn break_lines(text: [u8], size: f64, width: f64, mut out: [u32]) -> u64 = "fio_ui_break_lines";
+    fn write_png(pixels: [u8], w: u64, h: u64, scale: f64, path: [u8]) -> u64 = "fio_ui_write_png";
+    fn probe_type(text: [u8]) = "fio_ui_probe_type";
+    fn probe_mark(text: [u8]) = "fio_ui_probe_mark";
+    fn probe_undo(redo: u64) -> u64 = "fio_ui_probe_undo";
+    fn probe_paste(text: [u8]) -> u64 = "fio_ui_probe_paste";
+    fn probe_key(key: u32, mods: u32) = "fio_ui_probe_key";
+}
+
+/// The composer's text for `chat`.
+pub fn composer_text(chat: u64) -> str needs { Native } {
+    let out: Vec<u8> = Vec.filled(4096, 0)
+    let n = Native.composer_text(chat, mut out)
+    if n > out.len() {
+        out = Vec.filled(n, 0)
+        n = Native.composer_text(chat, mut out)
+    }
+    std.text.from_utf8_lossy(out.view_of()[0..std.num.min(n, out.len())])
+}
+
+/// `text` broken into lines no wider than `width`.
+pub fn break_lines(text: str, size: f32, width: f32) -> Lines needs { Native } {
+    let out: Vec<u32> = Vec.filled(64, 0)
+    let (pt, room) = (size.to_f64(), width.to_f64())
+    let n = Native.break_lines(text, pt, room, mut out)
+    if n > out.len() {
+        out = Vec.filled(n, 0)
+        n = Native.break_lines(text, pt, room, mut out)
+    }
+    Lines { wide: out[0].to_f32() / 64.0, ends: [out[i].to_u64() for i in 1..n] }
+}

@@ -1,0 +1,307 @@
+/// Small transient menus. Rows share one label for drawing, hit testing and VoiceOver.
+namespace desktop
+
+pub struct Choice {
+    key: str
+    text: str
+    icon: str = ""
+    count: u64 = 0
+    check: bool = false
+    arrow: bool = false
+    out: bool = false
+    group: bool = false
+    danger: bool = false
+    toggle: bool = false
+}
+
+pub fn item(key: str, text: str, icon: str) -> Choice {
+    Choice { key: key.clone(), text: text.clone(), icon: icon.clone() }
+}
+
+priv fn Fio.nav_items(s: Fio) -> Vec<Choice> {
+    let count: u64 = 0
+    for c in s.chats { if !c.archived && !c.restricted && (c.unread > 0 || c.manual) { count += 1 } }
+    let items = [
+        Choice { key: "inbox", icon: "bubble.left.and.bubble.right", text: s.label(.Chats), check: s.section == "inbox", count }
+        item("updates", s.tr("Atualizações", "Updates"), "circle.dashed")
+        item("communities", s.tr("Comunidades", "Communities"), "person.3")
+        item("calls", s.tr("Ligações", "Calls"), "phone")
+        item("media", s.tr("Mídia", "Media"), "photo.stack")
+        Choice { key: "ai", text: "Meta AI", icon: "circle.hexagongrid", out: true }
+        Choice { key: "more", text: s.tr("Mais", "More"), arrow: true, group: true }
+    ]
+    if s.menu.more {
+        items.push(Choice { key: "locked", icon: "lock", text: s.tr("Trancadas", "Locked chats"), out: true })
+        items.push(Choice { key: "archive", icon: "archivebox", text: s.tr("Arquivadas", "Archived"), count: s.archive_count(), check: s.in_archives() })
+        items.push(item("stars", s.tr("Favoritas", "Starred"), "star"))
+    }
+    items.push(Choice { key: "settings", icon: "gearshape", text: s.tr("Configurações", "Settings"), group: true })
+    items
+}
+
+priv fn Fio.filter_items(s: Fio) -> Vec<Choice> {
+    [
+        Choice { key: "all", text: s.tr("Todas", "All"), check: s.filter == InboxFilter.All }
+        Choice { key: "unreadFilter", text: s.tr("Não lidas", "Unread"), check: s.filter == InboxFilter.Unread }
+        Choice { key: "groups", text: s.label(.Groups), check: s.filter == InboxFilter.Groups }
+        Choice { key: "drafts", text: s.label(.Drafts), check: s.filter == InboxFilter.Drafts }
+        Choice { key: "favorites", text: s.tr("Favoritos", "Favorites"), group: true }
+        Choice { key: "nav", text: s.tr("Mais opções", "More options"), arrow: true }
+        item("settings", s.tr("Configurações", "Settings…"), "")
+        item("help", s.tr("Atalhos do teclado", "Keyboard shortcuts"), "")
+    ]
+}
+
+priv fn Fio.row_items(s: Fio) -> Vec<Choice> {
+    let .Some(c) = s.chat(s.menu.chat) else { return [] }
+    if c.locked { return [item("unlock", s.tr("Destrancar conversa", "Unlock chat"), "")] }
+    if c.restricted { return [item("contact", s.tr("Dados do contato", "Contact info"), "")] }
+    let items: Vec<Choice> = []
+    let name = c.title
+    if s.menu.name == "chat" || s.menu.submenu() && s.menu.parent() == "chat" {
+        items.push(item("searchChat", s.tr("Pesquisar", "Search"), ""))
+        items.push(item("mediaHere", s.tr("Mídia, links e docs", "Media, links and docs"), ""))
+        items.push(item("starsHere", s.tr("Mensagens favoritas", "Starred messages"), ""))
+        items.push(item("pinsHere", s.tr("Mensagens fixadas", "Pinned messages"), ""))
+        items.push(item("chatThemeHere", s.tr("Tema da conversa", "Chat theme"), ""))
+    }
+    items.push(Choice { key: "window", text: s.tr("Abrir em uma nova janela", "Open in new window"), group: !items.is_empty() })
+    if c.unread > 0 || c.manual { items.push(item("read", s.tr("Marcar como lida", "Mark as read"), "")) }
+    else { items.push(item("unread", s.tr("Marcar como não lida", "Mark as unread"), "")) }
+    if c.archived { items.push(item("unarchive", s.tr("Desarquivar", "Unarchive"), "")) }
+    else { items.push(item("archiveChat", s.tr("Arquivar", "Archive"), "")) }
+    if c.pinned { items.push(item("unpin", s.tr("Desafixar", "Unpin"), "")) }
+    else { items.push(item("pin", s.tr("Fixar", "Pin"), "")) }
+    if c.kind == "direct" {
+        if c.blocked { items.push(item("unblock", s.tr("Desbloquear $name", "Unblock $name"), "")) }
+        else { items.push(item("block", s.tr("Bloquear $name", "Block $name"), "")) }
+    }
+    if c.muted_until > s.now.to_u64() { items.push(item("unmute", s.tr("Reativar notificações", "Unmute"), "")) }
+    else { items.push(Choice { key: "muteMenu", text: s.tr("Silenciar", "Mute"), arrow: true }) }
+    items.push(item("lock", s.tr("Trancar conversa", "Lock chat"), ""))
+    items.push(Choice { key: "contact", group: true, text: if c.kind == "group" { s.tr("Dados do grupo", "Group info") } else { s.tr("Dados do contato", "Contact info") } })
+    items.push(item("export", s.tr("Exportar conversa", "Export chat"), ""))
+    items.push(item("clear", s.tr("Limpar conversa", "Clear chat"), ""))
+    items.push(item("delete", s.tr("Apagar conversa", "Delete chat"), ""))
+    items
+}
+
+pub fn Fio.message(s: Fio, chat: u64, id: u64) -> Option<view WireMessage> {
+    let .Some(i) = s.thread_at(chat) else { return .None }
+    let .Some(j) = s.threads[i].row_of(id) else { return .None }
+    s.threads[i].rows.get_view(j)
+}
+
+/// What can be done with one message. Everything that would change it waits for an unblocked chat.
+pub fn Fio.message_items(s: Fio) -> Vec<Choice> {
+    let .Some(m) = s.message(s.menu.chat, s.menu.id) else { return [] }
+    let open = s.answerable(m)
+    let items: Vec<Choice> = []
+    if open { items.push(item("reply", s.tr("Responder", "Reply"), "arrowshape.turn.up.left")) }
+    items.push(item("copy", s.tr("Copiar", "Copy"), "doc.on.doc"))
+    if m.attachment.is_empty() && m.kind != "voice" && !m.is_card() { items.push(item("forward", s.tr("Encaminhar", "Forward"), "arrowshape.turn.up.right")) }
+    if !m.attachment.is_empty() {
+        items.push(item("previewFile",s.tr("Abrir anexo", "Open attachment"),"eye"))
+        items.push(item("saveFile",s.tr("Salvar como…", "Save as…"),"square.and.arrow.down"))
+    }
+    if m.starred { items.push(item("unstar", s.tr("Desfavoritar", "Unstar"), "star.slash")) }
+    else { items.push(item("star", s.tr("Favoritar", "Star"), "star")) }
+    if s.is_pinned(m) { items.push(item("unpinMessage", s.tr("Desafixar", "Unpin"), "pin.slash")) }
+    else if open { items.push(Choice { arrow:true, ..item("pinMenu", s.tr("Fixar", "Pin"), "pin") }) }
+    if s.can_edit(m) { items.push(item("editMessage", s.tr("Editar", "Edit"), "pencil")) }
+    items.push(item("messageInfo", s.tr("Dados da mensagem", "Message info"), "info.circle"))
+    items.push(Choice { key:"deleteMessage", text:s.tr("Apagar para mim", "Delete for me"), icon:"trash", group: true })
+    items
+}
+
+/// The menu a list of durations came from.
+priv fn Fio.parent_items(s: Fio) -> Vec<Choice> { if s.menu.parent() == "message" { s.message_items() } else { s.row_items() } }
+
+pub fn Fio.choices(s: Fio) -> Vec<Choice> {
+    match s.menu.name {
+        "nav" => s.nav_items()
+        "list" => s.filter_items()
+        "row" | "chat" => s.row_items()
+        "muteMenu" => [
+            item("mute8", s.tr("8 horas", "8 hours"), "")
+            item("mute7", s.tr("1 semana", "1 week"), "")
+            item("muteAlways", s.tr("Sempre", "Always"), "")
+        ]
+        "pinMenu" => [
+            item("pin24", s.tr("24 horas", "24 hours"), "")
+            item("pin7", s.tr("7 dias", "7 days"), "")
+            item("pin30", s.tr("30 dias", "30 days"), "")
+        ]
+        "message" => s.message_items()
+        "attach" => [
+            item("photoFile", s.tr("Fotos e vídeos", "Photos and videos"), "photo")
+            item("document", s.tr("Documento", "Document"), "doc")
+            item("shareContact", s.tr("Contato", "Contact"), "person.crop.circle")
+            item("poll", s.tr("Enquete", "Poll"), "chart.bar")
+            item("event", s.tr("Evento", "Event"), "calendar")
+        ]
+        _ => []
+    }
+}
+
+/// Popovers derive their positions from the actual laid-out row, including its scroll offset.
+pub fn Stage.locate_menu(mut g: Stage) {
+    if !g.app.menu.up() || g.app.menu.modal() || g.app.menu.y > 0.0 { return }
+    let name = g.app.menu.name.clone()
+    if name == "row" {
+        let order = g.app.order()
+        for i in 0..order.len() {
+            if g.app.chats[order[i]].id != g.app.menu.chat { continue }
+            if g.w.rect_of(chats_id().index(i).child("row")) is .Some(r) {
+                g.app.menu.x = r.x + r.w - 24.0
+                g.app.menu.y = r.y + 32.0
+            }
+        }
+    }
+    if (name == "message" || name == "react" || name == "reacted") && g.app.thread_at(g.app.menu.chat) is .Some(t) {
+        if g.app.threads[t].row_of(g.app.menu.id) is .Some(i) {
+            let held = log_id().index(i).child("m").child("b")
+            if g.w.rect_of(held.child("line").child("in")) is .Some(r) {
+                let mine = g.app.threads[t].rows[i].mine
+                match name {
+                    "message" => { g.app.menu.x = r.x + r.w - 10.0; g.app.menu.y = r.y + 18.0 }
+                    "react" => {
+                        // Over the bubble, or under it when the header is in the way.
+                        g.app.menu.x = if mine { r.x + r.w - REACT_W } else { r.x }
+                        g.app.menu.y = if r.y - 46.0 > 60.0 { r.y - 46.0 } else { r.y + r.h + 6.0 }
+                    }
+                    _ => if g.w.rect_of(held.child("reacted").child("pill")) is .Some(p) {
+                        g.app.menu.x = if mine { p.x + p.w - 204.0 } else { p.x }
+                        g.app.menu.y = std.num.max(p.y + p.h + 4.0, 6.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn popover(s: Fio, mut v: ui.View<Msg>) {
+    if s.menu.name == "emoji" { emoji_picker(s, mut v); return }
+    if s.menu.name == "reacted" { reaction_card(s, mut v); return }
+    if s.menu.name == "react" {
+        let x = std.num.clamp(s.menu.x, 6.0, s.w - REACT_W - 6.0)
+        react_bar(s, mut v, "reactions", x, std.num.clamp(s.menu.y, 6.0, s.h - s.react_h() - 6.0), s.menu.chat, s.menu.id)
+        return
+    }
+    if s.menu.submenu() {
+        menu_card(s, mut v, s.parent_items(), s.menu.parent(), "parentMenu")
+    }
+    menu_card(s, mut v, s.choices(), s.menu.name, "pop")
+}
+
+/// The room the reactions take over a message's menu.
+pub fn Fio.over_menu(s: Fio, kind: str) -> f32 {
+    if kind != "message" { return 0.0 }
+    if s.message(s.menu.chat, s.menu.id) is .Some(m) && s.answerable(m) { s.react_h() + 6.0 } else { 0.0 }
+}
+
+priv fn menu_card(s: Fio, mut v: ui.View<Msg>, items: Vec<Choice>, kind: str, key: str) {
+    let l = s.look
+    let nav = kind == "nav"
+    let pitch: f32 = if nav { 32.0 } else { 24.0 }
+    let margin: f32 = if nav { 8.0 } else { 5.0 }
+    let gap: f32 = if nav { 12.0 } else { 9.0 }
+    let height = margin * 2.0 + pitch * items.len().to_f32()
+    let short = kind == "muteMenu" || kind == "pinMenu"
+    let over = s.over_menu(kind)
+    let w: f32 = if nav { 254.0 } else if short { 153.0 } else { REACT_W }
+    for i in items { if i.group { height += gap } }
+    let (a, b): (f32, f32) = match kind {
+        "nav" => (16.0, s.h - height - 61.0)
+        "list" => (81.0, 47.0)
+        "chat" => (s.w - w - 16.0, 49.0)
+        "attach" => (s.side_w() + 16.0, s.h - height - 51.0)
+        "emoji" => (s.w - w - 60.0, s.h - height - 51.0)
+        "muteMenu" | "pinMenu" => {
+            let entries = s.parent_items()
+            let above = s.over_menu(s.menu.parent())
+            let size: f32 = 10.0
+            let start: f32 = 0.0
+            for entry in entries {
+                if entry.group { size += gap }
+                if entry.key == kind { start = size-10.0 }
+                size += pitch
+            }
+            let top = std.num.clamp(s.menu.y,6.0,s.h-size-above-6.0) + above
+            (if s.menu.x + 225.0 + w + 4.0 < s.w { s.menu.x + 222.0 } else { s.menu.x - w + 3.0 }, top+start)
+        }
+        _ => (s.menu.x, s.menu.y)
+    }
+    let x = std.num.clamp(a, 6.0, s.w - w - 6.0)
+    let y = std.num.clamp(b, 6.0, s.h - height - over - 6.0) + over
+    if over > 0.0 { react_bar(s, mut v, "reactions", x, y - over, s.menu.chat, s.menu.id) }
+    let bg: u32 = if l.dark { if nav { 0x181516 } else { 0x1B1B1B } } else { 0xFAFAFA }
+    let card = v.style(ui.Style { bg: paint(bg), border: paint(if l.dark { 0x393939 } else { 0xD5D5D5 }), border_w: 0.8, radius: if nav { 15.0 } else { 12.0 }, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.33 })
+    v.col(key, ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("menu", ui.Box { style: card, w: .Fixed { pt: w }, h: .Fixed { pt: height }, pad:ui.Insets.xy(5.0, margin) }) { mut v =>
+            for opt in items {
+                if opt.group {
+                    if nav { gap_h(mut v, "gap${opt.key}", gap) }
+                    else {
+                        v.col("gap${opt.key}", ui.Box { h:.Fixed { pt: gap }, pad: ui.Insets.xy(11.0, 4.0) }) { mut v => rule(mut v, "r", if l.dark { 0x3B3B3B } else { 0xE2E2E2 }) }
+                    }
+                }
+                choose_row(s, mut v, opt, nav, w, pitch)
+            }
+        }
+        v.on_click(.Nothing)
+    }
+}
+
+priv fn choose_row(s: Fio, mut v: ui.View<Msg>, opt: Choice, nav: bool, width: f32, height: f32) {
+    let l = s.look
+    let more = opt.key == "more"
+    let selected = nav && opt.check || s.menu.submenu() && opt.key == s.menu.name
+    let text = if more { l.faint } else if l.dark && !nav { 0xDFDFDF } else { l.ink }
+    let st = v.style(ui.Style { bg: if selected { paint(if l.dark { 0x292627 } else { 0xE6E6E6 }) } else { wash(l.ink, 0.0) }, hover_bg: paint(l.chosen), pressed_bg: paint(l.button), radius: if nav { 8.0 } else { 5.0 } })
+    let weight = if selected && nav || more { ui.FACE_BOLD } else if nav { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+    let font = typed(if more { 12.0 } else if nav { 12.8 } else { 13.0 }, 17.0, weight)
+    let trail = opt.arrow || opt.out || opt.count > 0 || opt.check && !nav
+    let room = width - 32.0 - (if opt.icon.is_empty() { 0.0 } else { 29.0 }) - (if trail { 32.0 } else { 0.0 })
+    let label = fit(mut v, opt.text, font, room)
+    let pad = ui.Insets { left: if nav { 8.5 } else { 11.0 }, right: 11.0 }
+    v.row(opt.key, ui.Box { h: .Fixed { pt: height }, align:.Center, gap: 7.0, pad, style: st }) { mut v =>
+        if !opt.icon.is_empty() {
+            if nav { section_icon(mut v,opt.key,opt.icon,text) }
+            else { v.system_symbol("icon", opt.icon, 22.0, 13.0, 1, .Color { color: ui.Color.from_rgb(text, 1.0) }) }
+        }
+        say_fill(mut v, "label", label, font, text)
+        if opt.count > 0 { say(mut v, "n", if opt.count > 99 { "99+" } else { "${opt.count}" }, plain(ui.FACE_REGULAR), if selected { l.on_chosen } else { l.soft }) }
+        if opt.arrow || opt.out || opt.check && !nav {
+            let arrow = if opt.out { "arrow.up.right" } else if more && s.menu.more { "chevron.down" } else if opt.arrow { "chevron.right" } else { "checkmark" }
+            v.system_symbol("tail", arrow, 14.0, if opt.out { 13.0 } else { 10.0 }, 1, .Color { color: ui.Color.from_rgb(if nav { l.faint } else { text }, 1.0) })
+        }
+    }
+    v.on_click(if selected && !nav { action("back") } else { action(opt.key) })
+    v.describe_click_label(opt.text)
+}
+
+priv fn emoji_picker(s: Fio, mut v: ui.View<Msg>) {
+    let l = s.look
+    let h: f32 = 152.0
+    let icons = emojis()
+    let card = v.style(ui.Style { bg:paint(l.panel), border:paint(l.line), border_w:0.8, radius:14.0, shadow_blur:22.0, shadow_dy:4.0, shadow_alpha:0.22 })
+    let key = v.style(ui.Style { bg:wash(l.ink,0.0), hover_bg:paint(l.chosen), pressed_bg:paint(l.button), radius:8.0 })
+    v.col("pop",ui.Box { pad:ui.Insets { left:s.w-356.0, top:s.h-h-51.0 } }) { mut v =>
+        v.col("menu",ui.Box { w:.Fixed { pt:288.0 }, h:.Fixed { pt:h }, style:card, pad:ui.Insets.xy(8.0,8.0) }) { mut v =>
+            for row in 0..4 {
+                v.row_ix(row,ui.Box { h:.Fixed { pt:34.0 } }) { mut v =>
+                    for col in 0..8 {
+                        let n = row*8+col
+                        v.row_ix(col,ui.Box { w:.Fixed { pt:34.0 }, h:.Fixed { pt:34.0 }, align:.Center, justify:.Center, style:key }) { mut v =>
+                            say(mut v,"icon",icons[n],typed(21.0,27.0,ui.FACE_REGULAR),l.ink)
+                        }
+                        v.on_click(.Menu { name:"emojiPick", chat:s.menu.chat, id:n+1 })
+                        v.describe_click_label(icons[n])
+                    }
+                }
+            }
+        }
+        v.on_click(.Nothing)
+    }
+}

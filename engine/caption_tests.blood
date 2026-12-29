@@ -1,0 +1,166 @@
+/// Files sent with words of their own.
+namespace fiod
+
+/// A request to send file `label` to `chat` at `revision` under the key that ends in `mark`.
+fn file(chat: u64, revision: u64, label: str, mark: str, fields: str) -> str {
+    "{\"op\":\"attach\",\"chat\":$chat,\"revision\":$revision,\"body\":\"$label\",\"key\":\"0123456789abcdef0123456789abcde$mark\"$fields}"
+}
+
+fn found(s: Store, query: str) -> Vec<u64> needs { SqliteSys, std.sys.Stdio } fails { std.json.Bad } {
+    ids(ask(s, .Agent, "{\"op\":\"search\",\"query\":\"$query\"}"), "messages")?
+}
+
+test "a caption is read wherever its file is, and agents never get the key" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert own(s, file(2, 1, "IMG_2041.jpg", "f", r#","caption":"Pôr do sol\nem Cascais www.fio.example/a","reply_to":7"#)) == r#"{"ok":true,"id":8,"revision":2}"#
+        let (event, _) = last_event(s)?
+        assert event == "2 message 8 2"
+        assert act(s, "pinMessage", 2, 2, ",\"id\":8,\"until\":9000") == at(2)
+        assert act(s, "star", 2, 2, ",\"id\":8") == at(2)
+        let words = r#""caption":"Pôr do sol\nem Cascais www.fio.example/a","pinned_until":9000,"reply_to":7,"quote":"Don't forget the well-known bakery","quote_sender":"Ana"}"#
+        for (surface, tag) in [(Surface.App, "\"starred\":true,\"attachment\":\"$TOKEN\","), (.Agent, "\"starred\":true,\"file\":true,")] {
+            let reads = if surface is .App { ["stars", "media", "pins"] } else { ["starredMessages", "sharedMedia", "pinnedMessages"] }
+            for line in [
+                r#"{"op":"messages","chat":2}"#, r#"{"op":"messages","chat":2,"around":7}"#, r#"{"op":"messages","chat":2,"after":7}"#, r#"{"op":"search","query":"cascais"}"#,
+                "{\"op\":\"${reads[0]}\"}", "{\"op\":\"${reads[1]}\"}", "{\"op\":\"${reads[2]}\",\"chat\":2}",
+            ] {
+                let got = ask(s, surface, line)
+                std.test.assert_eq(line, got.contains("\"body\":\"IMG_2041.jpg\",\"kind\":\"text\"") && got.contains("$tag$words"), true)
+                std.test.assert_eq("$line $tag", got.contains(TOKEN) || got.contains("attachment"), surface is .App)
+            }
+            assert ask(s, surface, r#"{"op":"chats"}"#).contains(r#""preview":"IMG_2041.jpg","ts":5000,"pending":0,"preview_mine":true,"preview_caption":"Pôr do sol\nem Cascais www.fio.example/a"}"#)
+            let changes = ask(s, surface, r#"{"op":"changes"}"#)
+            assert !changes.contains("Cascais") && !changes.contains("IMG")
+        }
+        // A reply quotes the caption on one line, for as long as the file is there.
+        assert own(s, r#"{"op":"send","chat":2,"revision":2,"body":"lindo","reply_to":8}"#) == r#"{"ok":true,"id":9,"revision":3}"#
+        assert row(s, .Agent, 2, 9).contains(r#""reply_to":8,"quote":"IMG_2041.jpg","quote_caption":"Pôr do sol em Cascais www.fio.example/a","quote_sender":"You","quote_mine":true}"#)
+        assert !ask(s, .App, r#"{"op":"chats"}"#).contains("preview_caption")
+        let long = "é".repeat(150)
+        assert own(s, file(1, 1, "b.pdf", "1", ",\"caption\":\"$long\"")).contains("\"id\":10")
+        assert own(s, r#"{"op":"send","chat":1,"revision":2,"body":"sim","reply_to":10}"#).contains("\"id\":11")
+        assert row(s, .App, 1, 11).contains("\"quote_caption\":\"${"é".repeat(100)}\",")
+        // Files without one, and everything else, read as they always did.
+        assert own(s, file(2, 3, "c.pdf", "2", "")).contains("\"id\":12")
+        assert !row(s, .App, 2, 12).contains("caption") && !row(s, .App, 2, 7).contains("caption") && !row(s, .App, 1, 1).contains("caption")
+        s.close()
+    }
+}
+
+test "search finds a file by its name, its caption or both, once and in order" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        for (chat, revision, label, mark, caption) in [
+            (2u64, 1u64, "praia-2041.jpg", "0", "Pôr do sol na praia"), (1, 1, "contrato.pdf", "1", "Assinar até sexta, café incluído"), (2, 2, "sol.png", "2", ""), (2, 3, "x.png", "3", "sol e mar"),
+        ] { assert own(s, file(chat, revision, label, mark, ",\"caption\":\"$caption\"")).starts_with("{\"ok\":true") }
+        assert own(s, r#"{"op":"send","chat":1,"revision":2,"body":"o sol de hoje"}"#).contains("\"id\":12")
+        let wanted: Vec<(str, Vec<u64>)> = [
+            ("PRAIA", [8u64]), ("por do sol", [8]), ("sol 2041", [8]), ("sol", [12, 11, 10, 8]), ("sexta contrato", [9]), ("sext", [9]),
+            ("\\\"sol na praia\\\"", [8]), ("\\\"praia na sol\\\"", []), ("cafe", [9, 2, 1]), ("mar hoje", []), ("caption", []), ("caption:sol", []),
+        ]
+        for (query, want) in wanted {
+            std.test.assert_eq(query, found(s, query)?, want)
+        }
+        let seen: Vec<u64> = []
+        let before: u64 = 0
+        for _ in 0..4 {
+            let page = ask(s, .App, "{\"op\":\"search\",\"query\":\"sol\",\"limit\":1,\"before\":$before}")
+            for id in ids(page, "messages")? {
+                seen.push(id)
+                before = id
+            }
+            assert page.contains("\"has_more\":${seen.len() < 4}")
+        }
+        assert seen == [12, 11, 10, 8]
+        assert ids(ask(s, .App, r#"{"op":"search","query":"sol","chat":2}"#), "messages")? == [11, 10, 8]
+        assert ids(ask(s, .App, r#"{"op":"search","query":"sol","chat":2,"before":10}"#), "messages")? == [8]
+        s.close()
+    }
+}
+
+test "a caption is hidden with its message and its chat" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert own(s, file(2, 1, "a.jpg", "0", ",\"caption\":\"zimbro\"")) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert own(s, r#"{"op":"send","chat":2,"revision":2,"body":"sim","reply_to":8}"#) == r#"{"ok":true,"id":9,"revision":3}"#
+        assert ask(s, .Agent, r#"{"op":"draft","chat":2,"revision":3,"agent":"Research","body":"zimbro","key":"k"}"#).contains("\"id\":1")
+        assert act(s, "lock", 2, 3, "") == at(4)
+        assert found(s, "zimbro")? == [] && ask(s, .App, r#"{"op":"search","query":"zimbro"}"#) == EMPTY && ask(s, .App, r#"{"op":"search","query":"zimbro","chat":2}"#) == EMPTY
+        for surface in [Surface.App, Surface.Agent] { for line in [r#"{"op":"chats"}"#, r#"{"op":"messages","chat":2}"#, r#"{"op":"changes"}"#] { assert !ask(s, surface, line).contains("zimbro") } }
+        assert act(s, "unlock", 2, 4, "") == at(4)
+        assert found(s, "zimbro")? == [8]
+        assert act(s, "deleteMessage", 2, 4, ",\"id\":8") == at(5)
+        assert found(s, "zimbro")? == []
+        assert row(s, .App, 2, 9).contains("\"reply_to\":8}")
+        assert !ask(s, .App, r#"{"op":"proposal","agent":"Research","key":"k"}"#).contains("zimbro")
+        assert own(s, file(2, 5, "b.jpg", "1", ",\"caption\":\"zimbro outra vez\"")).contains("\"id\":10")
+        assert own(s, "{\"op\":\"manageAll\",\"action\":\"clear\",\"token\":\"${token(s, "clear")?}\"}").contains("\"affected_chats\":2")
+        assert found(s, "zimbro")? == [] && !ask(s, .App, r#"{"op":"chats"}"#).contains("zimbro")
+        s.close()
+    }
+}
+
+test "a caption is part of what is sent once" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let line = file(2, 1, "a.jpg", "0", ",\"caption\":\"Cascais\"")
+        for (caption, extra, code) in [
+            (" \\n ", "", "bad_body"), ("a\\u0000b", "", "bad_body"), ("x".repeat(3996), "", "bad_body"), ("Cascais", ",\"duration\":3", "bad_request"),
+        ] { std.test.assert_eq(code, own(s, line.replace("Cascais\"", "$caption\"$extra")), refused(code)) }
+        assert events(s)? == 0
+        assert own(s, line) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert own(s, line) == r#"{"ok":true,"id":8,"revision":2}"#
+        for other in [line.replace("Cascais", "cascais"), line.replace(",\"caption\":\"Cascais\"", ""), line.replace("Cascais", "")] { std.test.assert_eq(other, own(s, other), refused("key_conflict")) }
+        // One sent without a caption is still found by a client that knows none.
+        let plain = file(2, 2, "b.jpg", "1", "")
+        assert own(s, plain) == r#"{"ok":true,"id":9,"revision":3}"#
+        assert own(s, plain) == own(s, plain.replace("\"key\"", "\"caption\":\"\",\"key\"")) && own(s, file(2, 2, "b.jpg", "1", ",\"caption\":\"x\"")) == refused("key_conflict")
+        assert act(s, "edit", 2, 3, ",\"id\":8,\"body\":\"x\"") == refused("not_editable")
+        assert act(s, "react", 2, 3, ",\"id\":8,\"body\":\"👍\"") == at(3)
+        assert row(s, .App, 2, 8).contains(r#""caption":"Cascais","reaction":"👍"}"#)
+        assert own(s, file(2, 3, "c.jpg", "2", ",\"caption\":\"${"x".repeat(3995)}\"")).contains("\"id\":10")
+        // Neither the file nor its words are kept without the other.
+        poke(path, "INSERT INTO fiod_captions(rowid, label, caption) VALUES(11, 'in', 'the way')")?
+        let before = ask(s, .App, r#"{"op":"messages","chat":2}"#)
+        assert own(s, file(2, 4, "d.jpg", "3", ",\"caption\":\"y\"")) == refused("storage")
+        assert ask(s, .App, r#"{"op":"messages","chat":2}"#) == before && events(s)? == 4
+        s.close()
+    }
+}
+
+test "an archive from before captions opens with its files as they were" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let line = file(2, 1, "farol.jpg", "0", "")
+        assert own(s, line) == r#"{"ok":true,"id":8,"revision":2}"#
+        let reads = [r#"{"op":"messages","chat":2}"#, r#"{"op":"media"}"#, r#"{"op":"search","query":"farol"}"#, r#"{"op":"search","query":"cafe"}"#, r#"{"op":"directory"}"#]
+        let before: Vec<str> = []
+        for read in reads { before.push(ask(s, .App, read)) }
+        s.close()
+        poke(path, "DROP TABLE fiod_captions")?
+        let s = Store.open(path)?
+        for i in 0..reads.len() { std.test.assert_eq(reads[i], ask(s, .App, reads[i]), before[i]) }
+        assert own(s, line) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert own(s, file(2, 2, "b.jpg", "1", ",\"caption\":\"farol velho\"")).contains("\"id\":9")
+        s.close()
+        let s = Store.open(path)?
+        assert found(s, "farol")? == [9, 8]
+        s.close()
+    }
+}

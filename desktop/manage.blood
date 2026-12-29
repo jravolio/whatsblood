@@ -1,0 +1,478 @@
+/// Application-only writes are scoped to one archive and the revision visible on confirmation.
+/// Even a delayed reply only acts on its original chat.
+namespace desktop
+
+@derive(Copy, Eq)
+pub enum Change {
+    Flags, Lock, Unlock, Star, Unstar, Clear, Delete, Drop
+    Edit
+    /// A reaction or a pin.
+    Mark
+    Rename
+}
+
+/// A change to what a chat says, by the revision it left the chat at.
+@derive(Copy)
+pub struct Changed { chat: u64, revision: u64 }
+
+pub struct Collection {
+    gen: u64 = 0
+    busy: bool = false
+    more: bool = false
+    /// The next answer takes the place of `items`.
+    again: bool = false
+    items: Vec<WireMessage> = []
+}
+
+pub struct Transcript {
+    gen: u64 = 0
+    chat: u64 = 0
+    revision: u64 = 0
+    pages: Vec<str> = []
+    count: u64 = 0
+}
+
+pub fn Fio.store_id(s: Fio) -> str {
+    if !s.memory.store.is_empty() { s.memory.store.clone() } else { s.archive_id.clone() }
+}
+
+pub fn Fio.info(mut s: Fio, header: str, message: str) {
+    s.menu = Panel { name:"info", caption:header.clone(), detail:message.clone() }
+}
+
+pub fn Fio.failure(mut s: Fio, code: str) {
+    let title = s.tr("Não foi possível concluir", "Couldn’t complete that action")
+    s.info(title, s.reason(code))
+}
+
+pub fn Fio.reason(s: Fio, code: str) -> str {
+    match code {
+        "stale" => s.tr("A conversa mudou. Confira as mensagens novas e tente novamente.", "The chat changed. Check the latest messages and try again.")
+        "restricted" => s.tr("Esta conversa está protegida neste Mac.", "This chat is protected on this Mac.")
+        "blocked" => s.tr("Desbloqueie o contato antes de enviar uma mensagem.", "Unblock the contact before sending a message.")
+        "chat_limit" => s.tr("Este arquivo local já tem 500 conversas.", "This local archive already has 500 chats.")
+        "not_found" => s.tr("A conversa ou mensagem não existe mais neste arquivo.", "This chat or message is no longer in the archive.")
+        "store_changed" => s.tr("O arquivo local mudou. Reabra o WhatsBlood para continuar.", "The local archive changed. Reopen WhatsBlood to continue.")
+        "auth" => s.tr("Para trancar ou destrancar, configure uma senha ou o Touch ID no Mac.", "Set up a Mac password or Touch ID to use chat lock.")
+        "storage" => s.tr("Não foi possível salvar neste Mac.", "Couldn’t save on this Mac.")
+        "preferences" => s.tr("Não foi possível ler as configurações anteriores. O arquivo foi preservado.", "WhatsBlood couldn’t read the existing settings. The file was left unchanged.")
+        "window" => s.tr("Não foi possível abrir outra janela.", "A second window couldn’t open.")
+        "busy" => s.tr("Aguarde a alteração anterior e tente de novo.", "Wait for the previous change and try again.")
+        "not_editable" => s.tr("Só mensagens de texto suas podem ser editadas.", "Only your own text messages can be edited.")
+        "edit_expired" => s.tr("Mensagens podem ser editadas até 15 minutos depois do envio.", "Messages can be edited for up to 15 minutes after sending.")
+        "reply_gone" => s.reply_gone()
+        "pin_limit" => s.tr("Esta conversa já tem 3 mensagens fixadas. Desafixe uma para continuar.", "This chat already has 3 pinned messages. Unpin one to continue.")
+        "bad_body" => s.tr("O texto está vazio ou passou do limite.", "The text is empty or too long.")
+        "draft" => s.tr("Salve ou revise o rascunho antes de continuar.", "Save or review the draft before continuing.")
+        _ => s.tr("Verifique a conexão com o arquivo local e tente de novo.", "Check the connection to the local archive and try again.")
+    }
+}
+
+pub fn Fio.manage(mut s: Fio, command: str, chat: u64, message: u64, revision: u64, until: u64) {
+    let edit = match command {
+        "lock" => Change.Lock
+        "unlock" => Change.Unlock
+        "star" => Change.Star
+        "unstar" => Change.Unstar
+        "clear" => Change.Clear
+        "delete" => Change.Delete
+        "deleteMessage" => Change.Drop
+        _ => Change.Flags
+    }
+    if edit == .Lock || edit == .Delete || edit == .Clear {
+        if s.draft_at(chat) is .Some(i) && (s.drafts[i].out || s.drafts[i].text != s.drafts[i].kept) {
+            s.failure("draft")
+            return
+        }
+    }
+    let error = s.change(command, chat, message, revision, until, "", edit)
+    if !error.is_empty() { s.failure(error) }
+}
+
+/// Asks the archive for one change. Answers why it can't be asked now, or nothing.
+pub fn Fio.change(mut s: Fio, command: str, chat: u64, message: u64, revision: u64, until: u64, body: str, edit: Change, choices: Vec<u64> = []) -> str {
+    if s.pending_change { return "busy" }
+    let store = s.store_id()
+    if store.is_empty() || !(s.link is .Online) { return "offline" }
+    s.pending_change = true
+    s.changing = revision
+    let editor_revision: u64 = 0
+    if (edit == .Clear || edit == .Delete) && s.draft_at(chat) is .Some(i) {
+        editor_revision = s.drafts[i].revision
+    }
+    s.ask(.Manage { chat, message, edit }, WireRequest { op:"manage", action:command.clone(), chat, id:message, revision, until, store, editor_revision, body:body.clone(), choices:choices.clone() })
+    ""
+}
+
+pub fn Fio.changed(mut s: Fio, chat: u64, message: u64, edit: Change, r: WireResult) {
+    s.pending_change = false
+    s.ask_chats()
+    if !r.ok { s.refuse_change(chat, message, edit, r.error); return }
+    // What the archive did about it is shown below, so its event has nothing to add.
+    let words = edit == .Clear || edit == .Drop || edit == .Edit
+    if words && r.revision > s.changing { s.own.push(Changed { chat, revision: r.revision }) }
+    if edit == .Star || edit == .Unstar {
+        if s.thread_at(chat) is .Some(i) && s.threads[i].row_of(message) is .Some(j) {
+            s.threads[i].rows[j].starred = edit == .Star
+        }
+    }
+    if edit == .Clear || edit == .Delete {
+        if r.editor_revision > 0 && s.draft_at(chat) is .Some(i) {
+            let unchanged = s.drafts[i].kept == s.drafts[i].text
+            s.take_cleared(chat, r)
+            if unchanged { s.set_draft(chat, ""); s.acts.push(.Write { chat, text:"" }) }
+        }
+    }
+    if edit == .Clear || edit == .Delete || edit == .Drop || edit == .Lock { s.storage_drop(chat) }
+    if edit == .Clear { s.invalidate_history(chat) }
+    if edit == .Drop { s.dropped(chat, message, r.revision) }
+    if edit == .Edit { s.keep_up(chat, r.revision) }
+    if words { s.retire(chat, r.revision) }
+    if edit == .Edit || edit == .Mark || edit == .Rename { s.settle_change(chat, message, edit) }
+    if edit == .Unlock {
+        s.queue_open = chat
+        s.look_again()
+    }
+}
+
+/// Metadata rides the existing read event so even pre-settings archives stay readable.
+/// A star changes exactly one visible message. No reload, scroll or read acknowledgement.
+pub fn Fio.on_management(mut s: Fio, e: WireEvent) {
+    let base: u64 = 4503599627370496
+    let moved = s.follow_log(e)
+    // A clear, a deleted message, a lock or a deletion: its files leave the storage pages first.
+    if e.target == base + 2 || e.target == base + 1 && moved { s.storage_drop(e.chat) }
+    if e.target == base + 1 && !s.did(e) {
+        s.touch(e.chat)
+        if moved {
+            s.retire(e.chat, e.revision)
+            s.doubt_saved(e.chat)
+            if !s.memory.erased.contains(e.chat) { s.memory.erased.push(e.chat) }
+        }
+    }
+    if e.target == base + 2 {
+        if s.thread_at(e.chat) is .Some(i) { s.threads[i].proposals.clear() }
+        if s.chat(e.chat) is .Some(c) && c.locked { s.look_again() }
+    }
+    if e.target >= base + 3 {
+        let value = e.target - base - 3
+        let id = value / 2
+        if s.thread_at(e.chat) is .Some(i) && s.threads[i].row_of(id) is .Some(j) {
+            s.threads[i].rows[j].starred = value % 2 == 1
+        }
+        if s.menu.name == "stars" || s.menu.name == "starsHere" { s.collect(false) }
+    }
+}
+
+/// Suggestions written before `revision` answer a chat that no longer reads that way. The engine has
+/// already refused them, so they go at once instead of when the next list of them arrives.
+priv fn Fio.retire(mut s: Fio, chat: u64, revision: u64) {
+    let .Some(i) = s.thread_at(chat) else { return }
+    let showing = if s.threads[i].proposals.get_view(s.threads[i].proposal) is .Some(p) { p.id } else { 0 }
+    s.threads[i].proposals.retain { p => p.revision >= revision }
+    s.threads[i].proposal = 0
+    for k in 0..s.threads[i].proposals.len() { if s.threads[i].proposals[k].id == showing { s.threads[i].proposal = k } }
+}
+
+/// This window deleted one message. Only that row goes.
+priv fn Fio.dropped(mut s: Fio, chat: u64, message: u64, revision: u64) {
+    s.hide_found(chat)
+    s.lose_reply(chat, message)
+    s.ask_pins(chat)
+    let .Some(i) = s.thread_at(chat) else { return }
+    s.keep_up(chat, revision)
+    s.take_out(i, [m.id == message for m in s.threads[i].rows])
+}
+
+/// This window changed `chat` itself. If nothing else happened in between, the person has seen the
+/// chat as it now stands.
+priv fn Fio.keep_up(mut s: Fio, chat: u64, revision: u64) {
+    let .Some(i) = s.thread_at(chat) else { return }
+    if revision == s.threads[i].revision + 1 { s.threads[i].revision = revision }
+}
+
+/// Another window changed messages, and the event doesn't say which. The loaded ones are read again
+/// and only the changed ones change. A launch replays old events, so this waits for the end of the
+/// log and runs once. What comes while a chat is being read waits for the next look at the log.
+pub fn Fio.recheck_erased(mut s: Fio) {
+    if s.asking_changes { return }
+    for chat in std.mem.take(mut s.memory.erased) {
+        s.hide_found(chat)
+        if s.thread_at(chat) is .Some(_) { s.ask_drafts(chat) }
+    }
+    for chat in std.mem.take(mut s.memory.touched) {
+        s.recollect(chat)
+        let .Some(i) = s.thread_at(chat) else { continue }
+        if s.threads[i].checking { s.touch(chat); continue }
+        s.ask_pins(chat)
+        let reply = s.reply_id(chat)
+        let loaded = s.threads[i].loaded && !s.threads[i].rows.is_empty()
+        if reply != 0 && (!loaded || s.threads[i].row_of(reply) is .None) { s.reread(chat, reply) }
+        // Messages still on their way were read after the event.
+        if loaded { s.recheck(i, s.threads[i].rows[s.threads[i].rows.len() - 1].id + 1) }
+    }
+}
+
+priv fn Fio.recheck(mut s: Fio, i: u64, before: u64) {
+    s.threads[i].checking = true
+    let chat = s.threads[i].chat
+    s.ask(.Recheck { chat, before, one: false }, WireRequest { op:"messages", chat, before, limit:PAGE })
+}
+
+pub fn Fio.rechecked(mut s: Fio, chat: u64, before: u64, one: bool, r: WireResult) {
+    let .Some(i) = s.thread_at(chat) else { return }
+    if !one { s.threads[i].checking = false }
+    // Asked again when the log is next read.
+    if r.error == "offline" || one && !r.ok { s.touch(chat); return }
+    let from = if r.has_more && !r.messages.is_empty() { r.messages[0].id } else { 0 }
+    if r.ok { s.meet_reply(chat, from, before, r.messages) }
+    if !s.threads[i].loaded || s.threads[i].rows.is_empty() { return }
+    if !r.ok { s.reset_history(i); return }
+    s.renew(i, r.messages)
+    let here = [m.id for m in r.messages]
+    s.take_out(i, [m.id >= from && m.id < before && !here.contains(m.id) for m in s.threads[i].rows])
+    if one || s.threads[i].rows.is_empty() { return }
+    if s.threads[i].rows[0].id < from { s.recheck(i, from) }
+}
+
+/// Takes the marked rows out of a chat, along with whatever was using them.
+priv fn Fio.take_out(mut s: Fio, i: u64, gone: Vec<bool>) {
+    if !gone.contains(true) { return }
+    let chat = s.threads[i].chat
+    let first = s.threads[i].rows[0].id
+    for k in 0..gone.len() {
+        if gone[k] && s.voice.message == s.threads[i].rows[k].id {
+            s.voice.playing = false
+            s.voice.message = 0
+            s.acts.push(.Pause)
+        }
+        if gone[k] && s.writing(chat, s.threads[i].rows[k].id) { s.menu = Panel {} }
+    }
+    s.threads[i].unquote([s.threads[i].rows[k].id for k in 0..gone.len() if gone[k]])
+    s.threads[i].shorten(gone)
+    if s.threads[i].rows.is_empty() {
+        if s.open == chat { s.reload(i) }
+        return
+    }
+    let before = s.threads[i].rows[0].id
+    // The older page on its way was asked for by a row that is gone, and will be dropped.
+    if s.threads[i].asking_older && before != first {
+        s.ask(.Older { chat, before }, WireRequest { op:"messages", chat, before, limit:PAGE })
+    }
+}
+
+/// Nothing repeats the words of a message that is gone. That there was one stays known.
+priv fn Thread.unquote(mut t: Thread, ids: Vec<u64>) {
+    for k in 0..t.rows.len() {
+        if !ids.contains(t.rows[k].reply_to) { continue }
+        t.rows[k].quote = ""
+        t.rows[k].quote_sender = ""
+        t.rows[k].quote_mine = false
+    }
+}
+
+/// The row at the top of the view stays exactly where it is. If it was taken out, the next one is there.
+priv fn Thread.shorten(mut t: Thread, gone: Vec<bool>) {
+    // The badge counts the last incoming rows, skipping our own replies.
+    let remaining = t.below
+    let end = gone.len()
+    while remaining > 0 && end > 0 {
+        end -= 1
+        if t.rows[end].mine { continue }
+        remaining -= 1
+        if gone[end] { t.below -= 1 }
+    }
+    let heights: Vec<i64> = []
+    let (row, within) = (t.list.anchor.row, t.list.anchor.within)
+    let past = false
+    let divider: u64 = 0
+    for k in 0..gone.len() {
+        if t.divider != 0 && t.rows[k].id == t.divider { past = true }
+        if !gone[k] {
+            heights.push(t.list.rows.height(k))
+            if past && divider == 0 && !t.rows[k].mine { divider = t.rows[k].id }
+            continue
+        }
+        if k < t.list.anchor.row { row -= 1 }
+        if k == t.list.anchor.row { within = 0 }
+        if past && !t.rows[k].mine { t.fresh = t.fresh.saturating_sub(1) }
+        if t.rows[k].id == t.picked { t.picked = 0 }
+        if t.rows[k].id == t.goal { t.goal = 0 }
+    }
+    if past { t.divider = divider }
+    let k: u64 = 0
+    let rows: Vec<WireMessage> = []
+    for m in move std.mem.take(mut t.rows) {
+        if !gone[k] { rows.push(move m) }
+        k += 1
+    }
+    t.rows = move rows
+    t.list = list_of(heights, t.list.view)
+    t.list.anchor = ui.Anchor { row, within }
+    let _ = t.list.scroll_to(t.list.offset())
+    t.settle()
+    if !t.stick && t.tail && t.at_end() { t.stick = true; t.below = 0 }
+}
+
+pub fn Fio.invalidate_history(mut s: Fio, chat: u64) {
+    s.hide_matches(chat)
+    if s.thread_at(chat) is .Some(i) { s.reset_history(i) }
+}
+
+priv fn Fio.reset_history(mut s: Fio, i: u64) {
+    s.threads[i].rows.clear()
+    s.threads[i].reply.clear()
+    s.threads[i].pins.clear()
+    s.threads[i].list = ui.VList.from(1, 0, [], [], 600.0, OVERSCAN)
+    s.threads[i].loaded = false
+    s.threads[i].seeking = false
+    s.threads[i].picked = 0
+    s.threads[i].goal = 0
+    s.threads[i].divider = 0
+    s.threads[i].fresh = 0
+    s.threads[i].stick = true
+    if s.open == s.threads[i].chat { s.reload(i); s.ask_pins(s.open) }
+}
+
+/// The chat itself is going out of sight, and everything taken from it with it.
+priv fn Fio.hide_matches(mut s: Fio, chat: u64) {
+    let staged = s.menu.chat == chat && (s.menu.name == "file" || s.menu.name == "mic")
+    s.hide_found(chat)
+    if staged { s.acts.push(.Media("discard")) }
+    if s.menu.chat == chat { s.menu = Panel {} }
+    if s.voice.message != 0 && s.message(chat, s.voice.message) is .Some(_) {
+        s.voice.playing = false
+        s.voice.message = 0
+        s.acts.push(.Pause)
+    }
+}
+
+/// Closes what may show an erased message. A file or recording about to be sent stays.
+priv fn Fio.hide_found(mut s: Fio, chat: u64) {
+    s.thumbs.purge()
+    s.acts.push(.Media("hide"))
+    s.find.gen += 1
+    s.find.open = false
+    s.find.day.shut()
+    s.jobs.retain { j => !(j.ticket is .Day { .. } || j.ticket is .DayPage { .. }) }
+    s.find.busy = false
+    s.find.people.clear()
+    s.find.hits.clear()
+    s.collection = Collection { gen: s.collection.gen + 1 }
+    if s.transcript.chat == chat { s.transcript = Transcript { gen: s.transcript.gen + 1 } }
+    // The change log may be catching up with a Clear we already handled. A newly
+    // opened chat menu or confirmation has no message content to retire, and an editor
+    // holds what the person is writing. That closes when its own message goes.
+    let message = s.menu.id != 0 && !s.menu.editable() || s.menu.name == "export"
+    if s.menu.chat == chat && message || s.menu.collection() { s.menu = Panel {} }
+}
+
+/// A lock or removal in another window must also retire this window's cached message bodies.
+pub fn Fio.check_visibility(mut s: Fio, chats: Vec<WireChat>) {
+    let hide: Vec<u64> = []
+    let back: Vec<u64> = []
+    for c in s.chats {
+        let visible = false
+        for next in chats {
+            if next.id != c.id { continue }
+            visible = c.restricted || !next.restricted
+            if c.restricted && !next.restricted { back.push(c.id) }
+            break
+        }
+        if !visible { hide.push(c.id) }
+    }
+    for id in hide {
+        s.hide_matches(id)
+        s.storage_drop(id)
+        if s.thread_at(id) is .Some(i) { let _ = s.threads.remove(i) catch { std.NotFound {} => continue } }
+        if s.draft_at(id) is .Some(i) {
+            // A lock protects the persisted draft. Keep an unsaved draft in memory for recovery
+            // after unlock, never in the native field or the sidebar while the chat is locked.
+            if s.drafts[i].text == s.drafts[i].kept { let _ = s.drafts.remove(i) catch { std.NotFound {} => continue } }
+        }
+        s.acts.push(.Write { chat: id, text:"" })
+        if s.open == id { s.open = 0 }
+        if s.memory.want == id { s.memory.want = 0 }
+    }
+    // The composer was emptied by the lock. Words that were never saved exist only here.
+    for id in back {
+        let text = s.draft(id)
+        if !text.is_empty() { s.acts.push(.Write { chat: id, text: move text }) }
+    }
+}
+
+pub fn Panel.collection(p: Panel) -> bool {
+    p.name == "stars" || p.name == "media" || p.name == "starsHere" || p.name == "mediaHere" || p.name == "pinsHere"
+}
+
+pub fn Fio.collect(mut s: Fio, more: bool) {
+    if !s.menu.collection() { return }
+    if !more { s.collection = Collection { gen:s.collection.gen + 1 } }
+    if s.collection.busy { return }
+    let before = if s.collection.items.is_empty() { 0 } else { s.collection.items[s.collection.items.len() - 1].id }
+    s.ask_collection(before, 50)
+}
+
+/// Reads the open collection again if it shows `chat`. What is there stays until the answer.
+pub fn Fio.recollect(mut s: Fio, chat: u64) {
+    if !s.menu.collection() || s.collected_chat() != 0 && s.collected_chat() != chat { return }
+    s.collection.gen += 1
+    s.collection.again = !s.collection.items.is_empty()
+    s.ask_collection(0, std.num.clamp(s.collection.items.len(), 50, PAGE))
+}
+
+/// The chat the open collection is about. 0 is all of them.
+priv fn Fio.collected_chat(s: Fio) -> u64 {
+    match s.menu.name { "mediaHere" | "starsHere" | "pinsHere" => s.menu.chat, _ => 0 }
+}
+
+priv fn Fio.ask_collection(mut s: Fio, before: u64, limit: u64) {
+    s.collection.busy = true
+    let op = match s.menu.name { "media" | "mediaHere" => "media", "pinsHere" => "pins", _ => "stars" }
+    s.ask(.Collect { gen:s.collection.gen }, WireRequest { op, chat:s.collected_chat(), limit, before })
+}
+
+pub fn Fio.collected(mut s: Fio, gen: u64, move r: WireResult) {
+    if s.collection.gen != gen || !s.menu.collection() { return }
+    s.collection.busy = false
+    let again = s.collection.again
+    s.collection.again = false
+    if !r.ok { if !again { s.failure(r.error) }; return }
+    if again { s.collection.items.clear() }
+    s.collection.more = r.has_more
+    s.collection.items.append_move(move r.messages)
+}
+
+pub fn Fio.start_export(mut s: Fio, chat: u64, revision: u64) {
+    s.transcript = Transcript { gen:s.transcript.gen + 1, chat, revision }
+    s.ask(.Export { gen:s.transcript.gen }, WireRequest { op:"messages", chat, limit:PAGE })
+}
+
+pub fn Fio.exported(mut s: Fio, gen: u64, r: WireResult) {
+    if s.transcript.gen != gen || s.menu.name != "export" { return }
+    let chat = s.transcript.chat
+    if !r.ok || r.revision != s.transcript.revision || r.has_more && r.messages.is_empty() {
+        s.transcript = Transcript { gen:gen+1 }
+        s.failure(if r.ok { "stale" } else { r.error.clone() })
+        return
+    }
+    let page: str = ""
+    for m in r.messages {
+        let date = s.calendar_date(m.ts)
+        let author = if m.mine { s.tr("Você","You") } else { m.sender.clone() }
+        page.push("[$date ${s.clock(m.ts)}] $author — ${s.card_text(m)}\n")
+    }
+    s.transcript.pages.push(move page)
+    s.transcript.count += r.messages.len()
+    if r.has_more {
+        s.ask(.Export { gen }, WireRequest { op:"messages", chat, before:r.messages[0].id, limit:PAGE })
+        return
+    }
+    let title = if s.chat(chat) is .Some(c) { c.title.clone() } else { "WhatsBlood" }
+    let data = "$title\n\n"
+    let n = s.transcript.pages.len()
+    while n > 0 { n -= 1; data.push(s.transcript.pages[n]) }
+    s.transcript = Transcript { gen:gen+1 }
+    s.menu = Panel {}
+    s.acts.push(.Export { title, data })
+}

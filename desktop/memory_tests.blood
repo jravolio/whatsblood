@@ -1,0 +1,767 @@
+namespace desktop
+
+priv const STORE: str = "0123456789abcdef0123456789abcdef"
+
+priv fn chat_of(id: u64, restricted: bool) -> WireChat {
+    WireChat { id, title: "Chat $id", kind: "direct", unread: 0, restricted, has_gap: false, revision: 1, preview: "p", ts: 1_798_440_000 - id }
+}
+
+priv fn chats() -> WireResult { WireResult { ok: true, chats: [chat_of(1, false), chat_of(2, false), chat_of(3, true), chat_of(5, false)] } }
+
+priv fn kept(chat: u64, body: str, revision: u64) -> WireComposer { WireComposer { chat, body: body.clone(), revision } }
+
+priv fn stored(chat: u64, move composers: Vec<WireComposer>) -> WireResult { WireResult { ok: true, store: STORE, chat, composers: move composers } }
+
+priv fn done(mut s: Fio, ticket: Ticket, move result: WireResult) { s.apply(Done { ticket, result: move result }) }
+
+priv fn failed(error: str) -> WireResult { WireResult { error: error.clone() } }
+
+/// A window that keeps replies, before anything has been answered.
+priv fn fresh() -> Fio {
+    let s = Fio.new(look_of(1, false))
+    s.memory.on = true
+    s.ms = 10_000
+    s.start()
+    s
+}
+
+/// The same after the engine answered with `r`, on the chat it opened and with nothing left to ask.
+priv fn home(move r: WireResult) -> Fio {
+    let s = fresh()
+    done(mut s, .Resume, move r)
+    done(mut s, .Chats, chats())
+    done(mut s, .Latest { chat: s.open }, WireResult { ok: true, revision: 1, messages: [WireMessage { id: 10, chat: s.open, sender: "Ana", body: "oi", kind: "text", ts: 1, mine: false, duration: 0 }] })
+    s.memory.chat = s.open
+    s.jobs.clear()
+    s.acts.clear()
+    s
+}
+
+/// Lets `ms` pass and returns the requests that are then sent, leaving other work out.
+priv fn after(mut s: Fio, ms: u64) -> Vec<WireRequest> {
+    s.ms += ms
+    s.keep()
+    let out: Vec<WireRequest> = []
+    let told: Vec<str> = ["resume", "compose", "remember", "send"]
+    for j in move std.mem.take(mut s.jobs) {
+        if told.contains(j.request.op) { out.push(j.request.clone()) }
+    }
+    out
+}
+
+priv fn shown(s: Fio, chat: u64) -> str {
+    let out: str = "nothing"
+    for a in s.acts { if a is .Write { chat: c, text } { if c == chat { out = text.clone() } } }
+    out
+}
+
+test "replies are asked for before chats, and come back before anything can be typed" {
+    let s = fresh()
+    assert s.jobs[0].request.op == "resume" && s.jobs[1].request.op == "directory"
+    done(mut s, .Chats, chats())
+    assert s.open == 0
+    done(mut s, .Resume, stored(5, [kept(5, " a\n\n b ", 4), kept(1, "", 2)]))
+    assert s.open == 5
+    assert s.draft(5) == " a\n\n b " && shown(s, 5) == " a\n\n b "
+    assert shown(s, 1) == "nothing"
+    s.jobs.clear()
+    // Nothing changed, so nothing is written back.
+    assert after(mut s, 5000).is_empty()
+    assert s.all_kept() && s.trouble().is_empty()
+    // A cleared reply still has a revision to follow.
+    s.set_draft(1, "x")
+    assert after(mut s, 0)[0].revision == 2
+}
+
+test "a chat that is locked or gone is not reopened" {
+    for last in [0u64, 3, 99] {
+        let s = fresh()
+        done(mut s, .Resume, stored(last, []))
+        done(mut s, .Chats, chats())
+        assert s.open == 1
+        s.jobs.clear()
+        let told = after(mut s, PAUSE_MS)
+        assert told.len() == 1 && told[0].op == "remember" && told[0].chat == 1 && told[0].store == STORE
+    }
+}
+
+test "typing is saved after a pause, not per key" {
+    let s = home(stored(1, []))
+    for n in 1..30 {
+        s.set_draft(1, "a".repeat(n))
+        assert after(mut s, 50).is_empty()
+    }
+    let sent = after(mut s, PAUSE_MS)
+    assert sent.len() == 1 && sent[0].op == "compose" && sent[0].body.len() == 29 && sent[0].revision == 0 && sent[0].store == STORE
+    // One at a time, and what was typed meanwhile follows the new revision.
+    s.set_draft(1, "more")
+    assert after(mut s, 5000).is_empty()
+    done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 1 })
+    let next = after(mut s, PAUSE_MS)
+    assert next.len() == 1 && next[0].body == "more" && next[0].revision == 1
+    done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 2 })
+    assert after(mut s, 5000).is_empty() && s.all_kept()
+}
+
+test "typing without a pause is still saved now and then" {
+    let s = home(stored(1, []))
+    let saves: u64 = 0
+    for n in 1..100 {
+        s.set_draft(1, "a".repeat(n))
+        for r in after(mut s, 100) { saves += 1; assert r.op == "compose"; done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: saves }) }
+    }
+    assert saves == 3
+}
+
+test "leaving a chat saves it at once, and only the chat stayed on is remembered" {
+    let s = home(stored(1, []))
+    s.set_draft(1, "half a thou")
+    s.act(.Open(2))
+    let sent = after(mut s, 0)
+    assert sent.len() == 1 && sent[0].op == "compose" && sent[0].chat == 1
+    done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 1 })
+    assert after(mut s, 100).is_empty()
+    s.act(.Open(5))
+    s.act(.Open(3))
+    let told = after(mut s, PAUSE_MS)
+    assert told.len() == 1 && told[0].op == "remember" && told[0].chat == 5
+    done(mut s, .Remember, WireResult { ok: true })
+    assert after(mut s, 5000).is_empty()
+}
+
+/// The engine's answer to a send that cleared the saved reply, whose revision is then `left`. 0 when it
+/// did not, which is also all an older engine says.
+priv fn sent_and(left: u64) -> WireResult { WireResult { ok: true, id: 11, revision: 2, editor_revision: left } }
+
+test "a send clears the saved reply itself, and nothing is saved again for it" {
+    for more in ["", " and\n more  "] {
+        // What is stored is older than what is sent.
+        let s = home(stored(1, [kept(1, "ye", 3)]))
+        s.set_draft(1, " yes \n")
+        s.act(.Send)
+        let sent = after(mut s, 0)
+        assert sent.len() == 1 && sent[0].op == "send" && sent[0].body == "yes" && sent[0].revision == 1
+        assert sent[0].store == STORE && sent[0].editor_revision == 3
+        s.set_draft(1, " yes \n$more")
+        assert after(mut s, 5000).is_empty()
+        done(mut s, .Send { chat: 1 }, sent_and(4))
+        assert s.draft(1) == more && shown(s, 1) == more
+        // What was typed since follows the revision the send left.
+        assert after(mut s, 0).is_empty()
+        let next = after(mut s, 5000)
+        if more.is_empty() { assert next.is_empty() && s.all_kept() } else {
+            assert next.len() == 1 && next[0].op == "compose" && next[0].body == more && next[0].revision == 4
+        }
+    }
+}
+
+test "Return during a save waits for its answer, with the words and the chat as they were" {
+    let s = home(stored(1, []))
+    s.set_draft(1, "yes")
+    assert after(mut s, PAUSE_MS)[0].op == "compose"
+    s.act(.Send)
+    s.act(.Send)
+    s.set_draft(1, "yes, and")
+    // An arrival the person had not seen must still make the engine refuse.
+    done(mut s, .Newer { chat: 1, after: 10 }, WireResult { ok: true, revision: 2, messages: [WireMessage { id: 11, chat: 1, sender: "Ana", body: "wait", kind: "text", ts: 2, mine: false, duration: 0 }] })
+    assert after(mut s, 5000).is_empty()
+    done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 7 })
+    let sent = after(mut s, 0)
+    assert sent.len() == 1 && sent[0].op == "send" && sent[0].body == "yes" && sent[0].revision == 1 && sent[0].editor_revision == 7
+    assert after(mut s, 5000).is_empty()
+    done(mut s, .Send { chat: 1 }, sent_and(8))
+    assert s.draft(1) == ", and"
+    let next = after(mut s, PAUSE_MS)
+    assert next.len() == 1 && next[0].body == ", and" && next[0].revision == 8
+}
+
+test "a save in one chat does not hold a send in another" {
+    let s = home(stored(1, []))
+    s.set_draft(1, "one")
+    s.act(.Open(2))
+    done(mut s, .Latest { chat: 2 }, WireResult { ok: true, revision: 1 })
+    assert after(mut s, 0)[0].chat == 1
+    s.set_draft(2, "two")
+    s.act(.Send)
+    let sent = after(mut s, 0)
+    assert sent.len() == 1 && sent[0].op == "send" && sent[0].chat == 2 && sent[0].editor_revision == 0
+}
+
+test "a refused save does not stop the message, and never clears another window's words" {
+    for error in ["stale", "storage"] {
+        let s = home(stored(1, [kept(1, "ye", 3)]))
+        s.set_draft(1, "yes")
+        let _ = after(mut s, PAUSE_MS)
+        s.act(.Send)
+        done(mut s, .Compose { chat: 1 }, failed(error))
+        let asked = after(mut s, 0)
+        let sent = [r.clone() for r in asked if r.op == "send"]
+        // The last revision known to be ours: the engine clears by it only if it is still there.
+        assert sent.len() == 1 && sent[0].editor_revision == 3
+        for r in asked { assert r.op != "compose" }
+        if error == "storage" {
+            done(mut s, .Send { chat: 1 }, sent_and(4))
+            assert s.draft(1).is_empty() && after(mut s, 5000).is_empty() && s.all_kept()
+            continue
+        }
+        done(mut s, .Send { chat: 1 }, sent_and(0))
+        done(mut s, .Resume, stored(1, [kept(1, "theirs", 4)]))
+        assert s.draft(1).is_empty() && shown(s, 1).is_empty()
+        for _ in 0..5 {
+            for r in after(mut s, 5000) { assert r.op == "resume"; done(mut s, .Resume, stored(1, [kept(1, "theirs", 4)])) }
+        }
+        assert s.all_kept()
+    }
+}
+
+test "a message held by a save that got no answer is not sent, then or later" {
+    for landed in [true, false] {
+        let s = home(stored(1, []))
+        s.set_draft(1, "yes")
+        let _ = after(mut s, PAUSE_MS)
+        s.act(.Send)
+        s.set_draft(1, "yes, and")
+        done(mut s, .Compose { chat: 1 }, failed("offline"))
+        assert s.draft(1) == "yes, and" && shown(s, 1) == "nothing"
+        assert s.threads[0].sending is .None && s.threads[0].notice == s.label(.NoStore)
+        assert after(mut s, 5000).is_empty()
+        done(mut s, .Changes, WireResult { ok: true })
+        let look = after(mut s, 0)
+        assert look.len() == 1 && look[0].op == "resume"
+        // Return again, before it is known whether the save landed.
+        s.act(.Send)
+        assert after(mut s, 5000).is_empty()
+        done(mut s, .Resume, if landed { stored(1, [kept(1, "yes", 1)]) } else { stored(1, []) })
+        let sent = after(mut s, 0)
+        assert sent.len() == 1 && sent[0].op == "send" && sent[0].body == "yes, and"
+        assert sent[0].editor_revision == (if landed { 1 } else { 0 })
+        done(mut s, .Send { chat: 1 }, sent_and(if landed { 2 } else { 0 }))
+        assert s.draft(1).is_empty() && after(mut s, 5000).is_empty() && s.all_kept()
+    }
+}
+
+test "a send with no answer is settled from the store, and typing meanwhile is saved" {
+    for landed in [true, false] {
+        let s = home(stored(1, [kept(1, "ye", 3)]))
+        s.set_draft(1, "yes")
+        s.act(.Send)
+        assert after(mut s, 0).len() == 1
+        // Back to exactly what was stored before, which the send may have cleared.
+        s.set_draft(1, "ye")
+        done(mut s, .Send { chat: 1 }, failed("offline"))
+        done(mut s, .Changes, WireResult { ok: true })
+        assert !s.all_kept()
+        let look = after(mut s, 0)
+        assert look.len() == 1 && look[0].op == "resume"
+        done(mut s, .Resume, if landed { stored(1, [kept(1, "", 4)]) } else { stored(1, [kept(1, "ye", 3)]) })
+        let found: Vec<WireMessage> = if landed { [WireMessage { id: 11, chat: 1, sender: "You", body: "yes", kind: "text", ts: 2, mine: true, duration: 0 }] } else { [] }
+        done(mut s, .Newer { chat: 1, after: 10 }, WireResult { ok: true, revision: if landed { 2 } else { 1 }, messages: move found })
+        assert s.draft(1) == "ye" && s.threads[0].sending is .None
+        let next = after(mut s, 5000)
+        if landed { assert next.len() == 1 && next[0].op == "compose" && next[0].body == "ye" && next[0].revision == 4 }
+        else { assert next.is_empty() && s.all_kept() }
+    }
+}
+
+test "an engine that cannot clear with a send has the reply cleared after it" {
+    for more in ["", " and more"] {
+        let s = home(stored(1, [kept(1, "yes", 3)]))
+        s.act(.Send)
+        s.jobs.clear()
+        s.set_draft(1, "yes$more")
+        assert after(mut s, 5000).is_empty()
+        done(mut s, .Send { chat: 1 }, sent_and(0))
+        let sent = after(mut s, PAUSE_MS)
+        assert sent.len() == 1 && sent[0].op == "compose" && sent[0].body == more && sent[0].revision == 3
+    }
+    // Sent before it was ever saved: the store never hears of it.
+    let s = home(stored(1, []))
+    s.set_draft(1, "quick")
+    s.act(.Send)
+    s.jobs.clear()
+    done(mut s, .Send { chat: 1 }, WireResult { ok: true, id: 11, revision: 2 })
+    assert after(mut s, 5000).is_empty() && s.all_kept()
+}
+
+test "a refused send keeps the reply and saves it" {
+    let s = home(stored(1, []))
+    s.set_draft(1, "yes")
+    s.act(.Send)
+    s.jobs.clear()
+    done(mut s, .Send { chat: 1 }, failed("stale"))
+    let sent = after(mut s, PAUSE_MS)
+    assert sent.len() == 1 && sent[0].body == "yes"
+}
+
+test "a save with no answer is looked up, not repeated" {
+    for landed in [true, false] {
+        let s = home(stored(1, [kept(1, "a", 1)]))
+        s.set_draft(1, "ab")
+        assert after(mut s, PAUSE_MS)[0].body == "ab"
+        s.set_draft(1, "abc")
+        done(mut s, .Compose { chat: 1 }, failed("offline"))
+        assert after(mut s, 5000).is_empty() && !s.trouble().is_empty()
+        done(mut s, .Changes, WireResult { ok: true })
+        let look = after(mut s, 0)
+        assert look.len() == 1 && look[0].op == "resume"
+        done(mut s, .Resume, if landed { stored(1, [kept(1, "ab", 2)]) } else { stored(1, [kept(1, "a", 1)]) })
+        assert s.draft(1) == "abc" && shown(s, 1) == "nothing"
+        let sent = after(mut s, 0)
+        assert sent.len() == 1 && sent[0].body == "abc" && sent[0].revision == (if landed { 2 } else { 1 })
+        done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 3 })
+        assert s.all_kept() && s.trouble().is_empty()
+    }
+}
+
+test "going back to the saved words after a lost save still checks the store" {
+    let s = home(stored(1, [kept(1, "a", 1)]))
+    s.set_draft(1, "ab")
+    let _ = after(mut s, PAUSE_MS)
+    s.set_draft(1, "a")
+    done(mut s, .Compose { chat: 1 }, failed("bad_response"))
+    assert !s.all_kept()
+    assert after(mut s, 0)[0].op == "resume"
+    done(mut s, .Resume, stored(1, [kept(1, "ab", 2)]))
+    let sent = after(mut s, PAUSE_MS)
+    assert sent.len() == 1 && sent[0].body == "a" && sent[0].revision == 2
+}
+
+test "another window's words are never saved over" {
+    let s = home(stored(1, [kept(1, "a", 1)]))
+    s.set_draft(1, "ab")
+    let _ = after(mut s, PAUSE_MS)
+    done(mut s, .Compose { chat: 1 }, failed("stale"))
+    assert s.trouble().is_empty()
+    assert after(mut s, 0)[0].op == "resume"
+    done(mut s, .Resume, stored(1, [kept(1, "theirs", 2)]))
+    assert s.draft(1) == "ab" && shown(s, 1) == "nothing"
+    assert s.trouble() == s.label(.OtherDraft)
+    assert after(mut s, 60_000).is_empty()
+    // Typing on looks again, once per pause, and still does not write.
+    s.set_draft(1, "abc")
+    assert after(mut s, 0).is_empty()
+    assert after(mut s, PAUSE_MS)[0].op == "resume"
+    done(mut s, .Resume, stored(1, [kept(1, "theirs", 2)]))
+    assert after(mut s, 60_000).is_empty()
+    // Once they have sent or cleared theirs, this one is saved.
+    s.set_draft(1, "abcd")
+    let _ = after(mut s, PAUSE_MS)
+    done(mut s, .Resume, stored(1, [kept(1, "", 3)]))
+    let sent = after(mut s, 0)
+    assert sent.len() == 1 && sent[0].body == "abcd" && sent[0].revision == 3
+}
+
+test "a lookup for a different chat resumes a blocked draft once the competing edit is gone" {
+    let s = home(stored(1, [kept(1, "a", 1)]))
+    s.set_draft(1, "our words")
+    let _ = after(mut s, PAUSE_MS)
+    done(mut s, .Compose { chat: 1 }, failed("stale"))
+    assert after(mut s, 0)[0].op == "resume"
+    done(mut s, .Resume, stored(1, [kept(1, "other window", 2)]))
+    assert s.trouble() == s.label(.OtherDraft) && after(mut s, 5000).is_empty()
+    s.set_draft(5, "check this too")
+    assert after(mut s, 0)[0].chat == 5
+    done(mut s, .Compose { chat: 5 }, failed("bad_response"))
+    assert after(mut s, 0)[0].op == "resume"
+    done(mut s, .Resume, stored(1, [kept(1, "", 3), kept(5, "check this too", 1)]))
+    let sent = after(mut s, PAUSE_MS)
+    assert sent.len() == 1 && sent[0].chat == 1 && sent[0].body == "our words" && sent[0].revision == 3
+    done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 4 })
+    assert s.all_kept() && s.trouble().is_empty()
+}
+
+test "Return during a save with an unreadable answer waits to identify the saved version" {
+    for answered in [true, false] {
+        let s = home(stored(1, [kept(1, "ye", 3)]))
+        s.set_draft(1, "yes")
+        let _ = after(mut s, PAUSE_MS)
+        s.act(.Send)
+        done(mut s, .Compose { chat: 1 }, failed("bad_response"))
+        let asked = after(mut s, 0)
+        assert asked.len() == 1 && asked[0].op == "resume"
+        done(mut s, .Resume, if answered { stored(1, [kept(1, "yes", 4)]) } else { failed("bad_response") })
+        let sent = after(mut s, 0)
+        if answered {
+            assert sent.len() == 1 && sent[0].op == "send" && sent[0].editor_revision == 4
+        } else {
+            assert sent.is_empty() && s.threads[0].sending is .None && s.draft(1) == "yes"
+        }
+    }
+}
+
+test "words typed before a late answer stay, and the saved ones are not lost" {
+    let s = fresh()
+    done(mut s, .Resume, failed("bad_response"))
+    done(mut s, .Chats, chats())
+    assert s.open == 1
+    s.set_draft(1, "typed")
+    s.set_draft(2, "")
+    assert !s.trouble().is_empty()
+    s.jobs.clear()
+    assert after(mut s, 100).is_empty()
+    assert after(mut s, RETRY_MS)[0].op == "resume"
+    done(mut s, .Resume, stored(5, [kept(1, "saved", 7), kept(2, "other", 1)]))
+    assert s.draft(1) == "typed" && shown(s, 1) == "nothing" && s.open == 1
+    assert s.draft(2) == "other" && shown(s, 2) == "other"
+    assert s.trouble() == s.label(.OtherDraft)
+    for r in after(mut s, 5000) { assert r.op != "compose" }
+}
+
+test "failures wait instead of repeating every turn" {
+    for error in ["storage", "bad_response", "stale"] {
+        let s = home(stored(1, []))
+        s.set_draft(1, "a")
+        let n: u64 = 0
+        for _ in 0..10_000 {
+            for r in after(mut s, 1) {
+                n += 1
+                if r.op == "resume" { done(mut s, .Resume, stored(1, [])) } else { done(mut s, .Compose { chat: 1 }, failed(error)) }
+            }
+        }
+        assert n > 3 && n < 16
+        assert s.draft(1) == "a" && !s.trouble().is_empty()
+    }
+    let s = fresh()
+    s.jobs.clear()
+    done(mut s, .Resume, failed("unknown_op"))
+    done(mut s, .Chats, chats())
+    let n: u64 = 0
+    for _ in 0..10_000 { for _ in after(mut s, 1) { n += 1; done(mut s, .Resume, failed("unknown_op")) } }
+    assert n > 3 && n < 8
+}
+
+test "too much text stays on screen and is not sent to the store" {
+    let s = home(stored(1, [kept(1, "a", 1)]))
+    s.set_draft(1, "é".repeat(4000))
+    assert after(mut s, 5000)[0].body.len() == KEEP_MAX
+    done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 2 })
+    s.set_draft(1, "é".repeat(4001))
+    assert after(mut s, 5000).is_empty()
+    assert s.trouble() == s.label(.LongDraft)
+    s.leave()
+    assert after(mut s, 0).is_empty() && !s.all_kept()
+}
+
+test "closing saves everything at once and asks for nothing else" {
+    let s = home(stored(1, []))
+    s.set_draft(1, "one")
+    s.act(.Open(2))
+    s.set_draft(2, "two")
+    s.jobs.clear()
+    s.leave()
+    s.keep()
+    let ops = [j.request.op.clone() for j in s.jobs]
+    assert ops == ["compose", "compose", "remember"]
+    s.jobs.clear()
+    done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 1 })
+    done(mut s, .Compose { chat: 2 }, failed("offline"))
+    done(mut s, .Remember, failed("offline"))
+    s.keep()
+    assert s.jobs.is_empty() && !s.all_kept()
+}
+
+test "closing while a send is out waits for it, then clears the reply" {
+    let s = home(stored(1, [kept(1, "yes", 3)]))
+    s.act(.Send)
+    s.jobs.clear()
+    s.leave()
+    s.keep()
+    assert s.jobs.is_empty() && !s.all_kept()
+    done(mut s, .Send { chat: 1 }, WireResult { ok: true, id: 11, revision: 2 })
+    let sent = after(mut s, 0)
+    assert sent.len() == 1 && sent[0].body.is_empty() && sent[0].revision == 3
+    done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 4 })
+    assert s.all_kept()
+}
+
+test "closing during a save still sends the message that waits for it" {
+    let s = home(stored(1, []))
+    s.set_draft(1, "yes")
+    let _ = after(mut s, PAUSE_MS)
+    s.act(.Send)
+    s.leave()
+    assert after(mut s, 0).is_empty() && !s.all_kept()
+    done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 1 })
+    let sent = after(mut s, 0)
+    assert sent.len() == 1 && sent[0].op == "send" && sent[0].editor_revision == 1
+    done(mut s, .Send { chat: 1 }, sent_and(2))
+    assert after(mut s, 0).is_empty() && s.all_kept()
+}
+
+test "another archive is never written to" {
+    let s = home(stored(1, [kept(1, "a", 1)]))
+    s.set_draft(1, "ab")
+    let _ = after(mut s, PAUSE_MS)
+    done(mut s, .Compose { chat: 1 }, failed("store_changed"))
+    let again = after(mut s, 0)
+    assert again.len() == 1 && again[0].store == STORE
+    done(mut s, .Compose { chat: 1 }, failed("offline"))
+    done(mut s, .Changes, WireResult { ok: true })
+    let _ = after(mut s, RETRY_MS)
+    done(mut s, .Resume, WireResult { store: "ffff", ..stored(2, [kept(1, "elsewhere", 9)]) })
+    assert s.memory.store == STORE && s.draft(1) == "ab" && !s.trouble().is_empty()
+}
+
+/// The chats once chat 2 was locked or unlocked, in this window or another.
+priv fn sealed(on: bool) -> WireResult {
+    let r = chats()
+    r.chats[1].restricted = on
+    r.chats[1].locked = on
+    r
+}
+
+priv fn happened(seq: u64, chat: u64, kind: str, target: u64, revision: u64) -> WireResult {
+    WireResult { ok: true, seq, store: STORE, events: [WireEvent { seq, chat, kind: kind.clone(), target, revision }] }
+}
+
+priv const ACCESS: u64 = 4503599627370498
+
+test "words never saved come back to the composer once their chat is unlocked, whichever answer is first" {
+    for list_first in [true, false] {
+        let s = home(stored(1, [kept(2, "saved", 4)]))
+        s.set_draft(2, "saved and more")
+        done(mut s, .Chats, sealed(true))
+        assert s.draft(2) == "saved and more" && shown(s, 2) == ""
+        assert after(mut s, 5000).is_empty()
+        s.acts.clear()
+        done(mut s, .Changes, happened(2, 2, "read", ACCESS, 3))
+        let asked = after(mut s, 0)
+        assert asked.len() == 1 && asked[0].op == "resume"
+        if list_first { done(mut s, .Chats, sealed(false)) }
+        done(mut s, .Resume, stored(1, [kept(2, "saved", 4)]))
+        if !list_first { done(mut s, .Chats, sealed(false)) }
+        assert s.draft(2) == "saved and more" && shown(s, 2) == "saved and more"
+        // Then they are saved after the words they followed, with no conflict.
+        let sent = after(mut s, 5000)
+        assert sent.len() == 1 && sent[0].op == "compose" && sent[0].body == "saved and more" && sent[0].revision == 4
+    }
+}
+
+test "a reply left out because its chat is locked is not taken for an empty one" {
+    let s = home(stored(1, [kept(2, "saved", 4)]))
+    s.set_draft(2, "saved and more")
+    assert after(mut s, 0)[0].op == "compose"
+    // The save has no answer, and another window locks the chat before it can be looked up.
+    done(mut s, .Compose { chat: 2 }, failed("bad_response"))
+    assert after(mut s, 0)[0].op == "resume"
+    done(mut s, .Resume, stored(1, []))
+    done(mut s, .Chats, sealed(true))
+    for _ in 0..1000 { assert after(mut s, 100).is_empty() }
+    done(mut s, .Changes, happened(2, 2, "read", ACCESS, 3))
+    assert after(mut s, 0)[0].op == "resume"
+    done(mut s, .Resume, stored(1, [kept(2, "saved and more", 5)]))
+    done(mut s, .Chats, sealed(false))
+    assert shown(s, 2) == "saved and more" && after(mut s, 5000).is_empty() && s.all_kept() && s.trouble().is_empty()
+}
+
+test "an unlock during a lookup is followed by another one" {
+    let s = home(stored(1, []))
+    done(mut s, .Chats, sealed(true))
+    s.ask_resume()
+    s.jobs.clear()
+    done(mut s, .Changes, happened(2, 2, "read", ACCESS, 3))
+    assert after(mut s, 0).is_empty()
+    done(mut s, .Resume, stored(1, []))
+    let asked = after(mut s, 0)
+    assert asked.len() == 1 && asked[0].op == "resume"
+    done(mut s, .Chats, sealed(false))
+    done(mut s, .Resume, stored(1, [kept(2, "saved", 4)]))
+    assert s.draft(2) == "saved" && shown(s, 2) == "saved"
+}
+
+test "a reply sent from another window leaves this one" {
+    let s = home(stored(1, [kept(1, "chego às 19h", 1), kept(2, "other", 1)]))
+    done(mut s, .Changes, happened(1, 1, "message", 11, 2))
+    let asked = after(mut s, LOOK_MS)
+    assert asked.len() == 1 && asked[0].op == "resume"
+    done(mut s, .Resume, stored(1, [kept(1, "", 2), kept(2, "other", 1)]))
+    assert s.draft(1).is_empty() && shown(s, 1) == ""
+    assert s.draft(2) == "other" && shown(s, 2) == "nothing"
+    // What is typed next follows the revision the send left.
+    s.set_draft(1, "next")
+    let sent = after(mut s, PAUSE_MS)
+    assert sent.len() == 1 && sent[0].op == "compose" && sent[0].body == "next" && sent[0].revision == 2
+}
+
+test "words changed or on their way are kept when another window sends the saved ones" {
+    // Changed here and not saved yet.
+    let s = home(stored(1, [kept(1, "a", 1)]))
+    done(mut s, .Changes, happened(1, 1, "message", 11, 2))
+    s.ms += LOOK_MS
+    s.set_draft(1, "ab")
+    assert after(mut s, 0)[0].op == "resume"
+    done(mut s, .Resume, stored(1, [kept(1, "", 2)]))
+    assert s.draft(1) == "ab" && shown(s, 1) == "nothing"
+    // The save that follows is out of date, looks, and then goes through.
+    assert after(mut s, PAUSE_MS)[0].revision == 1
+    done(mut s, .Compose { chat: 1 }, failed("stale"))
+    assert after(mut s, 0)[0].op == "resume"
+    done(mut s, .Resume, stored(1, [kept(1, "", 2)]))
+    let sent = after(mut s, PAUSE_MS)
+    assert sent.len() == 1 && sent[0].body == "ab" && sent[0].revision == 2 && s.trouble().is_empty()
+    // A save is out, even when the words on screen are again the ones stored before.
+    let t = home(stored(1, [kept(1, "a", 1)]))
+    t.set_draft(1, "ab")
+    assert after(mut t, PAUSE_MS)[0].op == "compose"
+    t.set_draft(1, "a")
+    done(mut t, .Changes, happened(1, 1, "message", 11, 2))
+    assert after(mut t, LOOK_MS)[0].op == "resume"
+    done(mut t, .Resume, stored(1, [kept(1, "", 2)]))
+    assert t.draft(1) == "a" && shown(t, 1) == "nothing"
+    // This window is sending them itself.
+    let u = home(stored(1, [kept(1, "a", 1)]))
+    done(mut u, .Changes, happened(1, 1, "message", 11, 2))
+    u.act(.Send)
+    assert after(mut u, LOOK_MS).len() == 2
+    done(mut u, .Resume, stored(1, [kept(1, "", 2)]))
+    assert u.draft(1) == "a" && shown(u, 1) == "nothing"
+}
+
+test "another window's newer words do not replace the ones shown here" {
+    let s = home(stored(1, [kept(1, "a", 1)]))
+    done(mut s, .Changes, happened(1, 1, "message", 11, 2))
+    let _ = after(mut s, LOOK_MS)
+    done(mut s, .Resume, stored(1, [kept(1, "theirs", 3)]))
+    assert s.draft(1) == "a" && shown(s, 1) == "nothing"
+}
+
+/// A window showing the stored reply "chego às 19h" at revision 4 in chat 1.
+priv fn waiting() -> Fio { home(stored(1, [kept(1, "chego às 19h", 4)])) }
+
+/// Chat 1's reply as stored after a send used up revision `sent`.
+priv fn since(body: str, revision: u64, sent: u64) -> WireResult {
+    stored(1, [WireComposer { chat: 1, body: body.clone(), revision, sent_revision: sent }])
+}
+
+/// A message arrives in chat 1 and the replies are read again, with this answer.
+priv fn told(mut s: Fio, move r: WireResult) {
+    done(mut s, .Changes, happened(2, 1, "message", 11, 2))
+    assert after(mut s, LOOK_MS)[0].op == "resume"
+    done(mut s, .Resume, move r)
+}
+
+test "a reply sent from another window gives way to the words typed after it there" {
+    // As it was stored here, and changed there before it was sent.
+    for (revision, sent) in [(6u64, 4u64), (7, 5), (12, 8)] {
+        for opened in [true, false] {
+            let s = waiting()
+            if !opened { s.threads.clear(); s.open = 0 }
+            told(mut s, since("leva o vinho", revision, sent))
+            assert s.draft(1) == "leva o vinho" && shown(s, 1) == "leva o vinho"
+            assert after(mut s, 60_000).is_empty() && s.all_kept() && s.trouble().is_empty()
+            // What is typed next follows those words.
+            s.set_draft(1, "leva o vinho tinto")
+            let next = after(mut s, 5000)
+            assert next.len() == 1 && next[0].op == "compose" && next[0].revision == revision
+        }
+    }
+}
+
+test "a reply no send used up stays whatever another window has stored" {
+    // Never sent, sent before it was stored here, and marks no engine gives.
+    for sent in [0u64, 3, 6, 7] {
+        let s = waiting()
+        // The same words are in the chat, as an approved suggestion.
+        done(mut s, .Newer { chat: 1, after: 10 }, WireResult { ok: true, revision: 2, messages: [WireMessage { id: 11, chat: 1, sender: "You", body: "chego às 19h", kind: "text", ts: 2, mine: true, duration: 0 }] })
+        told(mut s, since("leva o vinho", 6, sent))
+        assert s.draft(1) == "chego às 19h" && shown(s, 1) == "nothing"
+        assert after(mut s, 60_000).is_empty()
+    }
+    // This window stored newer words after that send.
+    let s = waiting()
+    s.set_draft(1, "chego às 20h")
+    assert after(mut s, PAUSE_MS)[0].op == "compose"
+    done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 7 })
+    told(mut s, since("leva o vinho", 8, 5))
+    assert s.draft(1) == "chego às 20h" && shown(s, 1) == "nothing"
+    // A locked chat's reply is left out, and nothing is made of that.
+    told(mut s, stored(1, []))
+    assert s.draft(1) == "chego às 20h" && shown(s, 1) == "nothing"
+}
+
+test "a send elsewhere never touches words that are only here" {
+    for local in ["edited", "saving", "sending", "taken", "emptied"] {
+        let s = waiting()
+        if local == "edited" { s.set_draft(1, "chego às 19h, mais ou menos") }
+        if local == "saving" { s.set_draft(1, "chego"); assert after(mut s, PAUSE_MS)[0].op == "compose"; s.set_draft(1, "chego às 19h") }
+        if local == "sending" { s.act(.Send) }
+        if local == "taken" {
+            s.set_draft(1, "chego às 19h, eu")
+            let _ = after(mut s, PAUSE_MS)
+            done(mut s, .Compose { chat: 1 }, failed("stale"))
+            let _ = after(mut s, 0)
+        }
+        if local == "emptied" { s.set_draft(1, "") }
+        let mine = s.draft(1)
+        done(mut s, .Changes, happened(2, 1, "message", 11, 2))
+        done(mut s, .Resume, since("leva o vinho", 6, 4))
+        assert s.draft(1) == mine && shown(s, 1) == "nothing"
+        for r in after(mut s, 5000) { assert r.op != "compose" || r.revision < 6 }
+    }
+}
+
+test "an empty composer stays empty when another window sends and types on" {
+    // Nothing was ever stored here, or what was is gone.
+    for r in [stored(1, []), stored(1, [kept(1, "", 4)])] {
+        let s = home(r.clone())
+        s.set_draft(1, "x")
+        s.set_draft(1, "")
+        done(mut s, .Resume, since("leva o vinho", 7, 5))
+        assert s.draft(1).is_empty() && shown(s, 1) == "nothing"
+    }
+}
+
+test "the mark of a send is read from the engine's answer, and is 0 without one" {
+    let line = r#"{"ok":true,"composers":[{"chat":1,"body":"a","revision":6,"sent_revision":4},{"chat":2,"body":"b","revision":1}]}"#
+    let r = std.json.decode_bytes<WireResult>(std.bytes.of_str(line))?
+    assert r.composers[0].sent_revision == 4 && r.composers[1].sent_revision == 0
+}
+
+test "messages only prompt a lookup where a saved reply is showing, and a burst shares one" {
+    let s = home(stored(1, [kept(1, "", 1)]))
+    for n in 1..50 { done(mut s, .Changes, happened(n, 1, "message", 10 + n, 1 + n)); assert after(mut s, 100).is_empty() }
+    let t = home(stored(1, [kept(1, "a", 1)]))
+    let looks: u64 = 0
+    // Ten seconds of a message every 100 ms.
+    for n in 1..101 {
+        done(mut t, .Changes, happened(n, 1, "message", 10 + n, 1 + n))
+        for r in after(mut t, 100) { assert r.op == "resume"; looks += 1; done(mut t, .Resume, stored(1, [kept(1, "a", 1)])) }
+    }
+    assert looks > 5 && looks < 12
+    let _ = after(mut t, LOOK_MS)
+    done(mut t, .Resume, stored(1, [kept(1, "a", 1)]))
+    assert after(mut t, 60_000).is_empty()
+}
+
+test "the log read at launch asks for the replies again at most once" {
+    let s = home(stored(1, [kept(1, "a", 1)]))
+    s.ms += LOOK_MS
+    s.asking_changes = false
+    for page in 0u64..5 {
+        let events: Vec<WireEvent> = [WireEvent { seq: page * PAGE + k + 1, chat: 1, kind: "message", target: 1, revision: 1 } for k in 0..PAGE]
+        done(mut s, .Changes, WireResult { ok: true, seq: (page + 1) * PAGE, store: STORE, events: move events })
+        assert after(mut s, 0).is_empty()
+    }
+    done(mut s, .Changes, WireResult { ok: true, seq: 5 * PAGE, store: STORE })
+    let asked = after(mut s, 0)
+    assert asked.len() == 1 && asked[0].op == "resume"
+    done(mut s, .Resume, stored(1, [kept(1, "a", 1)]))
+    assert after(mut s, 60_000).is_empty()
+}
+
+test "a window that does not keep replies asks for none" {
+    let s = Fio.new(look_of(1, false))
+    s.start()
+    done(mut s, .Chats, chats())
+    s.set_draft(1, "a")
+    s.act(.Open(2))
+    assert after(mut s, 60_000).is_empty() && s.trouble().is_empty()
+    s.act(.Open(1))
+    done(mut s, .Latest { chat: 1 }, WireResult { ok: true, revision: 1 })
+    s.act(.Send)
+    let sent = after(mut s, 0)
+    assert sent.len() == 1 && sent[0].body == "a" && sent[0].store.is_empty() && sent[0].editor_revision == 0
+    done(mut s, .Send { chat: 1 }, failed("offline"))
+    done(mut s, .Changes, WireResult { ok: true })
+    assert after(mut s, 60_000).is_empty()
+}

@@ -1,0 +1,82 @@
+namespace desktop
+
+priv fn voice_release(dx: f32, dy: f32) -> ui.DragEvent {
+    ui.DragEvent { kind:.End, start_x:600.0, start_y:500.0, x:600.0+dx, y:500.0+dy, dx, dy,
+        rect:ui.Rect { x:580.0,y:480.0,w:40.0,h:40.0 } }
+}
+
+priv fn held_mic() -> Fio {
+    let s = at_home()
+    s.archive_id = "archive"
+    s.ms = 12100
+    s.start_take(1,true)
+    s.acts.clear()
+    s.media.recording = true
+    s.media.elapsed = 1500
+    s.ms = 13600
+    s
+}
+
+test "release after a long hold sends one audio, up locks and left discards" {
+    let held = held_mic()
+    held.handle_hold(voice_release(3.0,2.0))
+    held.handle_hold(voice_release(3.0,2.0))
+    assert held.acts.len()==1 && held.acts[0] is .Media(cmd) && cmd=="sendTake"
+    let locked = held_mic()
+    locked.handle_hold(voice_release(-8.0,-72.0))
+    assert !locked.media.take.held && locked.media.recording && locked.acts.is_empty()
+    let slide = held_mic()
+    slide.handle_hold(voice_release(-90.0,-10.0))
+    assert !slide.menu.up() && slide.jobs.is_empty()
+    assert slide.acts.len()==1 && slide.acts[0] is .Media(cmd) && cmd=="discard"
+}
+
+test "no release after a permission wait or a short click can accidentally send" {
+    let s = held_mic()
+    s.media.recording = false
+    s.media.waiting = true
+    s.handle_hold(voice_release(0.0,0.0))
+    assert !s.media.take.held && s.acts.is_empty() && s.jobs.is_empty()
+    let short = held_mic()
+    short.media.elapsed = 880
+    short.handle_hold(voice_release(0.0,0.0))
+    short.act(action("sendTake"))
+    assert short.media.recording && short.acts.is_empty() && short.jobs.is_empty()
+}
+
+test "a playing draft cannot change another chat or escape its captured target" {
+    let s = held_mic()
+    s.media.recording = false
+    s.media.take.paused = true
+    s.media.clip = Clip { key:"0123456789abcdef0123456789abcdef", title:"Audio",ms:1500 }
+    s.act(.Open(2))
+    s.act(.Menu { name:"picture",chat:2,id:0 })
+    s.act(action("settings"))
+    s.act(action("postClip"))
+    s.act(.Send)
+    assert s.menu.name=="mic" && s.open==1 && s.jobs.is_empty()
+    s.act(.ReviewSeek(0.75))
+    assert s.media.take.position==1125
+    s.act(action("resumeTake"))
+    assert s.acts.len()==2 && s.acts[1] is .Media(cmd) && cmd=="resumeTake"
+}
+
+test "a final voice retry sends the same audio and can never resume" {
+    let s = held_mic()
+    s.media.recording = false
+    s.media.take.paused = true
+    s.media.take.sealed = true
+    s.media.reply_to = 19
+    s.media.clip = Clip { key:"0123456789abcdef0123456789abcdef", title:"Audio",ms:1500 }
+    s.act(action("resumeTake"))
+    assert s.acts.is_empty()
+    s.act(action("sendTake"))
+    s.act(action("sendTake"))
+    s.act(action("discardTake"))
+    assert s.jobs.len()==1 && s.media.sending && s.menu.name=="mic"
+    answer(mut s,.Attach { chat:1 },WireResult { error:"bad_response" })
+    s.act(action("sendTake"))
+    assert s.jobs.len()==2 && s.jobs[0].request.key==s.jobs[1].request.key && s.jobs[1].request.reply_to==19
+    answer(mut s,.Attach { chat:1 },good())
+    assert !s.menu.up() && s.media.clip.key.is_empty()
+}

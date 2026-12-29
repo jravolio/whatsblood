@@ -1,0 +1,42 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_NO_VERDICT_CACHE: "1"
+
+jobs:
+  linux:
+    name: Linux CLI and archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install compiler and SQLite headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 libclang-rt-18-dev libsqlite3-dev libdigest-sha-perl
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Check Blood projects, run the live CLI tests and verify the extracted kit
+        env:
+          BLOOD_CC: /usr/bin/clang-18
+        run: make portable dist-linux
+
+  mac:
+    name: Apple silicon app
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check Blood projects and build the signed local app
+        run: make check bundle

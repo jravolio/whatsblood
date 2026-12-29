@@ -1,0 +1,160 @@
+namespace fio_cli
+
+const OWNER_ONLY: u32 = 384
+
+pub struct WatchOptions {
+    pub after: u64
+    pub checkpoint: Option<str>
+    pub timeout_s: u64
+    pub interval_ms: u64
+    pub limit: u64
+}
+
+pub struct Change {
+    pub seq: u64
+    pub line: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Checkpoint {
+    pub store: str
+    pub seq: u64
+}
+
+priv fn is_store(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    text.len() == 32
+}
+
+pub fn parse_checkpoint(text: str) -> Option<Checkpoint> {
+    let point = std.json.decode<Checkpoint>(text) catch {
+        std.json.Bad { .. } => return .None,
+    }
+    if is_store(point.store) && point.seq <= MAX_ID { .Some(point) } else { .None }
+}
+
+pub fn parse_position(line: str) -> Checkpoint fails { Failure } {
+    let point = try {
+        let root = std.json.Cursor.new(line)
+        Checkpoint { store: root.field("store")?.as_str()?, seq: root.field("seq")?.as_u64()? }
+    } catch {
+        std.json.Bad { .. } => fail bad_response("the engine did not name its store and change number"),
+    }
+    if !is_store(point.store) { fail bad_response("the engine sent an invalid store id") }
+    point
+}
+
+priv fn check_store(expected: str, actual: str) fails { Failure } {
+    if expected != actual {
+        fail Failure { code: 1, error: "store_changed", detail: "the engine now has a different store, so earlier change numbers do not apply" }
+    }
+}
+
+pub fn parse_changes(line: str, after: u64) -> Vec<Change> fails { Failure } {
+    let changes: Vec<Change> = []
+    let last = after
+    try {
+        let events = std.json.Cursor.new(line).field("events")?
+        while events.next_elem()? is .Some(event) {
+            let seq = event.field("seq")?.as_u64()?
+            if seq <= last { fail bad_response("the engine sent changes out of order") }
+            last = seq
+            let raw = std.bytes.to_str(event.raw()?) ?? ""
+            changes.push(Change { seq, line: "$raw\n" })
+        }
+    } catch {
+        std.json.Bad { .. } => fail bad_response("the engine sent an invalid change"),
+        Failure { code, error, detail } => fail Failure { code, error, detail },
+    }
+    changes
+}
+
+priv fn bad_checkpoint(detail: str) -> Failure {
+    Failure { code: 2, error: "bad_checkpoint", detail: detail.clone() }
+}
+
+priv fn read_checkpoint(path: str) -> Option<Checkpoint> needs { std.sys.Fs } fails { Failure } {
+    let bytes = match (try std.sys.Fs.read_regular_bounded(path, 256)) {
+        .Ok(b) => b,
+        .Err(e) => {
+            if e.kind is .NotFound { return .None }
+            fail bad_checkpoint("the file is not a readable wblood checkpoint")
+        },
+    }
+    let text = bytes.to_str() ?? ""
+    let .Some(point) = parse_checkpoint(text) else {
+        fail bad_checkpoint("the file is not a wblood checkpoint")
+    }
+    .Some(point)
+}
+
+priv fn save_checkpoint(path: str, point: Checkpoint) needs { std.sys.Fs } fails { Failure } {
+    let line = std.json.encode(point)
+    try {
+        let file = std.sys.AtomicFile.create(path, OWNER_ONLY)?
+        match (try file.write_all("$line\n")) {
+            .Ok(_) => file.commit()?,
+            .Err(e) => {
+                file.abort()
+                fail e
+            },
+        }
+    } catch {
+        std.sys.IoError { .. } => fail bad_checkpoint("the checkpoint file cannot be written"),
+    }
+}
+
+priv fn follow(socket: str, options: WatchOptions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let saved: Option<Checkpoint> = if options.checkpoint is .Some(path) { read_checkpoint(path)? } else { .None }
+    let now = parse_position(exchange(socket, std.json.encode(StatusRequest {}))?)?
+    let point = Checkpoint { store: now.store.clone(), seq: options.after }
+    if saved is .Some(earlier) {
+        check_store(earlier.store, now.store)?
+        point.seq = earlier.seq
+    }
+    if point.seq > now.seq {
+        fail Failure { code: 1, error: "checkpoint_ahead", detail: "the engine is at change ${now.seq}, before ${point.seq}" }
+    }
+    if options.checkpoint is .Some(path) && saved.is_none() { save_checkpoint(path, point)? }
+    let started = std.sys.Clock.now()
+    loop {
+        let reply = exchange(socket, std.json.encode(ChangesRequest { after: point.seq, limit: options.limit, store: point.store.clone() }))?
+        check_store(point.store, parse_position(reply)?.store)?
+        let changes = parse_changes(reply, point.seq)?
+        for change in changes { print_line(change.line)? }
+        let count = changes.len()
+        if count > 0 {
+            point.seq = changes[count - 1].seq
+            if options.checkpoint is .Some(path) { save_checkpoint(path, point)? }
+        }
+        let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000
+        let wait_ms = if count >= options.limit { 0 } else { options.interval_ms }
+        if options.timeout_s > 0 {
+            let total_ms = options.timeout_s * 1000
+            if elapsed_ms >= total_ms { return }
+            wait_ms = std.num.min(wait_ms, total_ms - elapsed_ms)
+        }
+        std.sys.Clock.sleep(std.time.millis(wait_ms.to_i64()))
+    }
+}
+
+pub fn watch(socket: str, options: WatchOptions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let .Some(path) = options.checkpoint else {
+        follow(socket, options)?
+        return
+    }
+    let held = std.sys.Fs.try_lock_path(path) catch {
+        std.sys.IoError { .. } => fail bad_checkpoint("the checkpoint file cannot be locked"),
+    }
+    match move held {
+        .None => fail Failure { code: 2, error: "checkpoint_busy", detail: "another watch is using this checkpoint file" },
+        .Some(lock) => {
+            defer std.sys.Fs.Lock.release(move lock)
+            follow(socket, options)?
+        },
+    }
+}

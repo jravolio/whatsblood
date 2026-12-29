@@ -1,0 +1,2181 @@
+/// Uses the app the way a person would, with an agent and a phone writing to the same store, and
+/// records what held. PROBES.md says what each `path` means and what this cannot establish.
+namespace desktop
+
+priv const CMD: u32 = 1
+priv const SHIFT: u32 = 2
+priv const OPT: u32 = 4
+priv const UP: u32 = 0xF700
+priv const DOWN: u32 = 0xF701
+priv const RETURN: u32 = 0x0D
+priv const BACKSPACE: u32 = 0x7F
+
+priv const NOT_COVERED: [str; 8] = [
+    "Key events from a physical keyboard. Keys here are handed to the composer or the scene directly."
+    "The press-and-hold accent popover and dead keys as macOS delivers them. Marked text is set directly."
+    "Shift-Return, which reads the current system event."
+    "The live window: title bar, window dragging, resizing, focus changes and the composer's position in it."
+    "VoiceOver speech."
+    "Sound. The voice note plays through the real player at volume 0."
+    "The Dock, notifications and other apps' windows."
+    "Time to light on the display. Timings end when the frame is handed to the GPU."
+]
+
+priv struct Check { name: str, ok: bool, path: str, detail: str }
+priv struct Timing { name: str, us: Vec<u64> }
+priv struct Probe { socket: str, checks: Vec<Check> = [], timings: Vec<Timing> = [] }
+
+priv fn Probe.check(mut p: Probe, name: str, path: str, ok: bool, detail: str) {
+    p.checks.push(Check { name: name.clone(), ok, path: path.clone(), detail: detail.clone() })
+}
+
+priv fn Probe.time(mut p: Probe, name: str, us: u64) {
+    for i in 0..p.timings.len() { if p.timings[i].name == name { p.timings[i].us.push(us); return } }
+    p.timings.push(Timing { name: name.clone(), us: [us] })
+}
+
+priv fn us_since(start: u64) -> u64 { (std.perf.now_ns() - start) / 1000 }
+
+// What a person does
+
+priv fn Stage.tap(mut g: Stage, x: f32, y: f32) {
+    g.w.input(mut g.app, ui.Input.Move { x, y })
+    g.w.input(mut g.app, ui.Input.Down { x, y })
+    g.w.input(mut g.app, ui.Input.Up { x, y })
+}
+
+/// Clicks the middle of `id`. False when it is not on screen.
+priv fn Stage.click(mut g: Stage, id: ui.Id) -> bool {
+    let .Some(r) = g.w.rect_of(id) else { return false }
+    g.tap(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    true
+}
+
+priv fn Stage.scene_key(mut g: Stage, key: ui.KeyIn, mods: ui.Mods) { g.w.input(mut g.app, ui.Input.Key { key, mods }) }
+
+/// Runs the loop until `done`. False when it never came true.
+priv fn Stage.wait(mut g: Stage, pipes: Pipes, limit_ms: u64, done: |Fio| -> bool) -> bool needs { ui.WindowHost, Native, Clips } {
+    let start = std.perf.now_ns()
+    loop {
+        let _ = g.turn(pipes, 5)
+        if done(g.app) { return true }
+        if std.perf.now_ns() - start > limit_ms * 1_000_000 { return false }
+    }
+}
+
+priv fn Stage.run_for(mut g: Stage, pipes: Pipes, ms: u64) needs { ui.WindowHost, Native, Clips } {
+    let start = std.perf.now_ns()
+    while std.perf.now_ns() - start < ms * 1_000_000 { let _ = g.turn(pipes, 5) }
+}
+
+priv fn Stage.go(mut g: Stage, pipes: Pipes, chat: u64) needs { ui.WindowHost, Native, Clips } {
+    g.app.act(.Open(chat))
+    let _ = g.settle(pipes, WAIT_MS)
+}
+
+priv fn Stage.empty_composer(mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    Native.composer_set(g.app.open, "")
+    g.app.set_draft(g.app.open, "")
+    let _ = g.settle(pipes, WAIT_MS)
+}
+
+/// Replaces what the search field says, as a person would: the shortcut selects it, then they type.
+priv fn Stage.look_for(mut g: Stage, pipes: Pipes, query: str) needs { ui.WindowHost, Native, Clips } {
+    g.scene_key(.Char { ch: 0x6B }, ui.Mods { cmd: true })
+    let _ = g.settle(pipes, WAIT_MS)
+    g.w.input(mut g.app, ui.Input.Commit { text: query.clone() })
+    let _ = g.settle(pipes, WAIT_MS)
+}
+
+// What is on screen
+
+priv fn reply_id() -> ui.Id { ui.key("root").child("cols").child("main").child("reply") }
+priv fn side_id() -> ui.Id { ui.key("root").child("cols").child("side") }
+priv fn send_id() -> ui.Id { reply_id().child("composer").child("send") }
+
+priv fn Stage.message_rect(g: Stage, id: u64) -> Option<ui.Rect> {
+    let .Some(i) = g.app.thread_at(g.app.open) else { return .None }
+    let .Some(row) = g.app.threads[i].row_of(id) else { return .None }
+    g.w.rect_of(log_id().index(row))
+}
+
+/// True when all of `r` is inside the conversation.
+priv fn Stage.in_view(g: Stage, rect: Option<ui.Rect>) -> bool {
+    let .Some(r) = rect else { return false }
+    let .Some(log) = g.w.rect_of(log_id()) else { return false }
+    r.y >= log.y - 1.0 && r.y + r.h <= log.y + log.h + 1.0
+}
+
+/// A message near the middle of the view, and where its top is.
+priv fn Stage.middle(g: Stage) -> (u64, f32) {
+    let .Some(log) = g.w.rect_of(log_id()) else { return (0, 0.0) }
+    let .Some(i) = g.app.thread_at(g.app.open) else { return (0, 0.0) }
+    let at = g.app.threads[i].list.shown()
+    for row in at.first..std.num.min(at.end, g.app.threads[i].rows.len()) {
+        if g.w.rect_of(log_id().index(row)) is .Some(r) {
+            if r.y + r.h > log.y + log.h / 2.0 { return (g.app.threads[i].rows[row].id, r.y) }
+        }
+    }
+    (0, 0.0)
+}
+
+priv fn Stage.top_of(g: Stage, id: u64) -> f32 { if g.message_rect(id) is .Some(r) { r.y } else { -99999.0 } }
+
+/// The send button and the whole composer are inside the window, and the conversation still shows.
+priv fn Stage.reply_fits(g: Stage) -> bool {
+    let button = if g.app.draft(g.app.open).trim().is_empty() { reply_id().child("composer").child("mic") } else { send_id() }
+    let .Some(send) = g.w.rect_of(button) else { return false }
+    let .Some(text) = g.w.surface(COMPOSER_SLOT) else { return false }
+    let .Some(log) = g.w.rect_of(log_id()) else { return false }
+    send.y + send.h <= g.app.h && text.rect.y > 52.0 && text.rect.y + text.rect.h <= g.app.h && log.h >= 80.0
+}
+
+// What the store holds, asked directly
+
+priv fn Probe.ask(p: Probe, request: WireRequest) -> WireResult needs { std.os.Libc } { wire_call(p.socket, request) }
+
+priv fn Probe.stored(p: Probe, chat: u64) -> WireChat needs { std.os.Libc } {
+    for c in p.ask(WireRequest { op: "chats", limit: 100 }).chats { if c.id == chat { return c.clone() } }
+    WireChat { id: 0, title: "", kind: "", unread: 0, restricted: false, has_gap: false, revision: 0, preview: "", ts: 0 }
+}
+
+/// How many of the newest messages in `chat` say exactly `body`.
+priv fn Probe.copies(p: Probe, chat: u64, body: str) -> u64 needs { std.os.Libc } {
+    let n: u64 = 0
+    for m in p.ask(WireRequest { op: "messages", chat, limit: 50 }).messages { if m.body == body { n += 1 } }
+    n
+}
+
+priv fn Fio.offset_in(s: Fio, chat: u64) -> i64 { if s.thread_at(chat) is .Some(i) { s.threads[i].list.offset() } else { -1 } }
+
+priv fn Fio.count_in(s: Fio, chat: u64) -> u64 { if s.thread_at(chat) is .Some(i) { s.threads[i].rows.len() } else { 0 } }
+
+/// What the newest message loaded for `chat` says.
+priv fn Fio.last_in(s: Fio, chat: u64) -> str {
+    let .Some(i) = s.thread_at(chat) else { return "" }
+    let n = s.threads[i].rows.len()
+    if n == 0 { "" } else { s.threads[i].rows[n - 1].body.clone() }
+}
+
+priv fn Fio.notice(s: Fio) -> str { if s.thread_at(s.open) is .Some(i) { s.threads[i].notice.clone() } else { "" } }
+
+// Checks
+
+priv fn typing(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.go(pipes, 1)
+    p.check("composer_has_keyboard_at_start", "native", Native.composer_focused() == 1, "")
+    let words = "Olá, João! A ação começa às três, não é?"
+    Native.probe_type(words)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("typing_keeps_portuguese_accents", "native", composer_text(1) == words && g.app.draft(1) == words, composer_text(1))
+    Native.probe_mark("´")
+    let _ = g.settle(pipes, WAIT_MS)
+    Native.probe_type("é")
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("marked_text_commits_once", "native", composer_text(1) == "${words}é", composer_text(1))
+    let _ = Native.probe_undo(0)
+    let _ = g.settle(pipes, WAIT_MS)
+    let undone = composer_text(1)
+    let _ = Native.probe_undo(1)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("undo_then_redo", "native", undone != "${words}é" && composer_text(1) == "${words}é" && g.app.draft(1) == "${words}é", "after undo: $undone")
+    g.empty_composer(pipes)
+
+    let one = g.app.composer_h
+    let _ = Native.probe_paste("primeira linha\nsegunda linha\nterceira linha")
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("paste_keeps_lines_and_grows_composer", "native", composer_text(1) == "primeira linha\nsegunda linha\nterceira linha" && g.app.composer_h > one * 2.5 && g.reply_fits(), "${g.app.composer_h} pt tall, one line is $one pt")
+    let long: str = ""
+    for i in 0..60 { long.push("linha $i\n") }
+    let _ = Native.probe_paste(long)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("long_text_stays_inside_window", "scene", g.reply_fits(), "")
+    g.empty_composer(pipes)
+    for _ in 0..60 {
+        let start = std.perf.now_ns()
+        Native.probe_type("a")
+        let _ = g.turn(pipes, 0)
+        p.time("type_character", us_since(start))
+    }
+    g.empty_composer(pipes)
+}
+
+priv fn drafts(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.go(pipes, 1)
+    Native.probe_type("um rascunho só da Marina")
+    let _ = g.settle(pipes, WAIT_MS)
+    Native.probe_key(DOWN, CMD | OPT)
+    let _ = g.settle(pipes, WAIT_MS)
+    let other = g.app.open
+    let blank = composer_text(other).is_empty()
+    Native.probe_type("something else entirely")
+    let _ = g.settle(pipes, WAIT_MS)
+    let _ = Native.probe_undo(0)
+    let _ = Native.probe_undo(1)
+    let _ = g.settle(pipes, WAIT_MS)
+    Native.probe_key(UP, CMD | OPT)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("keyboard_moves_between_chats", "native", other != 1 && g.app.open == 1 && Native.composer_focused() == 1, "went to chat $other and back to ${g.app.open}")
+    p.check("each_chat_keeps_its_own_draft", "native", blank && composer_text(1) == "um rascunho só da Marina" && composer_text(other) == "something else entirely", "${composer_text(1)} | ${composer_text(other)}")
+    let row = 0
+    let order = g.app.order()
+    for k in 0..order.len() { if g.app.chats[order[k]].id == other { row = k.to_i64() } }
+    let clicked = g.click(chats_id().index(row.to_u64()).child("row"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("click_opens_chat", "scene", clicked && g.app.open == other && composer_text(other) == "something else entirely", "chat ${g.app.open}")
+    g.empty_composer(pipes)
+    g.go(pipes, 1)
+    g.empty_composer(pipes)
+}
+
+priv fn filters(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.go(pipes, 1)
+    let waiting: u64 = 0
+    for c in g.app.chats { if c.unread > 0 { waiting += 1 } }
+    let shown = g.click(side_id().child("top").child("lead").child("menu"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let chip = shown && g.click(ui.key("root").child("pop").child("menu").child("unreadFilter"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("clicking_a_filter_applies_it", "scene", chip && g.app.filter == InboxFilter.Unread && Native.composer_focused() == 1, "")
+    g.app.act(.Filter(.Unread))
+    let _ = g.settle(pipes, WAIT_MS)
+    let listed = g.app.order().len()
+    let last = if listed > 0 { g.app.chats[g.app.order()[listed - 1]].id } else { 0 }
+    let gone = g.w.rect_of(chats_id().index(listed)) is .None
+    p.check("unread_filter_lists_only_unread", "scene", waiting > 0 && listed == waiting && gone && g.app.open == 1, "$listed of $waiting")
+    let clicked = g.click(chats_id().index(listed.saturating_sub(1)).child("row"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("chat_read_under_filter_stays_until_left", "scene", clicked && g.app.open == last && g.app.order().len() == listed, "chat ${g.app.open}")
+    Native.probe_key(UP, CMD | OPT)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("keys_step_through_the_filtered_list", "native", g.app.open != last && g.app.order().len() + 1 == listed, "chat ${g.app.open}, ${g.app.order().len()} listed")
+    g.app.act(.Filter(.Drafts))
+    let _ = g.settle(pipes, WAIT_MS)
+    let (open, none) = (g.app.open, g.app.order().is_empty())
+    Native.probe_key(DOWN, CMD | OPT)
+    Native.probe_key(0x31, CMD)
+    g.w.input(mut g.app, ui.Input.Wheel { x: 40.0, y: g.app.h / 2.0, dy: 300.0, precise: true })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("empty_filter_is_calm", "scene", none && g.app.open == open && g.app.side.offset() == 0, "")
+    Native.probe_type("rascunho")
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("drafts_filter_shows_unsent_text", "scene", g.app.order().len() == 1 && !(g.w.rect_of(chats_id().index(0)) is .None), "${g.app.order().len()} listed")
+    g.empty_composer(pipes)
+    g.app.act(.Filter(.Groups))
+    let _ = g.settle(pipes, WAIT_MS)
+    let groups = !g.app.order().is_empty()
+    for i in g.app.order() { if g.app.chats[i].kind != "group" { groups = false } }
+    p.check("groups_filter_lists_only_groups", "scene", groups, "${g.app.order().len()} listed")
+    g.app.act(.Filter(.Drafts))
+    Native.probe_key(0x75, CMD | SHIFT)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("next_unread_works_from_any_filter", "native", g.app.filter == InboxFilter.All && g.app.open != open, "chat ${g.app.open}")
+    g.app.act(.Filter(.All))
+    g.go(pipes, 1)
+}
+
+priv fn reading(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    let had = p.stored(2).unread
+    g.go(pipes, 2)
+    let .Some(i) = g.app.thread_at(2) else { p.check("group_opens", "scene", false, "no thread"); return }
+    let first = g.app.threads[i].divider
+    p.check("opens_at_first_unread", "scene", had > 0 && g.app.threads[i].fresh == had && g.in_view(g.message_rect(first)), "$had unread, first is message $first")
+    Native.probe_key(0x6A, CMD)
+    let read = g.wait(pipes, WAIT_MS, { s => s.unread_total() == 0 || s.jobs.is_empty() })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("reaching_the_end_marks_read", "scene", read && g.app.threads[i].stick && p.stored(2).unread == 0, "")
+    Native.probe_key(UP, CMD | SHIFT)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("jump_back_to_first_unread", "scene", g.in_view(g.message_rect(first)), "")
+    Native.probe_key(0x6A, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+
+    // Every page that arrives above must leave the words on screen where they are.
+    let pages = g.app.threads[i].rows.len()
+    let worst: f32 = 0.0
+    for _ in 0..120 {
+        let (id, was) = g.middle()
+        let start = std.perf.now_ns()
+        g.wheel(-240.0)
+        let _ = g.turn(pipes, 0)
+        p.time("scroll_frame", us_since(start))
+        let _ = g.settle(pipes, WAIT_MS)
+        worst = std.num.max(worst, std.f32.abs(g.top_of(id) - was - 240.0))
+    }
+    let grown = g.app.threads[i].rows.len()
+    p.check("history_loads_without_jumping", "scene", grown >= pages + 200 && worst < 1.0, "$pages to $grown messages, largest slip $worst pt")
+
+    let (id, was) = g.middle()
+    let sent = p.ask(WireRequest { op: "incoming", chat: 2, sender: "Zoë Lindqvist", body: "Probe: did anyone lock the terrace?" })
+    let seen = g.wait(pipes, WAIT_MS, { s => if s.thread_at(2) is .Some(k) { s.threads[k].below == 1 } else { false } })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("new_message_does_not_move_history", "scene", sent.ok && seen && std.f32.abs(g.top_of(id) - was) < 0.5 && p.stored(2).unread == 1, "moved ${g.top_of(id) - was} pt")
+    g.go(pipes, 1)
+    g.go(pipes, 2)
+    p.check("chat_reopens_where_it_was_left_or_at_new_messages", "scene", g.app.threads[i].divider == sent.id && g.in_view(g.message_rect(sent.id)), "first unread is ${g.app.threads[i].divider}")
+    Native.probe_key(0x6A, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    for _ in 0..10 { g.wheel(-400.0); let _ = g.settle(pipes, WAIT_MS) }
+    let (kept, at) = g.middle()
+    g.go(pipes, 1)
+    g.go(pipes, 2)
+    p.check("scroll_position_survives_chat_switch", "scene", std.f32.abs(g.top_of(kept) - at) < 0.5, "moved ${g.top_of(kept) - at} pt")
+}
+
+/// qa/coexist.py starts three independent CLI clients. Their suggestions arrive only
+/// after the test harness sees the first half of this draft safely stored.
+priv fn coexist(mut p: Probe, mut g: Stage, pipes: Pipes, out: str) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    g.app.memory.on = true
+    let ready = g.wait(pipes, WAIT_MS, { s => !s.memory.store.is_empty() })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("private_editor_ready", "engine", ready, "")
+    reading(mut p, mut g, pipes)
+    let draft = "RascunhoZéfiro 🌿  "
+    let extra = "Volto às oito."
+    let (id, was) = g.middle()
+    Native.probe_type(draft)
+    let kept = g.wait(pipes, WAIT_MS, { s => s.draft(2) == draft && s.all_kept() })
+    let offered = g.wait(pipes, WAIT_MS, { s => s.suggested_chats() == 3 && s.proposal() is .Some(_) })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("three_suggestions_while_typing", "engine", kept && offered && if g.app.proposal() is .Some(d) { d.agent == "Lunch" } else { false }, "${g.app.suggested_chats()} chats")
+    p.check("owner_text_and_focus_stay", "native", g.app.open == 2 && composer_text(2) == draft && Native.composer_focused() == 1, "")
+    p.check("owner_history_does_not_jump", "scene", std.f32.abs(g.top_of(id) - was) < 0.5, "moved ${g.top_of(id) - was} pt")
+    Native.probe_type(extra)
+    let saved = g.wait(pipes, WAIT_MS, { s => s.draft(2) == "$draft$extra" && s.all_kept() })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("can_keep_typing_under_suggestion", "native", saved && composer_text(2) == "$draft$extra" && g.reply_fits() && g.app.suggested_chats() == 3, "")
+    p.look_over(g, "shared_chat")
+    let _ = g.write_png("$out.png")
+}
+
+priv fn agents(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    g.go(pipes, 2)
+    Native.probe_key(0x6A, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    for _ in 0..8 { g.wheel(-400.0); let _ = g.settle(pipes, WAIT_MS) }
+    Native.probe_type("Deixa comigo, ")
+    let _ = g.settle(pipes, WAIT_MS)
+    let (id, _) = g.middle()
+    let anchor = g.app.offset_in(2)
+    let quiet: u64 = 0
+    for c in g.app.chats { if c.id > 5 && !c.restricted && (quiet == 0 || c.unread > 0) { quiet = c.id } }
+    let before = p.stored(quiet).unread
+    let here = p.ask(WireRequest { op: "draft", chat: 2, revision: p.stored(2).revision, agent: "Research", body: "eu fecho o terraço às dez." })
+    let away = p.ask(WireRequest { op: "draft", chat: quiet, revision: p.stored(quiet).revision, agent: "Notes", body: "Ask about the keys." })
+    let shown = g.wait(pipes, WAIT_MS, { s => !(s.proposal() is .None) && s.suggested_chats() == 2 })
+    let _ = g.settle(pipes, WAIT_MS)
+    let still = g.app.offset_in(2) == anchor
+    p.check("suggestion_leaves_draft_focus_and_view_alone", "scene", here.ok && away.ok && shown && still && g.app.open == 2 && composer_text(2) == "Deixa comigo, " && Native.composer_focused() == 1 && !(g.message_rect(id) is .None), "view kept: $still")
+    p.check("suggestion_marks_unopened_chat", "state", (if g.app.chat(quiet) is .Some(c) { c.pending } else { 0 }) == 1 && p.stored(quiet).unread == before, "chat $quiet")
+    Native.probe_key(0x69, CMD | SHIFT)
+    let _ = g.settle(pipes, WAIT_MS)
+    let both = composer_text(2)
+    let _ = Native.probe_undo(0)
+    let _ = g.settle(pipes, WAIT_MS)
+    let alone = composer_text(2)
+    p.check("adding_suggestion_keeps_human_text", "native", both.starts_with("Deixa comigo, ") && both.contains("eu fecho o terraço às dez."), both)
+    p.check("undo_removes_only_the_suggestion", "native", alone == "Deixa comigo, " && g.app.draft(2) == alone, alone)
+    Native.probe_key(0x69, CMD | SHIFT)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("suggestion_can_be_added_again_after_undo", "native", composer_text(2) == both, composer_text(2))
+    Native.probe_key(BACKSPACE, CMD | SHIFT)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("dismiss_removes_suggestion_only", "scene", g.app.proposal() is .None && composer_text(2) == both && p.stored(2).pending == 0, "")
+    g.empty_composer(pipes)
+
+    let long: str = ""
+    while long.len() < 3960 { long.push("A long suggestion with café and ação in it. ") }
+    let big = p.ask(WireRequest { op: "draft", chat: 2, revision: p.stored(2).revision, agent: "Research", body: long.trim() })
+    let _ = g.wait(pipes, WAIT_MS, { s => !(s.proposal() is .None) })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("long_suggestion_leaves_room_to_reply", "scene", big.ok && g.reply_fits(), "${long.trim().len()} bytes")
+    Native.probe_key(BACKSPACE, CMD | SHIFT)
+    let _ = g.settle(pipes, WAIT_MS)
+
+    Native.probe_key(0x69, CMD | OPT)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("shortcut_opens_next_suggestion", "scene", g.app.open == quiet && !(g.app.proposal() is .None), "chat ${g.app.open}")
+    Native.probe_type("mine")
+    let _ = g.settle(pipes, WAIT_MS)
+    let pressed = g.click(reply_id().child("above").child("suggestion").child("do").child("send"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("send_as_is_sends_once_and_keeps_human_text", "scene", pressed && p.copies(quiet, "Ask about the keys.") == 1 && composer_text(quiet) == "mine", g.app.notice())
+    g.empty_composer(pipes)
+}
+
+priv fn searching(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.go(pipes, 1)
+    Native.probe_type("half a thought")
+    let _ = g.settle(pipes, WAIT_MS)
+    Native.probe_key(0x6B, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("search_takes_keyboard", "scene", g.app.find.open && Native.composer_focused() == 0, "")
+    let counts: Vec<u64> = []
+    for query in ["café aurora", "cafe aurora", "silkneedle", "quietlock", "vanishedink"] {
+        g.scene_key(.Char { ch: 0x6B }, ui.Mods { cmd: true })
+        let _ = g.settle(pipes, WAIT_MS)
+        let start = std.perf.now_ns()
+        g.w.input(mut g.app, ui.Input.Commit { text: query.clone() })
+        let gen = g.app.find.gen
+        let _ = g.wait(pipes, WAIT_MS, { s => s.find.gen == gen && !s.find.busy })
+        p.time("search_to_results", us_since(start))
+        let _ = g.settle(pipes, WAIT_MS)
+        counts.push(if g.app.find.field.value == query { g.app.find.hits.len() } else { 9999 })
+    }
+    p.check("search_ignores_accents", "scene", counts[0] >= 30 && counts[0] == counts[1], "${counts[0]} and ${counts[1]} results")
+    p.check("search_finds_one_and_hides_locked_and_deleted", "scene", counts[2] == 1 && counts[3] == 0 && counts[4] == 0, "${counts[2]}, ${counts[3]}, ${counts[4]}")
+    g.look_for(pipes, "café aurora")
+    let good = g.app.find.hits.len() > 4 && g.app.find.people.is_empty()
+    for step in 0..4 {
+        if step > 0 { g.scene_key(.Down, ui.Mods {}) }
+        let start = std.perf.now_ns()
+        g.scene_key(.Enter, ui.Mods {})
+        let _ = g.settle(pipes, WAIT_MS)
+        p.time("open_result", us_since(start))
+        let at = g.app.find.at
+        if at >= g.app.find.hits.len() { good = false; break }
+        let (chat, id) = (g.app.find.hits[at].chat, g.app.find.hits[at].id)
+        if at != step || g.app.open != chat || g.app.picked() != id || !g.in_view(g.message_rect(id)) { good = false }
+    }
+    p.check("results_open_in_place_one_after_another", "scene", good, "")
+    g.scene_key(.Escape, ui.Mods {})
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("escape_leaves_search_and_drafts_survive", "scene", !g.app.find.open && composer_text(1) == "half a thought", "")
+
+    let plus = g.click(side_id().child("tools").child("open"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let writable: u64 = 0
+    for c in g.app.chats { if !c.restricted { writable += 1 } }
+    p.check("search_offers_every_chat_with_no_old_words", "scene", plus && g.app.find.open && g.app.find.field.value.is_empty() && g.app.find.hits.is_empty() && g.app.find.people.len() == writable, "${g.app.find.people.len()} of $writable")
+    g.w.input(mut g.app, ui.Input.Commit { text: "joao" })
+    let _ = g.settle(pipes, WAIT_MS)
+    let named = if g.app.find.people.is_empty() { "" } else if g.app.chat(g.app.find.people[0]) is .Some(c) { c.title.clone() } else { "" }
+    g.scene_key(.Enter, ui.Mods {})
+    let _ = g.settle(pipes, WAIT_MS)
+    let there = if g.app.chat(g.app.open) is .Some(c) { c.title.clone() } else { "" }
+    p.check("typing_a_name_opens_that_chat", "scene", named.starts_with("João") && there == named && !g.app.find.open && Native.composer_focused() == 1, named)
+    g.go(pipes, 1)
+    Native.probe_key(0x66, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("empty_search_of_this_chat_lists_no_others", "scene", g.app.find.chat == 1 && g.app.find.count() == 0 && g.app.find.field.value.is_empty(), "${g.app.find.count()} listed")
+    g.scene_key(.Escape, ui.Mods {})
+    let _ = g.settle(pipes, WAIT_MS)
+    g.go(pipes, 1)
+    Native.probe_key(0x66, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    g.w.input(mut g.app, ui.Input.Commit { text: "café aurora" })
+    let _ = g.settle(pipes, WAIT_MS)
+    let only = !g.app.find.hits.is_empty()
+    for m in g.app.find.hits { if m.chat != 1 { only = false } }
+    p.check("search_this_chat_stays_in_it", "scene", only, "${g.app.find.hits.len()} results")
+    g.scene_key(.Escape, ui.Mods {})
+    let _ = g.settle(pipes, WAIT_MS)
+    g.empty_composer(pipes)
+}
+
+// Going to a day
+
+priv fn finder_id() -> ui.Id { ui.key("root").child("cols").child("finder") }
+priv fn days_button_id() -> ui.Id { finder_id().child("box").child("days") }
+priv fn calendar_id() -> ui.Id { finder_id().child("calendar") }
+
+/// A day of the month the calendar shows, where a person would click it.
+priv fn day_cell_id(day: i64) -> ui.Id {
+    let first = first_of(month_of(day))
+    let n = (day - first + ((first + 4) % 7 + 7) % 7).to_u64()
+    calendar_id().index(n / 7).index(n % 7).child("day")
+}
+
+/// The calendar's answer has come, and for an empty day so has what follows it.
+priv fn Fio.day_settled(s: Fio) -> bool {
+    let c = s.find.day
+    c.found != DayFound.Asking && (c.found != DayFound.Empty || c.next != 0)
+}
+
+/// Clicks back a month at a time until `day` is on screen, then clicks it.
+priv fn Stage.click_day(mut g: Stage, pipes: Pipes, day: i64) -> bool needs { ui.WindowHost, Native, Clips } {
+    for _ in 0..240 {
+        if month_of(g.app.find.day.at) <= month_of(day) { break }
+        if !g.click(calendar_id().child("month").child("chevron.left")) { return false }
+        let _ = g.turn(pipes, 1)
+    }
+    let hit = g.click(day_cell_id(day))
+    let _ = g.wait(pipes, WAIT_MS, { s => s.day_settled() })
+    let _ = g.settle(pipes, WAIT_MS)
+    hit
+}
+
+/// What the archive says is first on `day` in chat 1.
+priv fn Probe.first_on(p: Probe, s: Fio, day: i64) -> u64 needs { std.os.Libc } {
+    p.ask(WireRequest { op: "search", chat: 1, since: s.day_start(day), until: s.day_start(day + 1), limit: 1 }).first
+}
+
+priv fn dating(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    let exact = true
+    for i in 1..g.app.zone.len() {
+        let at = g.app.zone[i].from
+        if Native.utc_offset(at-1) != g.app.zone[i-1].offset || Native.utc_offset(at) != g.app.zone[i].offset {
+            exact = false
+        }
+    }
+    p.check("date_uses_exact_local_clock_transitions", "native", exact, "")
+    g.go(pipes, 1)
+    g.empty_composer(pipes)
+    Native.probe_type("half a thought")
+    let _ = g.settle(pipes, WAIT_MS)
+    let (busy, newest) = (scene_day(g.app, false), scene_day(g.app, true))
+    Native.probe_key(0x66, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    g.w.input(mut g.app, ui.Input.Commit { text: "café aurora" })
+    let _ = g.wait(pipes, WAIT_MS, { s => !s.find.busy })
+    let _ = g.settle(pipes, WAIT_MS)
+    let found = g.app.find.hits.len()
+    p.check("date_button_only_in_this_chat", "scene", g.w.rect_of(days_button_id()) is .Some(_), "${g.app.find.chat}")
+    let opened = g.click(days_button_id())
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("date_button_opens_the_calendar_in_place", "scene", opened && g.app.find.day.open && g.w.rect_of(hits_id()) is .None && g.w.rect_of(calendar_id()) is .Some(_) && Native.composer_focused() == 0, "")
+    p.look_over(g, "days")
+
+    // A day with messages, by clicks.
+    let hit = g.click_day(pipes, busy)
+    let want = p.first_on(g.app, busy)
+    let picked = g.app.picked()
+    let on = if g.app.thread_at(1) is .Some(i) { if g.app.threads[i].row_of(picked) is .Some(row) { day_of(g.app.local(g.app.threads[i].rows[row].ts)) } else { 0 } } else { 0 }
+    p.check("a_clicked_day_opens_its_first_message", "scene", hit && want != 0 && picked == want && on == busy && g.in_view(g.message_rect(picked)) && g.app.find.day.open, "picked $picked, first $want, day $on of $busy")
+
+    // An empty day, by keys, then the offer of the next one.
+    for _ in 0..(busy - newest) { g.scene_key(.Left, ui.Mods {}) }
+    g.scene_key(.Enter, ui.Mods {})
+    let _ = g.wait(pipes, WAIT_MS, { s => s.day_settled() })
+    let _ = g.settle(pipes, WAIT_MS)
+    let c = g.app.find.day
+    p.check("an_empty_day_says_so_and_stays", "scene", c.at == newest && c.found == DayFound.Empty && g.app.picked() == picked, "at ${c.at}, ${g.app.long_date(c.at)}")
+    p.look_over(g, "days_empty")
+    let next = g.click(calendar_id().child("on").child("next"))
+    let _ = g.wait(pipes, WAIT_MS, { s => s.day_settled() })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("the_next_day_with_messages_is_one_click_away", "scene", next && g.app.find.day.at > newest && g.app.find.day.found == DayFound.Here && g.app.picked() == p.first_on(g.app, g.app.find.day.at), "${g.app.find.day.at}")
+
+    // Nothing after today.
+    let _ = g.click(calendar_id().child("month").child("today"))
+    let _ = g.wait(pipes, WAIT_MS, { s => s.day_settled() })
+    let month = month_of(g.app.find.day.at)
+    let _ = g.click(calendar_id().child("month").child("chevron.right"))
+    let tomorrow = g.app.today() + 1
+    let later = if month_of(tomorrow) == month { g.click(day_cell_id(tomorrow)) } else { false }
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("the_future_cannot_be_picked", "scene", month_of(g.app.find.day.at) == month && g.app.find.day.at == g.app.today(), "${g.app.find.day.at}, pressed $later")
+
+    // Back to the words, then an answer that comes too late.
+    g.scene_key(.Escape, ui.Mods {})
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("escape_returns_to_the_search_as_it_was", "scene", g.app.find.open && !g.app.find.day.open && g.app.find.field.value == "café aurora" && g.app.find.hits.len() == found && composer_text(1) == "half a thought", "${g.app.find.hits.len()} of $found")
+    let _ = g.click(days_button_id())
+    let _ = g.settle(pipes, WAIT_MS)
+    let _ = g.click(day_cell_id(g.app.today()))
+    g.app.act(.StepChat(1))
+    let _ = g.settle(pipes, WAIT_MS)
+    let there = g.app.open
+    g.run_for(pipes, 300)
+    p.check("a_late_answer_stays_in_its_chat", "scene", there != 1 && g.app.open == there && !g.app.find.day.open, "${g.app.open}")
+    g.scene_key(.Escape, ui.Mods {})
+    let _ = g.settle(pipes, WAIT_MS)
+
+    // A locked chat.
+    g.go(pipes, 3)
+    Native.probe_key(0x66, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("a_locked_chat_has_no_calendar", "scene", g.w.rect_of(days_button_id()) is .None && !g.app.find.day.open, "")
+    if g.app.find.open { g.scene_key(.Escape, ui.Mods {}); let _ = g.settle(pipes, WAIT_MS) }
+    g.go(pipes, 1)
+    g.empty_composer(pipes)
+}
+
+priv fn sending(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    g.go(pipes, 5)
+    Native.probe_type("Probe: até já")
+    let _ = g.settle(pipes, WAIT_MS)
+    // The second Return lands before the first is answered.
+    Native.probe_key(RETURN, 0)
+    let _ = g.turn(pipes, 0)
+    Native.probe_key(RETURN, 0)
+    let _ = g.settle(pipes, WAIT_MS)
+    let .Some(i) = g.app.thread_at(5) else { return }
+    p.check("return_sends_once_and_clears", "native", p.copies(5, "Probe: até já") == 1 && composer_text(5).is_empty() && g.app.threads[i].stick, g.app.notice())
+    let clicked_text = "Probe: with the button"
+    Native.probe_type(clicked_text)
+    let _ = g.settle(pipes, WAIT_MS)
+    let clicked = g.click(send_id())
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("send_button_sends_once", "scene", clicked && p.copies(5, clicked_text) == 1 && composer_text(5).is_empty(), g.app.notice())
+
+    // More is typed before the engine has answered.
+    Native.probe_type("Probe: first part")
+    let _ = g.settle(pipes, WAIT_MS)
+    Native.probe_key(RETURN, 0)
+    let _ = g.turn(pipes, 0)
+    Native.probe_type(" and the rest")
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("typing_after_return_is_kept", "native", p.copies(5, "Probe: first part") == 1 && composer_text(5) == " and the rest", composer_text(5))
+    g.empty_composer(pipes)
+
+    // A reply the person has not seen arrives between their last look and Return.
+    Native.probe_type("Probe: answer to the old question")
+    let _ = g.settle(pipes, WAIT_MS)
+    let _ = p.ask(WireRequest { op: "incoming", chat: 5, sender: "Marina Costa", body: "Probe: wait, different question" })
+    Native.probe_key(RETURN, 0)
+    let _ = g.settle(pipes, WAIT_MS)
+    let held = p.copies(5, "Probe: answer to the old question") == 0 && composer_text(5) == "Probe: answer to the old question" && !g.app.notice().is_empty()
+    p.check("unseen_reply_holds_the_send", "native", held && g.app.last_in(5) == "Probe: wait, different question", g.app.notice())
+    Native.probe_key(RETURN, 0)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("second_return_sends_after_review", "native", p.copies(5, "Probe: answer to the old question") == 1 && composer_text(5).is_empty() && g.app.notice().is_empty(), "")
+    for k in 0..12 {
+        let body = "Probe: arrival $k"
+        let start = std.perf.now_ns()
+        let _ = p.ask(WireRequest { op: "incoming", chat: 5, sender: "Marina Costa", body: body.clone() })
+        let _ = g.wait(pipes, WAIT_MS, { s => s.last_in(5) == body })
+        p.time("arrival_to_frame", us_since(start))
+    }
+}
+
+/// The same loop, with its requests going to a socket nobody answers.
+priv fn outage(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.os.Libc, std.tasks.Tasks } {
+    g.go(pipes, 5)
+    let nobody = "${p.socket}.none"
+    let dead = Pipes { jobs: std.sync.Channel.new(0), done: std.sync.Channel.new(0) }
+    scope {
+        let worker = fork { serve(nobody, dead.jobs, dead.done, 0, false) }
+        // The engine takes the message but its answer is lost.
+        let revision = p.stored(5).revision
+        Native.probe_type("Probe: sent, answer lost")
+        let _ = g.settle(pipes, WAIT_MS)
+        Native.probe_key(RETURN, 0)
+        let _ = g.settle(dead, WAIT_MS)
+        let unsure = g.app.notice()
+        let kept = composer_text(5) == "Probe: sent, answer lost"
+        let _ = p.ask(WireRequest { op: "send", chat: 5, body: "Probe: sent, answer lost", revision })
+        let back = g.wait(pipes, WAIT_MS, { s => s.link is .Online })
+        let _ = g.settle(pipes, WAIT_MS)
+        p.check("lost_answer_is_found_not_resent", "native", kept && !unsure.is_empty() && back && p.copies(5, "Probe: sent, answer lost") == 1 && composer_text(5).is_empty(), unsure)
+
+        // The message never reaches the engine.
+        Native.probe_type("Probe: never arrived")
+        let _ = g.settle(pipes, WAIT_MS)
+        Native.probe_key(RETURN, 0)
+        let _ = g.settle(dead, WAIT_MS)
+        let _ = g.wait(pipes, WAIT_MS, { s => s.link is .Online })
+        let _ = g.settle(pipes, WAIT_MS)
+        p.check("lost_send_returns_the_text", "native", p.copies(5, "Probe: never arrived") == 0 && composer_text(5) == "Probe: never arrived" && !g.app.notice().is_empty(), g.app.notice())
+        Native.probe_key(RETURN, 0)
+        let _ = g.settle(pipes, WAIT_MS)
+        p.check("person_can_send_it_again", "native", p.copies(5, "Probe: never arrived") == 1 && composer_text(5).is_empty(), g.app.notice())
+
+        let _ = g.wait(dead, WAIT_MS, { s => s.link is .Offline })
+        Native.probe_type("Probe: offline words")
+        let _ = g.settle(dead, WAIT_MS)
+        Native.probe_key(RETURN, 0)
+        let _ = g.settle(dead, WAIT_MS)
+        let readable = g.app.count_in(5) > 10 && !(g.w.rect_of(log_id()) is .None)
+        p.check("offline_keeps_messages_and_text", "native", g.app.link is .Offline && readable && composer_text(5) == "Probe: offline words" && !g.app.notice().is_empty(), g.app.notice())
+        let _ = g.wait(pipes, WAIT_MS, { s => s.link is .Online })
+        let _ = g.settle(pipes, WAIT_MS)
+        p.check("reconnects_without_sending", "native", p.copies(5, "Probe: offline words") == 0 && composer_text(5) == "Probe: offline words", "")
+        g.empty_composer(pipes)
+        std.sync.Channel.close(dead.jobs)
+        std.sync.Channel.close(dead.done)
+        std.tasks.Task.join_ok(move worker)
+    }
+    std.sync.Channel.release(move dead.jobs)
+    std.sync.Channel.release(move dead.done)
+}
+
+priv fn help(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.go(pipes, 1)
+    Native.probe_key(0x2F, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    let shown = g.app.help && Native.composer_focused() == 0
+    g.scene_key(.Down, ui.Mods { cmd: true, opt: true })
+    g.scene_key(.Char { ch: 0x6B }, ui.Mods { cmd: true })
+    g.wheel(-300.0)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("help_holds_the_keyboard", "scene", shown && g.app.help && g.app.open == 1 && !g.app.find.open, "")
+    g.scene_key(.Escape, ui.Mods {})
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("escape_closes_help_and_returns_to_writing", "scene", !g.app.help && Native.composer_focused() == 1, "")
+}
+
+priv fn player_id(row: u64) -> ui.Id { log_id().index(row).child("m").child("b").child("line").child("in").child("voice").child("player") }
+
+priv fn voice(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.go(pipes, 1)
+    Native.probe_key(0x6A, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    let length = g.app.voice.length_ms
+    p.check("voice_note_opens", "native", length > 300 && g.app.voice.peaks.len() == BARS, "$length ms, ${g.app.voice.peaks.len()} bars")
+    // Report an absent or truncated sample without underflowing the final seek.
+    if length <= 300 { return }
+    let .Some(i) = g.app.thread_at(1) else { return }
+    let row: u64 = 0
+    for k in 0..g.app.threads[i].rows.len() { if g.app.threads[i].rows[k].kind == "voice" { row = k } }
+    // At small window sizes the note can be above the view.
+    for _ in 0..20 {
+        if g.in_view(g.w.rect_of(log_id().index(row))) { break }
+        g.wheel(-60.0)
+        let _ = g.settle(pipes, WAIT_MS)
+    }
+    let player = player_id(row)
+    let pressed = g.click(player.child("play"))
+    g.run_for(pipes, 700)
+    let at = g.app.voice.position_ms
+    p.check("play_button_advances", "native", pressed && g.app.voice.playing && at > 200 && at < 1500, "$at ms after 700 ms")
+    let _ = g.click(player.child("play"))
+    let _ = g.turn(pipes, 0)
+    let held = Native.voice_position()
+    g.run_for(pipes, 250)
+    p.check("pause_holds_position", "native", !g.app.voice.playing && Native.voice_playing() == 0 && Native.voice_position() == held, "$held ms")
+    if g.w.rect_of(player.child("track")) is .Some(r) { g.tap(r.x + r.w * 0.75, r.y + r.h / 2.0) }
+    let _ = g.settle(pipes, WAIT_MS)
+    let sought = Native.voice_position().to_f32() / std.num.max(length, 1).to_f32()
+    p.check("waveform_seeks", "native", std.f32.abs(sought - 0.75) < 0.02, "$sought of the way")
+    Native.probe_key(0x70, CMD | SHIFT)
+    g.run_for(pipes, 300)
+    let resumed = g.app.voice.playing && g.app.voice.position_ms > length * 74 / 100
+    g.app.act(.VoiceSeek { message: g.app.voice.message, ms: length - 300 })
+    let ended = g.wait(pipes, 3000, { s => !s.voice.playing })
+    p.check("shortcut_resumes_and_end_stops", "native", resumed && ended && g.app.voice.position_ms == 0, "")
+}
+
+priv fn edges(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.go(pipes, 3)
+    let rows = if g.app.thread_at(3) is .Some(i) { g.app.threads[i].rows.len() } else { 0 }
+    p.check("locked_chat_shows_nothing_and_has_no_composer", "scene", rows == 0 && g.w.surface(COMPOSER_SLOT) is .None && g.w.rect_of(send_id()) is .None, "")
+    g.go(pipes, 4)
+    let .Some(i) = g.app.thread_at(4) else { return }
+    for _ in 0..200 {
+        if !g.app.threads[i].has_older && g.app.threads[i].list.offset() == 0 { break }
+        g.wheel(-6000.0)
+        let _ = g.settle(pipes, WAIT_MS)
+    }
+    let origin = log_id().index(0).child("origin")
+    p.check("gap_is_named_at_the_oldest_message", "scene", g.app.threads[i].has_gap && !g.app.threads[i].has_older && g.in_view(g.w.rect_of(origin)), "${g.app.threads[i].rows.len()} messages")
+}
+
+priv fn opening(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    let ids: Vec<u64> = []
+    for c in g.app.chats { if c.id > 5 && !c.restricted && g.app.thread_at(c.id) is .None && ids.len() < 20 { ids.push(c.id) } }
+    for id in ids {
+        let start = std.perf.now_ns()
+        g.app.act(.Open(id))
+        let _ = g.wait(pipes, WAIT_MS, { s => if s.thread_at(id) is .Some(i) { s.threads[i].loaded } else { false } })
+        p.time("open_chat_first_time", us_since(start))
+        let _ = g.settle(pipes, WAIT_MS)
+    }
+    for k in 0..40 {
+        let start = std.perf.now_ns()
+        g.app.act(.Open(if k % 2 == 0 { 2 } else { 1 }))
+        let _ = g.turn(pipes, 0)
+        p.time("open_chat_again", us_since(start))
+        let _ = g.settle(pipes, WAIT_MS)
+    }
+}
+
+/// Chat 1 has exactly these words, and the keyboard.
+priv fn Stage.still_writing(g: Stage, words: str) -> bool needs { Native } {
+    g.app.open == 1 && g.placed == 1 && composer_text(1) == words && Native.composer_focused() == 1
+}
+
+/// Someone writes in chat 6 or group 2 while a reply is being typed in chat 1.
+priv fn notices(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    let (dark, pt) = (g.app.look.dark, g.app.pt)
+    let (person, group): (u64, u64) = (6, 2)
+    let words = "Uma ideia pela metade"
+    g.app.act(.Filter(.All))
+    g.go(pipes, 1)
+    g.empty_composer(pipes)
+    Native.probe_type(words)
+    let _ = g.settle(pipes, WAIT_MS)
+    let calm = g.app.offset_in(1)
+    let _ = p.ask(WireRequest { op: "incoming", chat: person, sender: "Nora", body: "Probe: first" })
+    let came = g.wait(pipes, WAIT_MS, { s => s.notices.shown == 1 })
+    let _ = g.settle(pipes, WAIT_MS)
+    let box = g.w.rect_of(notice_id(person)) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let inside = box.w > 0.0 && box.x >= g.app.side_w() && box.x + box.w <= g.app.w && box.y >= 56.0
+    p.check("banner_appears_inside_the_conversation", "scene", came && inside, "${box.x} ${box.y} ${box.w} ${box.h}")
+    p.check("banner_keeps_focus_text_and_place", "native", g.still_writing(words) && g.app.offset_in(1) == calm && !g.app.menu.up(), composer_text(1))
+    p.look_over(g, "banner")
+    Native.probe_type("!")
+    let _ = g.settle(pipes, WAIT_MS)
+    let typed = composer_text(1) == "$words!"
+    Native.probe_key(BACKSPACE, 0)
+    let _ = g.settle(pipes, WAIT_MS)
+    let shut = g.click(notice_id(person).child("close"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("typing_goes_on_and_close_only_dismisses", "native", typed && shut && g.still_writing(words) && g.app.notices.up.is_empty() && p.stored(person).unread > 0, "")
+    let _ = p.ask(WireRequest { op: "incoming", chat: group, sender: "Zoë Lindqvist", body: "Probe: second" })
+    let _ = g.wait(pipes, WAIT_MS, { s => s.notices.shown == 1 })
+    let _ = g.settle(pipes, WAIT_MS)
+    let hit = g.click(notice_id(group))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("banner_opens_its_chat_ready_to_type", "native", hit && g.app.open == group && g.placed == group && Native.composer_focused() == 1 && g.app.notices.up.is_empty(), "${g.app.open}")
+    g.go(pipes, 1)
+    p.check("draft_survives_the_banner", "native", g.still_writing(words), composer_text(1))
+    // It goes by itself.
+    let _ = p.ask(WireRequest { op: "incoming", chat: person, sender: "Nora", body: "Probe: third" })
+    let _ = g.wait(pipes, WAIT_MS, { s => s.notices.shown == 1 })
+    g.w.input(mut g.app, ui.Input.Move { x: 5.0, y: 5.0 })
+    let up = std.perf.now_ns()
+    let gone = g.wait(pipes, WAIT_MS, { s => s.notices.shown == 0 })
+    let _ = g.settle(pipes, WAIT_MS)
+    let lasted = us_since(up) / 1000
+    p.check("banner_leaves_by_itself", "scene", gone && lasted > 5000 && g.w.rect_of(notice_id(person)) is .None, "$lasted ms")
+    // The switches, by click.
+    g.app.act(action("settings"))
+    g.app.act(action("notifications"))
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "notifications")
+    let page = page_id("notifications")
+    let count = g.app.dock_count(g.app.prefs.alerts)
+    let off = g.click(page.child("people").child("rows").child("directAlerts"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let lower = g.app.dock_count(g.app.prefs.alerts) < count
+    let _ = g.click(page.child("people").child("rows").child("directSound"))
+    let loud = g.click(page.child("groups").child("rows").child("groupSound"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let set = g.app.prefs.alerts
+    p.check("switches_work_apart_and_a_dimmed_one_does_not", "scene", off && loud && lower && !set.direct && set.direct_sound is .None && set.group && set.group_sound == .Some(true), "$count")
+    let _ = p.ask(WireRequest { op: "incoming", chat: group, sender: "Zoë Lindqvist", body: "Probe: while in settings" })
+    g.run_for(pipes, 700)
+    p.check("no_banner_over_settings", "scene", g.app.notices.up.is_empty() && g.app.menu.name == "notifications", g.app.menu.name)
+    g.close_panel(pipes)
+    let _ = p.ask(WireRequest { op: "incoming", chat: person, sender: "Nora", body: "Probe: switched off" })
+    let _ = p.ask(WireRequest { op: "incoming", chat: group, sender: "Zoë Lindqvist", body: "Probe: still on" })
+    let _ = g.wait(pipes, WAIT_MS, { s => s.notices.shown > 0 })
+    g.run_for(pipes, 700)
+    p.check("a_source_that_is_off_stays_silent", "scene", g.app.notices.up.len() == 1 && g.app.notices.up[0].chat == group, "${g.app.notices.up.len()}")
+    p.check("alert_switches_keep_the_current_theme_and_language", "scene", g.app.look.dark == dark && g.app.pt == pt, "")
+    g.app.prefs.alerts = Alerts {}
+    // Read somewhere else.
+    let _ = p.ask(WireRequest { op: "read", chat: group, revision: p.stored(group).revision })
+    p.check("read_elsewhere_takes_it_down", "engine", g.wait(pipes, 3000, { s => s.notices.up.is_empty() }), "")
+    g.empty_composer(pipes)
+}
+
+/// Leaves the window alone for a while at the pace the live loop keeps.
+priv fn idle(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.tasks.Tasks } {
+    g.go(pipes, 1)
+    g.run_for(pipes, 400)
+    let (frames, cpu, start) = (g.frames, Native.cpu_us(), std.perf.now_ns())
+    while std.perf.now_ns() - start < 3_000_000_000 {
+        if g.in_flight == 0 { std.tasks.sleep(std.time.millis(g.pace().to_i64())) catch { std.tasks.Cancelled { .. } => return } }
+        let _ = g.turn(pipes, 5)
+    }
+    p.time("idle_cpu_per_second", (Native.cpu_us() - cpu) * 1000 / std.num.max(us_since(start) / 1000, 1))
+    p.check("idle_window_draws_nothing", "state", g.frames == frames, "${g.frames - frames} frames")
+}
+
+/// Reads the frame on screen the way a design review would: contrast, overlaps and cut-off text.
+priv fn Probe.look_over(mut p: Probe, g: Stage, state: str) {
+    let theme = if g.app.look.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let low: Vec<ui.LayoutFinding> = []
+    ui.lint_contrast(g.w, ui.ContrastConfig { theme }, mut low)
+    p.report("contrast_$state", low)
+    let odd = ui.lint_layout(g.w, ui.LayoutLintConfig { theme, viewport: ui.Rect { x: 0.0, y: 0.0, w: g.app.w, h: g.app.h } })
+    // Round icon buttons and pills with a leading icon break its padding rule on purpose.
+    odd.retain { f => !(f.rule is .PillPadAsymmetry) }
+    p.report("layout_$state", odd)
+}
+
+priv fn Probe.report(mut p: Probe, name: str, found: Vec<ui.LayoutFinding>) {
+    let detail: str = ""
+    for i in 0..std.num.min(found.len(), 6) {
+        let f = found[i]
+        detail.push("${f.detail} (${f.measured} against ${f.limit}, at ${f.rect.x.to_i64()},${f.rect.y.to_i64()} ${f.rect.w.to_i64()}x${f.rect.h.to_i64()}, over ${f.target_rect.x.to_i64()},${f.target_rect.y.to_i64()} ${f.target_rect.w.to_i64()}x${f.target_rect.h.to_i64()}); ")
+    }
+    p.check(name, "scene", found.is_empty(), if found.is_empty() { "" } else { "${found.len()} found: $detail" })
+}
+
+priv fn states(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    g.go(pipes, 1)
+    p.look_over(g, "inbox")
+    let _ = p.ask(WireRequest { op: "draft", chat: 1, revision: p.stored(1).revision, agent: "Research", body: "The 19:40 gets in at 22:52." })
+    let _ = g.wait(pipes, WAIT_MS, { s => !(s.proposal() is .None) })
+    Native.probe_type("ok")
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "draft")
+    Native.probe_key(BACKSPACE, CMD | SHIFT)
+    g.empty_composer(pipes)
+    g.go(pipes, 2)
+    p.look_over(g, "group")
+    Native.probe_key(0x6B, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    g.w.input(mut g.app, ui.Input.Commit { text: "café aurora" })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "search")
+    g.scene_key(.Escape, ui.Mods {})
+    let _ = g.settle(pipes, WAIT_MS)
+    g.app.act(.Help)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "help")
+    g.app.act(.Help)
+    g.go(pipes, 3)
+    p.look_over(g, "locked")
+}
+
+pub fn probe(o: Options, mut g: Stage, pipes: Pipes) -> u8 needs { ui.WindowHost, Native, Clips, Disk, std.os.Libc, std.sys.Fs, std.tasks.Tasks } {
+    let p = Probe { socket: o.socket.clone() }
+    for _ in 0..50 {
+        let asked = std.perf.now_ns()
+        if p.ask(WireRequest { op: "changes", limit: 100 }).ok { p.time("engine_poll", us_since(asked)) }
+    }
+    let start = std.perf.now_ns()
+    let ready = g.wait(pipes, WAIT_MS, { s => if s.thread_at(s.open) is .Some(i) { s.threads[i].loaded } else { false } })
+    p.time("first_messages", us_since(start))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("engine_answers", "state", ready, "")
+    if ready && o.scene.starts_with("prefs-") {
+        p.check("preferences_isolated", "state", g.prefs_probe, "")
+        if g.prefs_probe { probe_preferences(mut p,mut g,pipes,o.scene) }
+    } else if ready && o.scene == "pictures" {
+        pictures(mut p,mut g,pipes)
+    } else if ready && o.scene == "recorder" {
+        recorder(mut p,mut g,pipes)
+    } else if ready && (o.scene == "recorded" || o.scene == "missingClip") {
+        recorded(mut p,mut g,pipes,o.scene == "missingClip")
+    } else if ready && o.scene == "coexist" {
+        coexist(mut p,mut g,pipes,o.probe)
+    } else if ready && o.scene == "thumbnails" {
+        thumbnails(mut p,mut g,pipes,o.probe)
+    } else if ready && o.scene == "days" {
+        dating(mut p,mut g,pipes)
+    } else if ready && o.scene == "notices" {
+        notices(mut p,mut g,pipes)
+    } else if ready && o.scene == "storage" {
+        storage_pages(mut p,mut g,pipes)
+    } else if ready && (o.scene == "sweep" || o.scene == "sweepLost") {
+        sweeping_all(mut p,mut g,pipes,o.scene == "sweepLost")
+    } else if ready {
+        pictures(mut p,mut g,pipes)
+        recorder(mut p,mut g,pipes)
+        typing(mut p, mut g, pipes)
+        // First to open the group, while it still has unread messages.
+        reading(mut p, mut g, pipes)
+        drafts(mut p, mut g, pipes)
+        filters(mut p, mut g, pipes)
+        agents(mut p, mut g, pipes)
+        searching(mut p, mut g, pipes)
+        dating(mut p, mut g, pipes)
+        sending(mut p, mut g, pipes)
+        outage(mut p, mut g, pipes)
+        help(mut p, mut g, pipes)
+        voice(mut p, mut g, pipes)
+        edges(mut p, mut g, pipes)
+        opening(mut p, mut g, pipes)
+        notices(mut p, mut g, pipes)
+        idle(mut p, mut g, pipes)
+        states(mut p, mut g, pipes)
+        panels(mut p, mut g, pipes)
+        themes(mut p, mut g, pipes)
+        management(mut p, mut g, pipes)
+        messaging(mut p, mut g, pipes)
+    }
+    let ok = true
+    for c in p.checks { if !c.ok { ok = false } }
+    let written = try { std.sys.Fs.write_atomic(o.probe, p.json(o, g.app.look.dark, ok).view_of())?; true } catch { std.sys.IoError { .. } => false }
+    if !written { 2 } else if !ready { 3 } else if ok { 0 } else { 1 }
+}
+
+priv fn put(mut out: std.bytes.Bytes, key: str, value: str) {
+    std.json.push_str(mut out, key)
+    out.push_str(": ")
+    std.json.push_str(mut out, value)
+}
+
+priv fn Probe.json(p: Probe, o: Options, dark: bool, ok: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(16384)
+    out.push_str("{\n  \"ok\": $ok,\n  \"variant\": ${o.variant},\n  ")
+    put(mut out, "theme", if dark { "dark" } else { "light" })
+    out.push_str(",\n  \"size\": [${o.w.to_u64()}, ${o.h.to_u64()}],\n  \"checks\": [")
+    for i in 0..p.checks.len() {
+        out.push_str(if i == 0 { "\n    {" } else { ",\n    {" })
+        put(mut out, "name", p.checks[i].name)
+        out.push_str(", \"ok\": ${p.checks[i].ok}, ")
+        put(mut out, "path", p.checks[i].path)
+        out.push_str(", ")
+        put(mut out, "detail", p.checks[i].detail)
+        out.push_str("}")
+    }
+    out.push_str("\n  ],\n  \"timings_us\": {")
+    for i in 0..p.timings.len() {
+        let us = p.timings[i].us.clone()
+        us.sort()
+        let n = us.len()
+        out.push_str(if i == 0 { "\n    " } else { ",\n    " })
+        std.json.push_str(mut out, p.timings[i].name)
+        out.push_str(": {\"n\": $n, \"p50\": ${us[(n - 1) / 2]}, \"p95\": ${us[(n * 95 + 99) / 100 - 1]}, \"max\": ${us[n - 1]}}")
+    }
+    out.push_str("\n  },\n  \"not_covered\": [")
+    for i in 0..NOT_COVERED.len() {
+        out.push_str(if i == 0 { "\n    " } else { ",\n    " })
+        std.json.push_str(mut out, NOT_COVERED[i])
+    }
+    out.push_str("\n  ]\n}\n")
+    out
+}
+
+priv fn pop_id() -> ui.Id { ui.key("root").child("pop").child("menu") }
+priv fn card_id() -> ui.Id { ui.key("root").child("sheet").child("card") }
+
+priv fn pictures(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.go(pipes,1)
+    g.empty_composer(pipes)
+    Native.probe_type("Minha mensagem ainda não está pronta.")
+    let _ = g.settle(pipes,WAIT_MS)
+    let title = ui.key("root").child("cols").child("main").child("header").child("who")
+    let frame = ui.key("root").child("picture")
+    let image = frame.child("view").child("photo")
+    let tools = frame.child("tools").child("zoom")
+    let button = g.click(title.child("p"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let box = g.w.rect_of(image) ?? ui.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
+    let visible = box.w>=250.0 && box.w==box.h && box.y>=64.0 && box.y+box.h<=g.app.h-64.0
+    p.check("header_avatar_opens_full_photo","scene",button && visible && g.app.menu.name=="picture" && g.app.menu.chat==1 && g.placed==0 && g.app.picture.w>256.0, g.app.menu.name)
+    let click = g.click(image)
+    let _ = g.settle(pipes,WAIT_MS)
+    let scaled = g.w.rect_of(image) ?? box
+    let twice = g.click(image)
+    let _ = g.settle(pipes,WAIT_MS)
+    let one = twice && g.app.picture.zoom==1.0 && g.app.menu.name=="picture"
+    if one {
+        g.scene_key(.Space,ui.Mods {})
+        let _ = g.settle(pipes,WAIT_MS)
+    }
+    p.check("picture_click_to_fit_and_space_to_enlarge","scene",one && g.app.picture.zoom==2.0,"click reset $one zoom ${g.app.picture.zoom}")
+    let doubled = click && g.app.picture.zoom == 2.0 && (scaled.h - box.h*2.0).abs()<2.0
+    let (x,y) = (g.app.w * 0.5,g.app.h * 0.5)
+    g.w.input(mut g.app, .Move {x,y})
+    g.w.input(mut g.app, .Down {x,y})
+    g.w.input(mut g.app, .Move {x:x+2.0,y:y+56.0})
+    g.w.input(mut g.app, .Up {x:x+2.0,y:y+56.0})
+    let _ = g.settle(pipes,WAIT_MS)
+    let offset = (g.w.rect_of(image) ?? box).y - scaled.y
+    p.check("zoom_and_drag_profile_picture","scene",doubled && (offset-56.0).abs()<2.0,"start ${box.h}, zoom ${scaled.h}, offset $offset")
+    g.w.input(mut g.app,.Wheel {x,y,dy:24.0,precise:true})
+    let _ = g.settle(pipes,WAIT_MS)
+    let wheel = g.app.picture.dy
+    let zoom_out = g.click(tools.child("minus"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let small = zoom_out && g.app.picture.zoom==1.5
+    let zoom_in = g.click(tools.child("plus"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let larger = zoom_in && g.app.picture.zoom==2.0
+    let fit = g.click(tools.child("fit"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("picture_wheel_zoom_controls_and_fit","scene",(wheel-32.0).abs()<2.0 && small && larger && fit && g.app.picture.zoom==1.0 && g.app.picture.dy==0.0,"wheel $wheel, smaller $small, larger $larger")
+    g.scene_key(.Char {ch:0x3D},ui.Mods {cmd:true})
+    let _ = g.settle(pipes,WAIT_MS)
+    let keyboard = g.app.picture.zoom==1.5
+    g.scene_key(.Escape, ui.Mods {})
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("zoom_keys_and_escape_preserve_composer","native",keyboard && !g.app.menu.up() && g.app.picture.image.is_none() && g.placed==1 && Native.composer_focused()==1 && composer_text(1)=="Minha mensagem ainda não está pronta.",g.app.menu.name)
+    let details = g.click(title.child("name"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let head = details && g.app.menu.name=="contact" && g.click(page_id("contact").child("summary").child("face"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let viewed = head && g.app.menu.name=="picture" && g.click(frame.child("top").child("close"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("close_returns_to_contact_details","scene",viewed && g.app.menu.name=="contact" && g.app.menu.chat==1,g.app.menu.name)
+    g.close_panel(pipes)
+    let owner = g.click(ui.key("root").child("owner").child("profile").child("portrait"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("owner_avatar_opens_full_photo","scene",owner && g.app.menu.name=="picture" && g.app.menu.chat==0 && g.app.picture.w>256.0,g.app.menu.name)
+    g.tap(24.0,g.app.h*0.5)
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("backdrop_releases_full_image","scene",!g.app.menu.up() && g.app.picture.image.is_none(),g.app.menu.name)
+    Native.probe_key(0x2C, CMD)
+    let _ = g.settle(pipes,WAIT_MS)
+    let portrait = g.click(page_id("settings").child("profile").child("portrait"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let settings = portrait && g.app.menu.name=="picture" && g.app.menu.chat==0
+    g.scene_key(.Escape,ui.Mods {})
+    let _ = g.settle(pipes,WAIT_MS)
+    let row = g.app.menu.name=="settings" && g.click(page_id("settings").child("profile").child("text"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let edit = row && g.app.menu.name=="profile" && g.click(page_id("profile").child("profile").child("portrait"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let own = edit && g.app.menu.name=="picture" && g.app.menu.chat==0
+    g.scene_key(.Escape,ui.Mods {})
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("settings_and_profile_photos_return_to_source","scene",settings && own && g.app.menu.name=="profile","settings $settings owner $own page ${g.app.menu.name}")
+    g.close_panel(pipes)
+    let original = g.app.open
+    let n = g.app.order()
+    let group = false
+    for i in 0..n.len() {
+        if g.app.chats[n[i]].id == 2 {
+            group = g.click(chats_id().index(i).child("row").child("p"))
+            break
+        }
+    }
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("list_avatar_previews_group_without_switching_chat","scene",group && g.app.menu.name=="picture" && g.app.menu.chat==2 && g.app.open==original,g.app.menu.name)
+    g.close_panel(pipes)
+    g.app.act(.Menu { name:"picture", chat:3,id:0 })
+    g.app.act(.Menu { name:"picture", chat:5,id:0 })
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("restricted_and_initials_have_no_photo","scene",!g.app.menu.up() && g.app.picture.image.is_none(),g.app.menu.name)
+    let clean = true
+    for k in 0..24 {
+        g.app.act(.Menu { name:"picture",chat:k%3,id:0 })
+        let _ = g.settle(pipes,WAIT_MS)
+        clean = clean && !g.app.picture.image.is_none() && g.app.picture.chat==k%3 && g.app.picture.zoom==1.0
+        g.close_panel(pipes)
+        clean = clean && g.app.picture.image.is_none() && g.app.open==original
+    }
+    p.check("opening_and_closing_reuses_picture_storage","native",clean,"")
+    g.empty_composer(pipes)
+}
+priv fn page_id(name: str) -> ui.Id { card_id().child("body$name").child("page") }
+
+priv fn Stage.close_panel(mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.app.act(action("close"))
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+}
+
+priv fn Stage.choose_row(mut g: Stage, pipes: Pipes, at: u64) -> bool needs { ui.WindowHost, Native, Clips } {
+    let path = chats_id().index(at).child("row")
+    let .Some(r) = g.w.rect_of(path) else { return false }
+    g.w.input(mut g.app, ui.Input.Move { x:r.x+30.0, y:r.y+16.0 })
+    let _ = g.settle(pipes, WAIT_MS)
+    let hit = g.click(path.child("words").child("a").child("more"))
+    let _ = g.settle(pipes, WAIT_MS)
+    hit && g.app.menu.name == "row"
+}
+
+priv fn panels(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.app.act(.Filter(.All))
+    g.go(pipes, 1)
+    g.empty_composer(pipes)
+    Native.probe_type("hold this thought")
+    let _ = g.settle(pipes, WAIT_MS)
+    let owner = ui.key("root").child("owner").child("profile")
+    let button = g.click(owner)
+    let _ = g.settle(pipes, WAIT_MS)
+    let bounds = if g.w.rect_of(owner) is .Some(r) { r.y > g.app.h-60.0 && r.y+r.h <= g.app.h && r.x+r.w < g.app.side_w() } else { false }
+    p.check("profile_floats_at_list_bottom", "scene", bounds && button && g.app.menu.name == "nav", g.app.menu.name)
+    p.look_over(g,"navigation")
+    let paths = pop_id()
+    let expanded = g.w.rect_of(paths.child("locked")) is .Some(_)
+    let _ = g.click(paths.child("more"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let collapsed = g.w.rect_of(paths.child("locked")) is .None
+    let _ = g.click(paths.child("more"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("more_expands_over_the_inbox", "scene", expanded && collapsed && g.w.rect_of(paths.child("archive")) is .Some(_), "")
+    let settings = g.click(paths.child("settings"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let rect = if g.w.rect_of(card_id()) is .Some(r) { r.w == 480.0 && r.h <= 640.0 && r.y >= 0.0 && r.h+r.y <= g.app.h } else { false }
+    p.look_over(g,"settings")
+    p.check("settings_sheet_fits_and_hides_native_editor", "scene", settings && rect && g.app.menu.name == "settings" && g.placed == 0, g.app.menu.name)
+    let body = card_id().child("bodysettings")
+    if g.w.rect_of(body) is .Some(r) { g.w.input(mut g.app, .Wheel { x:r.x+120.0, y:r.y+90.0, dy:580.0, precise:true }) }
+    let _ = g.settle(pipes, WAIT_MS)
+    let end = g.w.rect_of(page_id("settings").child("g9").child("helpPage")) ?? ui.Rect { x:0.0, y:0.0, w:0.0, h:0.0 }
+    let frame = g.w.rect_of(body) ?? ui.Rect { x:0.0, y:0.0, w:0.0, h:0.0 }
+    let bottom = end.h > 0.0 && end.y+end.h <= frame.y+frame.h+1.0 && end.y >= frame.y
+    p.check("scroll_settings_to_help", "scene", bottom && g.w.scroll_of(body) > 0.0, "offset ${g.w.scroll_of(body)} frame ${frame.y}+${frame.h}, end ${end.y}+${end.h}")
+    let before = g.w.scroll_of(body)
+    let back = card_id().child("heading").child("buttons").child("back")
+    let help = g.click(page_id("settings").child("g9").child("helpPage"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let returned = help && g.app.menu.name=="helpPage" && g.click(back)
+    let _ = g.settle(pipes, WAIT_MS)
+    let after = g.w.scroll_of(body)
+    p.check("back_restores_settings_position","scene",returned && g.app.menu.name=="settings" && (after-before).abs()<1.0,"offset $before to $after, page ${g.app.menu.name}")
+    let _ = g.click(card_id().child("box").child("input").child("field"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let phrase = g.app.tr("aparencia", "appearance")
+    g.type_text(phrase)
+    let _ = g.settle(pipes, WAIT_MS)
+    let found = page_id("settings").child("g0").child("appearance")
+    let hit = g.click(found)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("accent_folded_settings_search_and_drilldown", "scene", hit && g.app.menu.name == "appearance", "${g.app.menu.name} ${g.app.menu.field.value}")
+    let previous = g.click(back)
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("back_restores_settings_query","scene",previous && g.app.menu.name=="settings" && g.app.menu.field.value==phrase && g.w.rect_of(found) is .Some(_),g.app.menu.field.value)
+    let _ = g.click(found)
+    let _ = g.settle(pipes,WAIT_MS)
+    let _ = g.click(card_id().child("heading").child("buttons").child("close"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("closing_settings_restores_same_draft", "native", !g.app.menu.up() && g.app.open == 1 && g.placed == 1 && composer_text(1) == "hold this thought" && Native.composer_focused() == 1, "${g.app.menu.name} ${g.placed}")
+    g.close_panel(pipes)
+    Native.probe_key(0x2C, CMD)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("command_comma_opens_settings", "native", g.app.menu.name == "settings", g.app.menu.name)
+    g.scene_key(.Escape, ui.Mods {})
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("escape_dismisses_settings", "scene", !g.app.menu.up(), g.app.menu.name)
+    g.close_panel(pipes)
+    let plus = g.click(side_id().child("top").child("act").child("new"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("new_chat_chooser_lists_every_writable_chat", "scene", plus && g.app.menu.name == "new" && g.app.people().len()+1 == g.app.chats.len(), g.app.menu.name)
+    g.close_panel(pipes)
+    let _ = g.app.side.scroll_to(0)
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    let row = g.choose_row(pipes,0)
+    let id = g.app.chats[g.app.order()[0]].id
+    let has_mute = g.w.rect_of(paths.child("muteMenu")) is .Some(_)
+    p.look_over(g,"row_menu")
+    p.check("hover_chevron_opens_requested_chat_menu", "scene", row && g.app.menu.chat == id && has_mute, "${g.app.menu.name} ${g.app.menu.chat} expected $id")
+    let mute = g.click(paths.child("muteMenu"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let parent = ui.key("root").child("parentMenu").child("menu").child("muteMenu")
+    p.check("mute_menu_lists_three_durations", "scene", mute && g.app.menu.name == "muteMenu" && g.app.choices().len() == 3 && g.app.menu.chat == id && g.w.rect_of(parent) is .Some(_), "")
+    p.check("menus_hide_the_native_editor", "native", g.placed == 0 && g.w.surface(COMPOSER_SLOT) is .None && Native.composer_focused() == 0, "")
+    g.tap(g.app.w - 24.0, g.app.h / 2.0)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("outside_click_dismisses_without_changing_chat", "scene", !g.app.menu.up() && g.app.open == 1, g.app.menu.name)
+    g.close_panel(pipes)
+    g.empty_composer(pipes)
+    let emoji = g.click(reply_id().child("composer").child("well").child("t").child("face").child("emoji"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let smile = g.click(paths.index(0).index(0))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("emoji_picker_inserts_without_send", "native", emoji && smile && composer_text(1) == "😀" && g.app.draft(1) == "😀", g.app.menu.name)
+    if g.click(owner) {
+        let _ = g.settle(pipes,WAIT_MS)
+        let _ = g.click(paths.child("calls"))
+        let _ = g.settle(pipes,WAIT_MS)
+    }
+    p.check("calls_explain_local_limits", "scene", g.app.menu.name=="calls" && g.w.rect_of(page_id("calls").child("empty").child("message")) is .Some(_), g.app.menu.name)
+    g.close_panel(pipes)
+    g.empty_composer(pipes)
+}
+
+/// Clicks `id` in a settings page, scrolling the page first when a low window hides it.
+priv fn Stage.click_in(mut g: Stage, pipes: Pipes, page: str, id: ui.Id) -> bool needs { ui.WindowHost, Native, Clips } {
+    let body = card_id().child("body$page")
+    if g.w.rect_of(body) is .Some(b) && g.w.rect_of(id) is .Some(r) {
+        let over = (r.y + r.h / 2.0) - (b.y + b.h / 2.0)
+        if r.y < b.y || r.y + r.h > b.y + b.h {
+            g.w.input(mut g.app, .Wheel { x: b.x + 120.0, y: b.y + b.h / 2.0, dy: over, precise: true })
+            let _ = g.settle(pipes, WAIT_MS)
+        }
+    }
+    let hit = g.click(id)
+    let _ = g.settle(pipes, WAIT_MS)
+    hit
+}
+
+priv fn Stage.preference_page(mut g: Stage, pipes: Pipes, page: str) -> bool needs { ui.WindowHost, Native, Clips } {
+    if g.app.menu.up() { g.close_panel(pipes) }
+    if !g.click(ui.key("root").child("owner").child("profile")) || !g.settle(pipes, WAIT_MS) { return false }
+    if !g.click(pop_id().child("settings")) || !g.settle(pipes, WAIT_MS) { return false }
+    g.click_in(pipes, "settings", page_id("settings").child("g3").child(page)) && g.app.menu.name == page
+}
+
+priv fn Fio.persisted_choices(s: Fio) -> bool {
+    let p = s.prefs
+    p.name == "Alex from disk" && p.about == "Original about" && !p.previews && !p.read && !p.spell &&
+        p.theme == "dark" && s.look.dark && p.language == "en" && !s.pt && p.downloads && !p.gifs &&
+        p.tint == "blue" && p.wall == "blue" && !p.alerts.group && p.alerts.direct
+}
+
+/// Three launches against the same disposable folder. Only the first may change the document.
+priv fn probe_preferences(mut p: Probe, mut g: Stage, pipes: Pipes, scene: str) needs { ui.WindowHost, Native, Clips } {
+    if scene == "prefs-read" {
+        p.check("preferences_reopen", "state", g.app.persisted_choices(), "")
+        return
+    }
+    if scene == "prefs-busy" {
+        let tried = g.preference_page(pipes, "chats") && g.seek_row(pipes, "chats", "downloads")
+        let warned = g.app.menu.name == "info" && g.app.menu.detail == g.app.reason("busy")
+        p.check("preferences_busy", "scene", tried && warned && g.app.persisted_choices(), g.app.menu.name)
+        return
+    }
+    if scene == "prefs-corrupt" {
+        let safe = !g.app.prefs.read && !g.app.prefs.previews
+        let tried = g.preference_page(pipes, "chats") && g.seek_row(pipes, "chats", "downloads")
+        let warned = g.app.menu.name == "info" && g.app.menu.detail == g.app.reason("preferences")
+        p.check("preferences_corrupt", "scene", safe && tried && warned && !g.app.prefs.downloads &&
+            !g.app.prefs.read && !g.app.prefs.previews, g.app.menu.name)
+        return
+    }
+    let legacy = g.app.pt && !g.app.look.dark && !g.app.prefs.previews && !g.app.prefs.spell &&
+        !g.app.prefs.read && !g.app.prefs.downloads && g.app.prefs.gifs && g.app.prefs.alerts.group
+    p.check("preferences_legacy", "state", legacy, "")
+    let downloads = g.preference_page(pipes, "chats") && g.seek_row(pipes, "chats", "downloads")
+    p.check("preferences_downloads", "scene", downloads && g.app.prefs.downloads, g.app.menu.name)
+    let dark = g.seek_row(pipes, "chats", "display") && g.seek_row(pipes, "display", "themeDark")
+    p.check("preferences_dark", "scene", dark && g.app.look.dark, g.app.menu.name)
+    let language = g.preference_page(pipes, "account") && g.seek_row(pipes, "account", "language") &&
+        g.seek_row(pipes, "language", "languageEn")
+    p.check("preferences_language", "scene", language && !g.app.pt, g.app.menu.name)
+    let gifs = g.preference_page(pipes, "appearance") && g.seek_row(pipes, "appearance", "animations") &&
+        g.seek_row(pipes, "animations", "gifs")
+    p.check("preferences_gifs", "scene", gifs && !g.app.prefs.gifs, g.app.menu.name)
+    let blue = g.preference_page(pipes, "appearance") && g.seek_row(pipes, "appearance", "chatTheme") &&
+        g.click_in(pipes, "chatTheme", page_id("chatTheme").child("grid").index(0).child("look:blue"))
+    p.check("preferences_tint", "scene", blue && g.app.prefs.tint == "blue", g.app.menu.name)
+    let alerts = g.preference_page(pipes, "notifications") && g.click_in(pipes, "notifications",
+        page_id("notifications").child("groups").child("rows").child("groupAlerts"))
+    p.check("preferences_alerts", "scene", alerts && !g.app.prefs.alerts.group, g.app.menu.name)
+    p.check("preferences_write", "state", g.app.persisted_choices(), "")
+}
+
+/// Themes are chosen with the mouse and the keyboard, and reach only the chats they are meant for.
+priv fn themes(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.go(pipes, 2)
+    g.go(pipes, 1)
+    let first = g.app.look.mine
+    for name in ["settings", "appearance", "chatTheme"] { g.app.act(action(name)); g.dirty = true; let _ = g.settle(pipes, WAIT_MS) }
+    p.look_over(g, "chat_theme")
+    let grid = page_id("chatTheme").child("grid")
+    let blue = g.click_in(pipes, "chatTheme", grid.index(0).child("look:blue"))
+    p.check("theme_changes_the_open_chat_at_once", "scene", blue && g.app.look.mine == palette("blue", g.app.look.dark).mine && g.app.look.mine != first && g.app.menu.name == "chatTheme", g.app.prefs.tint)
+    p.look_over(g, "chat_theme_blue")
+    let want = grid.index(1).child("look:rose")
+    let hops: u64 = 0
+    while g.w.focused() != want && hops < 24 { g.scene_key(.Tab, ui.Mods {}); let _ = g.settle(pipes, WAIT_MS); hops += 1 }
+    let reached = g.w.focused() == want
+    g.scene_key(.Space, ui.Mods {})
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("theme_can_be_chosen_with_the_keyboard", "scene", reached && g.app.prefs.tint == "rose" && g.app.prefs.wall == "rose", "$hops tabs, ${g.app.prefs.tint}")
+    let _ = g.click_in(pipes, "chatTheme", grid.index(0).child("look:green"))
+    let into = g.click_in(pipes, "chatTheme", page_id("chatTheme").child("parts").child("chatWall"))
+    p.look_over(g, "chat_wallpaper")
+    let plain = g.click_in(pipes, "chatWall", page_id("chatWall").child("patterns").child("paper:off"))
+    p.check("plain_wallpaper_keeps_the_bubble", "scene", into && plain && !g.app.look.paper && g.app.look.mine == first, g.app.menu.name)
+    let _ = g.click_in(pipes, "chatWall", page_id("chatWall").child("patterns").child("paper:on"))
+    g.close_panel(pipes)
+    p.check("green_and_doodle_are_the_original_look", "scene", g.app.look.mine == first && g.app.look.paper == !g.app.look.plain, "")
+    g.app.act(.Menu { name: "chat", chat: 1, id: 0 })
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    let own = g.click(pop_id().child("chatThemeHere"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let page = page_id("chatThemeHere")
+    let amber = g.click_in(pipes, "chatThemeHere", page.child("grid").index(1).child("look:amber"))
+    p.look_over(g, "one_chat_theme")
+    let here = g.app.look.mine == palette("amber", g.app.look.dark).mine
+    g.close_panel(pipes)
+    g.go(pipes, 2)
+    p.check("one_chat_theme_stays_in_that_chat", "scene", own && amber && here && g.app.look.mine == first, "")
+    g.go(pipes, 1)
+    p.look_over(g, "amber_chat")
+    let back = g.app.look.mine != first
+    g.app.act(.Menu { name: "chatThemeHere", chat: 1, id: 0 })
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    let reset = g.click_in(pipes, "chatThemeHere", page.child("scope").child("reset"))
+    p.check("one_chat_goes_back_to_the_default_theme", "scene", back && reset && g.app.look.mine == first && g.app.prefs.rooms.is_empty(), "")
+    g.close_panel(pipes)
+}
+
+/// Only a chat created by this probe may ever reach its clear or delete buttons.
+priv fn management(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    let count = g.app.chats.len()
+    let _ = g.click(side_id().child("top").child("act").child("new"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let create = g.click(page_id("new").child("g0").child("newContact"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let input = g.click(page_id("newContact").child("input").child("field"))
+    p.look_over(g,"new_contact")
+    let _ = g.settle(pipes,WAIT_MS)
+    g.type_text("Fio QA · Café")
+    let _ = g.settle(pipes,WAIT_MS)
+    let saved = g.click(page_id("newContact").child("buttons").child("save"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let chat = g.app.open
+    let fresh = if g.app.chat(chat) is .Some(c) { c.title == "Fio QA · Café" && chat > 64 && g.app.chats.len() == count+1 } else { false }
+    p.check("new_contact_opens_an_empty_local_chat","engine",fresh && create && input && saved && g.app.count_in(chat)==0,"chat $chat, page ${g.app.menu.name}")
+    if !fresh { g.close_panel(pipes); return }
+    // A name alone is not enough. This is the id returned by the real create operation.
+    let post = "Menu check • https://example.invalid/2031"
+    Native.probe_type(post)
+    let _ = g.settle(pipes,WAIT_MS)
+    Native.probe_key(RETURN,0)
+    let _ = g.settle(pipes,WAIT_MS)
+    let _ = g.app.side.scroll_to(0)
+    g.dirty = true
+    let _ = g.settle(pipes,WAIT_MS)
+    let .Some(thread) = g.app.thread_at(chat) else { p.check("first_local_post","engine",false,"no chat"); return }
+    let posted = g.app.last_in(chat) == post && g.app.chats[g.app.order()[0]].id == chat
+    p.check("first_local_post","engine",posted,"chat $chat, ${g.app.count_in(chat)} messages")
+    if !posted { return }
+    let mid = g.app.threads[thread].rows[0].id
+    let .Some(r) = g.w.rect_of(chats_id().index(0).child("row")) else { p.check("row_exists","scene",false,""); return }
+    let side = g.w.rect_of(side_id()) ?? r
+    let click = ui.InputEvent { x:r.x+40.0, y:r.y+22.0, rect:side, mods:ui.Mods {}, kind:.Down { button:.Right, clicks:1 }, time_ns:std.perf.now_ns() }
+    if g.app.on_list(click) is .Send(msg) { g.app.act(msg) }
+    g.dirty = true
+    let _ = g.settle(pipes,WAIT_MS)
+    let menu = pop_id()
+    let correct = g.app.menu.chat == chat && g.app.menu.name == "row"
+    let pin = correct && g.click(menu.child("pin"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("context_menu_pin_persists","engine",pin && p.stored(chat).pinned,"")
+    g.close_panel(pipes)
+    let manual = g.choose_row(pipes,0) && g.app.menu.chat == chat && g.click(menu.child("unread"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("manual_unread_survives_visible_chat","engine",manual && p.stored(chat).manual,"")
+    g.close_panel(pipes)
+    let read = g.choose_row(pipes,0) && g.app.menu.chat == chat && g.click(menu.child("read"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("inverse_read_action_persists","engine",read && !p.stored(chat).manual,"")
+    g.close_panel(pipes)
+    let mute = g.choose_row(pipes,0) && g.app.menu.chat == chat && g.click(menu.child("muteMenu"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let expected = g.app.now.to_u64()+28800
+    let eight = mute && g.app.menu.name == "muteMenu" && g.click(menu.child("mute8"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let until = p.stored(chat).muted_until
+    p.check("mute_submenu_applies_eight_hours","engine",eight && until==expected,"expiration $until, expected $expected")
+    g.close_panel(pipes)
+    let sound = g.choose_row(pipes,0) && g.app.menu.chat == chat && g.click(menu.child("unmute"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("unmute_restores_notifications","engine",sound && p.stored(chat).muted_until==0,"")
+    g.close_panel(pipes)
+    let lock = g.choose_row(pipes,0) && g.app.menu.chat == chat && g.click(menu.child("lock"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let cancelled = lock && g.app.menu.name=="lock" && g.click(page_id("lock").child("buttons").child("cancel"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("cancel_lock_keeps_access","engine",cancelled && !g.app.menu.up() && p.stored(chat).id==chat && !p.stored(chat).locked,"")
+    g.close_panel(pipes)
+    let stop = g.choose_row(pipes,0) && g.app.menu.chat == chat && g.click(menu.child("block"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let accepted = stop && g.app.menu.name=="block" && !p.stored(chat).blocked && g.click(page_id("block").child("buttons").child("confirm"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("confirmed_block_disables_input","engine",accepted && p.stored(chat).blocked && g.placed==0,"editor ${g.placed}")
+    g.close_panel(pipes)
+    let start = g.choose_row(pipes,0) && g.app.menu.chat == chat && g.click(menu.child("unblock"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("unblock_restores_input","engine",start && !p.stored(chat).blocked && g.placed==chat,"editor ${g.placed}")
+    g.close_panel(pipes)
+    let archived = g.choose_row(pipes,0) && g.app.menu.chat == chat && g.click(menu.child("archiveChat"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let tray = g.click(side_id().child("archive").child("row"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let alone = g.app.order().len()==1 && g.app.chats[g.app.order()[0]].id==chat
+    p.check("archive_opens_from_top_of_list","engine",archived && tray && g.app.in_archives() && alone && p.stored(chat).archived,"tray $tray, archived $archived, page ${g.app.menu.name}")
+    g.close_panel(pipes)
+    let un = g.choose_row(pipes,0) && g.app.menu.chat == chat && g.click(menu.child("unarchive"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("unarchive_restores_original_inbox","engine",un && !p.stored(chat).archived,"")
+    g.close_panel(pipes)
+    g.app.act(action("inbox"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let main = ui.key("root").child("cols").child("main")
+    let who = g.click(main.child("header").child("who"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let favorite = g.click(page_id("contact").child("g0").child("favorite"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("favorite_contact_from_header","engine",who && favorite && p.stored(chat).favorite,"")
+    g.close_panel(pipes)
+    let view = g.click(main.child("header").child("who"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let links = view && g.click(page_id("contact").child("g0").child("mediaHere"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let linked = g.app.collection.items.len() == 1 && g.app.collection.items[0].id == mid
+    p.check("media_page_finds_link_in_this_chat","engine",links && linked && g.app.menu.name=="mediaHere","page ${g.app.menu.name}, items ${g.app.collection.items.len()}")
+    g.close_panel(pipes)
+    if g.w.rect_of(log_id()) is .Some(log) && g.w.rect_of(log_id().index(0).child("m")) is .Some(msg) {
+        let ev = ui.InputEvent { x:msg.x+10.0-log.x, y:msg.y+10.0-log.y, rect:log, mods:ui.Mods {}, kind:.Down { button:.Right, clicks:1 }, time_ns:std.perf.now_ns() }
+        if g.app.on_log(ev) is .Send(event) { g.app.act(event); g.dirty = true }
+    }
+    let _ = g.settle(pipes,WAIT_MS)
+    let star = g.app.menu.id==mid && g.click(menu.child("star"))
+    let _ = g.settle(pipes,WAIT_MS)
+    g.close_panel(pipes)
+    let _ = g.click(ui.key("root").child("owner").child("profile"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let _ = g.click(menu.child("stars"))
+    let _ = g.settle(pipes,WAIT_MS)
+    let only = g.app.collection.items.len() == 1 && g.app.collection.items[0].id == mid
+    let jump = g.click(page_id("stars").child("items").child("entry$mid"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("starred_message_is_separate_and_jumps_back","engine",star && only && jump && g.app.picked()==mid,"star $star, listed $only, opened $jump")
+    g.close_panel(pipes)
+    g.app.act(.Escape)
+    let _ = g.settle(pipes,WAIT_MS)
+    for act in ["clear","delete"] {
+        let clicked = g.choose_row(pipes,0) && g.app.menu.chat==chat && g.click(menu.child(act))
+        // A delayed clear notification used to dismiss the next confirmation.
+        if act == "delete" { g.app.ask_changes() }
+        let _ = g.settle(pipes,WAIT_MS)
+        let stayed = g.app.menu.chat==chat && g.app.menu.name==act && p.stored(chat).id==chat && (act!="clear" || g.app.count_in(chat)==1)
+        let sure = clicked && stayed && g.click(page_id(act).child("buttons").child("confirm"))
+        let _ = g.settle(pipes,WAIT_MS)
+        let changed = if act=="clear" { g.app.count_in(chat)==0 && g.app.chat(chat) is .Some(_) } else { g.app.chat(chat) is .None && g.app.open!=chat && g.app.chats.len()==count }
+        p.check("confirm_$act","engine",sure && changed,"clicked $clicked, stayed $stayed, confirmed $sure, changed $changed")
+        g.close_panel(pipes)
+    }
+}
+
+/// The gesture passes through the real scene tree. No permission prompts from offscreen runs.
+priv fn recorder(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.go(pipes,1)
+    g.empty_composer(pipes)
+    let bar = reply_id().child("composer")
+    let mic = bar.child("mic")
+    let .Some(box) = g.w.rect_of(mic) else { p.check("inline_mic_exists","scene",false,""); return }
+    let (x,y) = (box.x+box.w/2.0,box.y+box.h/2.0)
+    let tap = g.click(mic)
+    let _ = g.settle(pipes,WAIT_MS)
+    let inline_mic = tap && g.app.menu.name=="mic" && !g.app.menu.modal() && !g.app.media.take.held && g.w.rect_of(ui.key("root").child("sheet")) is .None
+    p.check("single_tap_opens_inline_recorder","scene",inline_mic && g.w.surface(COMPOSER_SLOT) is .None && g.w.rect_of(bar.child("trash")) is .Some(_),g.app.menu.name)
+    g.app.media.recording = true
+    g.app.media.elapsed = 500
+    g.app.media.take.levels = g.app.voice.peaks.clone()
+    g.dirty = true
+    let _ = g.settle(pipes,WAIT_MS)
+    let brief = g.w.rect_of(bar.child("send")) is .None
+    g.app.media.elapsed = 5000
+    g.dirty = true
+    let _ = g.settle(pipes,WAIT_MS)
+    let visible = g.w.rect_of(bar.child("pause")) is .Some(_) && g.w.rect_of(bar.child("recording").child("track")) is .Some(_)
+    let positioned = if g.w.rect_of(bar.child("send")) is .Some(r) { r.x+r.w<=g.app.w && r.y+r.h<=g.app.h && r.y>g.app.h-52.0 } else { false }
+    p.check("recording_replaces_input_and_disables_short_sends","scene",brief && positioned && visible,"")
+    g.tap(120.0,150.0)
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("recording_target_cannot_change","scene",g.app.menu.name=="mic" && g.app.open==1 && g.app.menu.chat==1,"")
+    let trash = g.click(bar.child("trash"))
+    let _ = g.settle(pipes,WAIT_MS)
+    p.check("recording_trash_restores_native_composer","scene",trash && !g.app.menu.up() && g.w.surface(COMPOSER_SLOT) is .Some(_),"")
+    g.app.media = Transfer {}
+    for up in [false,true] {
+        g.w.input(mut g.app,ui.Input.Move { x,y })
+        g.w.input(mut g.app,ui.Input.Down { x,y })
+        let _ = g.settle(pipes,WAIT_MS)
+        let tracked = g.app.menu.name=="mic" && g.app.media.take.held
+        let (a,b) = if up { (x,y-80.0) } else { (x-106.0,y) }
+        g.w.input(mut g.app,ui.Input.Move { x:a,y:b })
+        let _ = g.settle(pipes,WAIT_MS)
+        g.w.input(mut g.app,ui.Input.Up { x:a,y:b })
+        let _ = g.settle(pipes,WAIT_MS)
+        let kept = g.app.menu.name=="mic" && !g.app.media.take.held
+        if up { p.check("slide_up_keeps_hands_free","scene",tracked && kept,"held $tracked, panel ${g.app.menu.name}") }
+        else { p.check("slide_left_discards_audio","scene",tracked && !g.app.menu.up(),"held $tracked, panel ${g.app.menu.name}") }
+        if g.app.menu.up() { g.app.act(action("discardTake")) }
+        g.app.media = Transfer {}
+        let _ = g.settle(pipes,WAIT_MS)
+    }
+}
+
+/// Only qa/thumbnails.py provides these synthetic files: a photo, a two-page PDF and a file of another
+/// kind, stored as clips. A fourth key has no file at all. Feed the stored copies directly
+/// into the confirmation step without opening a panel or reading a pasteboard.
+priv fn thumbnails(mut p: Probe, mut g: Stage, pipes: Pipes, out: str) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    let files: Vec<(str, str, str)> = [
+        ("abababababababababababababababab", "📷 Pôr do sol.png", "Pôr do sol 🌅 em Cascais")
+        ("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", "📎 Plano de viagem.pdf", "")
+        ("efefefefefefefefefefefefefefefef", "📎 Itinerário.key", "")
+        ("01010101010101010101010101010101", "📎 Sumiu.pdf", "")
+    ]
+    g.go(pipes,1)
+    g.type_text("Volto já")
+    let _ = g.settle(pipes,WAIT_MS)
+    let sheet = card_id().child("bodyfile").child("page")
+    let answering = g.last_id()
+    for i in 0..files.len() {
+        let (key, title, caption) = files[i]
+        let .Some(c) = g.app.chat(1) else { p.check("thumb_chat","state",false,""); return }
+        if i == 0 {
+            g.app.begin_reply(1, answering)
+            let accepted = g.app.open_offer(1, .Picture)
+            p.check("paste_opens_confirmation","state",accepted && g.app.menu.name == "file" && g.app.reply_id(1) == answering,"")
+        } else { g.app.menu = Panel { name:"file", chat:1, revision:c.revision } }
+        g.stage_file(Clip { key:key.clone(), title:title.clone() })
+        let made = g.wait(pipes,WAIT_MS,{ s => if s.thumbs.find(key) is .Some(t) { !(t.state == ThumbState.Asked) } else { false } })
+        let _ = g.settle(pipes,WAIT_MS)
+        if i == 0 {
+            p.check("staged_photo_has_preview","scene",made && g.app.thumbs.ready(key) && g.w.rect_of(sheet.child("staged").child("preview")) is .Some(_),"")
+            p.check("caption_editor_is_its_own","native",g.placed == EDITOR && Native.composer_focused() == 1 && composer_text(EDITOR).is_empty() && composer_text(1) == "Volto já","${g.placed} '${composer_text(EDITOR)}'")
+            p.look_over(g,"staged_photo")
+            let _ = g.write_png("$out.staged.png")
+            Native.probe_type(caption)
+            let _ = g.settle(pipes,WAIT_MS)
+            p.check("caption_is_typed_apart_from_the_draft","native",g.app.menu.words == caption && g.app.draft(1) == "Volto já",g.app.menu.words)
+            p.check("caption_alone_does_not_send","engine",p.copies(1,title) == 0 && g.app.reply_id(1) == answering,"")
+        }
+        if i == 1 { p.check("staged_pdf_shows_its_first_page","scene",made && g.app.thumbs.ready(key) && g.w.rect_of(sheet.child("staged").child("preview")) is .Some(_),"") }
+        if i >= 2 { p.check("staged_${if i == 2 { "other" } else { "missing" }}_file_falls_back","scene",made && !g.app.thumbs.ready(key) && g.w.rect_of(sheet.child("staged").child("tile")) is .Some(_),"") }
+        let before = g.last_id()
+        let sent = g.click(sheet.child("buttons").child("send"))
+        if i == 3 {
+            // A vanished private copy can't be posted. An existing history row whose
+            // file is missing must still be readable and show what happened.
+            let _ = g.settle(pipes,WAIT_MS)
+            p.check("missing_file_cannot_send","engine",sent && g.app.menu.name == "file" && g.app.menu.detail == g.app.media_problem("missing") && p.copies(1,title) == 0,"")
+            let _ = g.click(sheet.child("buttons").child("cancel"))
+            let _ = g.settle(pipes,WAIT_MS)
+            g.app.media = Transfer {}
+            let old = p.ask(WireRequest { op:"attach", chat:1, revision:p.stored(1).revision, store:g.app.store_id(), body:title.clone(), key:key.clone() })
+            p.check("history_has_missing_file","engine",old.ok && !g.app.menu.up(),old.error)
+            if g.app.thread_at(1) is .Some(at) { g.app.reload(at) }
+        }
+        let landed = g.wait(pipes,WAIT_MS,{ s => !s.menu.up() && if s.thread_at(1) is .Some(t) { s.threads[t].rows.len() > 0 && s.threads[t].rows[s.threads[t].rows.len()-1].attachment == key } else { false } })
+        let _ = g.settle(pipes,WAIT_MS)
+        let id = g.last_id()
+        let m = p.message(1,id)
+        if i == 0 { p.check("pasted_picture_preserves_the_reply","engine",m.reply_to == answering && !m.quote.is_empty() && g.app.reply_id(1) == 0,"${m.reply_to}") }
+        p.check(if i == 3 { "missing_file_read_from_history" } else { "file_${i}_sent_once_with_its_caption" },"engine",sent && landed && id != before && m.attachment == key && m.caption == caption && p.copies(1,title) == 1,"${m.body} '${m.caption}'")
+        p.check("file_${i}_leaves_the_draft","native",composer_text(1) == "Volto já" && g.app.draft(1) == "Volto já" && composer_text(EDITOR).is_empty(),composer_text(1))
+        let _ = g.wait(pipes,WAIT_MS,{ s => if s.thumbs.find(key) is .Some(t) { !(t.state == ThumbState.Asked) } else { false } })
+        let _ = g.settle(pipes,WAIT_MS)
+        let body = g.bubble_id(id).child("line").child("in")
+        let shown = match i {
+            0 => g.w.rect_of(body.child("picture")) is .Some(_) && g.w.rect_of(body.child("words")) is .Some(_)
+            1 => g.w.rect_of(body.child("page")) is .Some(_) && g.w.rect_of(body.child("file")) is .Some(_)
+            _ => g.w.rect_of(body.child("file")) is .Some(_) && g.w.rect_of(body.child("picture")) is .None
+        }
+        p.check("file_${i}_bubble_shows_${if i == 0 { "picture_and_caption" } else if i == 1 { "first_page" } else { "name" }}","scene",shown,"")
+    }
+    p.check("thumbnails_stay_bounded","state",g.app.thumbs.images() <= 16 && g.app.thumbs.waiting == 0,"${g.app.thumbs.images()}")
+    p.look_over(g,"file_bubbles")
+    let _ = g.write_png("$out.bubbles.png")
+}
+
+/// Only qa/recorded.py provides this two-second local AAC file. No microphone or system volume changes.
+priv fn recorded(mut p: Probe, mut g: Stage, pipes: Pipes, missing: bool) needs { ui.WindowHost, Native, Clips } {
+    let key = "cacacacacacacacacacacacacacacaca"
+    g.go(pipes,1)
+    if !missing {
+        g.type_text("Volto já")
+        let _ = g.settle(pipes,WAIT_MS)
+        g.app.act(.Menu { name:"mic",chat:1,id:0 })
+        let bar = reply_id().child("composer")
+        let controls = bar.child("recording")
+        g.app.media.take.paused = true
+        g.app.media.take.sealed = true
+        g.app.media.elapsed = 2000
+        g.app.media.clip = Clip { key:key.clone(),title:"🎙 0:02",ms:2000 }
+        request_wave(g.home,key)
+        g.dirty = true
+        let _ = g.settle(pipes,WAIT_MS)
+        g.tap(8.0, g.app.h-8.0)
+        let _ = g.settle(pipes,WAIT_MS)
+        p.check("outside_click_keeps_recording","scene",g.app.menu.name=="mic" && g.app.media.clip.key==key,"")
+        let play = g.click(controls.child("play"))
+        g.run_for(pipes,380)
+        p.check("preview_plays_before_post","native",play && g.app.media.take.playing && g.app.media.take.position>60 && g.app.media.take.peaks.len()==BARS,"")
+        g.scene_key(.Space,ui.Mods {})
+        let _ = g.settle(pipes,WAIT_MS)
+        if g.w.rect_of(controls.child("track")) is .Some(r) { g.tap(r.x+r.w*0.5,r.y+r.h*0.5) }
+        let _ = g.settle(pipes,WAIT_MS)
+        let at = Native.voice_position()
+        p.check("review_pauses_and_seeks","native",!g.app.media.take.playing && at>850 && at<1200,"$at ms")
+        let click = g.click(bar.child("send"))
+        let _ = g.settle(pipes, WAIT_MS)
+        p.check("attachment_send_keeps_draft","native",click && !g.app.menu.up() && composer_text(1)=="Volto já","")
+    }
+    let .Some(i) = g.app.thread_at(1) else { p.check("clip_chat","state",false,""); return }
+    let row = g.app.threads[i].rows.len()-1
+    let m = g.app.threads[i].rows[row].clone()
+    p.check("recording_returns_on_voice_row","engine",m.kind=="voice" && m.duration==2 && m.attachment==key,"")
+    let button = player_id(row).child("play")
+    let pressed = g.click(button)
+    g.run_for(pipes,400)
+    if missing {
+        p.check("missing_voice_never_plays_sample","native",pressed && !g.app.voice.playing && Native.voice_playing()==0 && g.app.menu.name=="info",g.app.menu.name)
+        return
+    }
+    p.check("attached_voice_uses_its_own_audio","native",pressed && g.app.voice.playing && g.app.voice.message==m.id && g.app.voice.position_ms>100 && g.app.voice.clip_ms>=1900 && g.app.voice.clip_ms<2300,"${g.app.voice.clip_ms} ms")
+    let _ = g.click(button)
+    let _ = g.settle(pipes, WAIT_MS)
+    let track = g.w.rect_of(player_id(row).child("track"))
+    if track is .Some(r) { g.tap(r.x+r.w*0.5,r.y+r.h/2.0) }
+    let _ = g.settle(pipes, WAIT_MS)
+    let position = Native.voice_position()
+    p.check("recorded_voice_seek","native",!g.app.voice.playing && position>850 && position<1200,"$position ms")
+    p.check("recorded_waveform_ready","native",g.app.voice.recorded_peaks.len()==BARS,"")
+    let chip = player_id(row).child("speed")
+    let cycle = true
+    for rate in [150u64,200,100] {
+        let hit = g.click(chip)
+        let _ = g.settle(pipes,WAIT_MS)
+        cycle = cycle && hit && g.app.voice.speed==rate && !g.app.voice.playing
+    }
+    p.check("playback_speed_cycles_without_playing","scene",cycle,"")
+    let _ = g.click(button)
+    g.run_for(pipes,180)
+    p.check("recorded_voice_resumes","native",g.app.voice.playing && g.app.voice.position_ms > position,"")
+    let done = g.wait(pipes,1900,{ s => !s.voice.playing })
+    p.check("recorded_voice_ends_at_its_own_length","native",done && g.app.voice.position_ms==0,"")
+    // Switch back to the sample. It has a different file and a supplied transcript.
+    let sample: u64 = 0
+    for v in g.app.threads[i].rows { if v.kind=="voice" && v.attachment.is_empty() { sample=v.id } }
+    g.app.act(.VoiceSeek { message:sample, ms:8000 })
+    g.app.act(.Voice(sample))
+    g.run_for(pipes,260)
+    p.check("switch_back_to_fixture_audio","native",g.app.voice.playing && g.app.voice.position_ms>8000 && g.app.voice.recorded_peaks.is_empty(),"")
+    g.app.act(.Voice(sample))
+    let _ = g.settle(pipes, WAIT_MS)
+}
+
+// Reactions, quotes, pins and edits
+
+priv fn Stage.bubble_id(g: Stage, id: u64) -> ui.Id {
+    let .Some(i) = g.app.thread_at(g.app.open) else { return ui.key("none") }
+    log_id().index(g.app.threads[i].row_of(id) ?? 99999).child("m").child("b")
+}
+
+/// Rests the pointer on a message, then presses one of the two buttons that appear beside it.
+priv fn Stage.press_beside(mut g: Stage, pipes: Pipes, id: u64, button: str) -> bool needs { ui.WindowHost, Native, Clips } {
+    let line = g.bubble_id(id).child("line")
+    let .Some(r) = g.w.rect_of(line.child("in")) else { return false }
+    g.w.input(mut g.app, ui.Input.Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+    let _ = g.settle(pipes, WAIT_MS)
+    let hit = g.click(line.child("more_at").child(button))
+    let _ = g.settle(pipes, WAIT_MS)
+    hit
+}
+
+priv fn Stage.message_item(mut g: Stage, pipes: Pipes, id: u64, name: str) -> bool needs { ui.WindowHost, Native, Clips } {
+    let open = g.press_beside(pipes, id, "more") && g.app.menu.name == "message" && g.app.menu.id == id
+    let hit = open && g.click(pop_id().child(name))
+    let _ = g.settle(pipes, WAIT_MS)
+    hit
+}
+
+priv fn Probe.message(p: Probe, chat: u64, id: u64) -> WireMessage needs { std.os.Libc } {
+    for m in p.ask(WireRequest { op: "messages", chat, limit: 100 }).messages { if m.id == id { return m.clone() } }
+    WireMessage { id: 0, chat, ts: 0, kind: "", body: "missing", mine: false, sender: "", duration: 0 }
+}
+
+priv fn Stage.last_id(g: Stage) -> u64 {
+    let .Some(i) = g.app.thread_at(g.app.open) else { return 0 }
+    let n = g.app.threads[i].rows.len()
+    if n == 0 { 0 } else { g.app.threads[i].rows[n - 1].id }
+}
+
+priv fn Stage.say_native(mut g: Stage, pipes: Pipes, text: str) -> u64 needs { ui.WindowHost, Native, Clips } {
+    Native.probe_type(text)
+    let _ = g.settle(pipes, WAIT_MS)
+    Native.probe_key(RETURN, 0)
+    let _ = g.wait(pipes, WAIT_MS, { s => s.last_in(s.open) == text })
+    let _ = g.settle(pipes, WAIT_MS)
+    g.last_id()
+}
+
+priv fn messaging(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    g.app.act(.Filter(.All))
+    g.go(pipes, 1)
+    g.empty_composer(pipes)
+    let mine = g.say_native(pipes, "Levo o vinho")
+    let bar = ui.key("root").child("reactions").child("bar").child("quick")
+
+    // Reactions
+    // A narrow window has no room for the second button, so the menu's own row is used.
+    let place = if g.app.main_w() >= 440.0 { "react" } else { "message" }
+    let face = g.press_beside(pipes, mine, if place == "react" { "react" } else { "more" })
+    p.look_over(g, "react")
+    let heart = face && g.app.menu.name == place && g.click(bar.index(1))
+    let _ = g.wait(pipes, WAIT_MS, { s => if s.message(1, mine) is .Some(m) { m.reaction == "❤️" } else { false } })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("react_button_saves_a_reaction", "engine", heart && p.message(1, mine).reaction == "❤️" && !g.app.menu.up(), "${p.message(1, mine).reaction} ${g.app.menu.name}")
+    let pill = g.bubble_id(mine).child("reacted").child("pill")
+    p.check("reaction_shows_whole_in_the_conversation", "scene", g.in_view(g.w.rect_of(pill)), "")
+    let card = g.click(pill)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "reacted")
+    let off = card && g.app.menu.name == "reacted" && g.click(pop_id().child("off"))
+    let _ = g.wait(pipes, WAIT_MS, { s => if s.message(1, mine) is .Some(m) { m.reaction.is_empty() } else { false } })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("pressing_the_reaction_takes_it_off", "engine", off && p.message(1, mine).reaction.is_empty() && !g.app.menu.up() && g.w.rect_of(pill) is .None, p.message(1, mine).reaction)
+    let open = g.press_beside(pipes, mine, "more")
+    let more = open && g.click(bar.child("more"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "all_reactions")
+    let fire = more && g.app.menu.name == "message" && g.click(ui.key("root").child("reactions").child("bar").child("rest").index(7))
+    let _ = g.wait(pipes, WAIT_MS, { s => if s.message(1, mine) is .Some(m) { !m.reaction.is_empty() } else { false } })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("more_reactions_open_in_the_menu", "engine", fire && p.message(1, mine).reaction == "🔥", p.message(1, mine).reaction)
+
+    // Edits
+    Native.probe_type("rascunho")
+    let _ = g.settle(pipes, WAIT_MS)
+    let quiet = g.top_of(mine)
+    let sheet = g.message_item(pipes, mine, "editMessage")
+    let body = page_id("editMessage")
+    p.check("edit_opens_with_the_words_and_the_keyboard", "native", sheet && g.placed == EDITOR && Native.composer_focused() == 1 && composer_text(EDITOR) == "Levo o vinho", "${g.app.menu.name} placed ${g.placed} focus ${Native.composer_focused()} '${composer_text(EDITOR)}'")
+    Native.probe_type(" e o queijo")
+    let _ = Native.probe_paste("\npara seis")
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "edit")
+    let button = g.w.rect_of(body.child("buttons").child("save"))
+    let shell = g.w.rect_of(card_id()) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let fits = if button is .Some(r) { r.y + r.h <= shell.y + shell.h && shell.y >= 0.0 && shell.y + shell.h <= g.app.h } else { false }
+    p.check("edit_sheet_grows_with_its_words_and_nothing_behind_it_moves", "scene", fits && (g.top_of(mine) - quiet).abs() < 1.0, "message from $quiet to ${g.top_of(mine)}")
+    let saved = g.click(body.child("buttons").child("save"))
+    let _ = g.wait(pipes, WAIT_MS, { s => !s.menu.up() })
+    let _ = g.settle(pipes, WAIT_MS)
+    let kept = p.message(1, mine)
+    p.check("save_button_edits_the_message", "engine", saved && kept.body == "Levo o vinho e o queijo\npara seis" && kept.edited_at > 0 && !g.app.menu.up(), "${kept.body} ${g.app.menu.name} ${g.app.menu.detail}")
+    p.check("editing_leaves_the_draft_alone", "native", g.placed == 1 && composer_text(1) == "rascunho" && g.app.draft(1) == "rascunho" && Native.composer_focused() == 1 && composer_text(EDITOR).is_empty(), "${g.placed} '${composer_text(1)}' '${g.app.draft(1)}'")
+    let _ = g.message_item(pipes, mine, "editMessage")
+    Native.probe_key(BACKSPACE, CMD)
+    Native.probe_type("e um doce")
+    let _ = g.settle(pipes, WAIT_MS)
+    Native.probe_key(RETURN, 0)
+    let _ = g.wait(pipes, WAIT_MS, { s => !s.menu.up() })
+    let _ = g.settle(pipes, WAIT_MS)
+    let again = p.message(1, mine).body
+    p.check("return_saves_an_edit", "engine", again.ends_with("\ne um doce") && !g.app.menu.up() && p.copies(1, "rascunho") == 0, again)
+    let _ = g.message_item(pipes, mine, "editMessage")
+    Native.probe_type(" nunca")
+    let _ = g.settle(pipes, WAIT_MS)
+    Native.probe_key(0x1B, 0)
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("escape_drops_an_edit", "native", !g.app.menu.up() && p.message(1, mine).body == again && g.placed == 1 && composer_text(EDITOR).is_empty(), "${g.app.menu.name} ${p.message(1, mine).body}")
+    g.empty_composer(pipes)
+
+    // Pins
+    let row = g.message_item(pipes, mine, "pinMenu")
+    p.look_over(g, "pin_menu")
+    let week = row && g.app.menu.name == "pinMenu" && g.click(pop_id().child("pin7"))
+    let _ = g.wait(pipes, WAIT_MS, { s => !s.pins_of(1).is_empty() })
+    let _ = g.settle(pipes, WAIT_MS)
+    let until = p.message(1, mine).pinned_until
+    let now = g.app.now.to_u64()
+    p.check("pin_menu_pins_for_a_week", "engine", week && until > now + 604_700 && until <= now + 604_900, "$until at $now")
+    let strip = ui.key("root").child("cols").child("main").child("pinned")
+    let tall = g.app.h >= 480.0
+    p.check("pinned_bar_shows_only_where_there_is_room", "scene", (g.w.rect_of(strip) is .Some(_)) == tall && g.reply_fits(), "")
+    p.look_over(g, "pinned")
+
+    // Quotes. The message answered is far enough up to leave the view.
+    let .Some(at) = g.app.thread_at(1) else { return }
+    let n = g.app.threads[at].rows.len()
+    let first = g.app.threads[at].rows[n - std.num.min(n, 30)].id
+    g.app.act(.Menu { name: "goto", chat: 1, id: first })
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    let answer = g.message_item(pipes, first, "reply")
+    let to = reply_id().child("answering")
+    p.check("reply_shows_what_it_answers_and_takes_the_keyboard", "native", answer && g.w.rect_of(to) is .Some(_) && Native.composer_focused() == 1 && g.reply_fits(), "${g.app.menu.name}")
+    p.look_over(g, "answering")
+    let _ = g.click(to.child("cancel"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("cancelled_reply_leaves_no_strip", "scene", g.w.rect_of(to) is .None && g.app.reply_id(1) == 0, "")
+    let _ = g.message_item(pipes, first, "reply")
+    let said = g.say_native(pipes, "Respondendo daqui")
+    let sent = p.message(1, said)
+    p.check("reply_carries_the_message_it_answers", "engine", sent.reply_to == first && !sent.quote.is_empty() && g.w.rect_of(to) is .None, "${sent.reply_to} expected $first")
+    let _ = g.app.act(.ToLatest)
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "quote")
+    let away = !g.in_view(g.message_rect(first))
+    let jump = g.click(g.bubble_id(said).child("line").child("in").child("quote"))
+    let _ = g.settle(pipes, WAIT_MS)
+    g.run_for(pipes, 400)
+    p.check("pressing_a_quote_goes_to_its_source", "scene", away && jump && g.in_view(g.message_rect(first)), "away $away, jump $jump")
+    if tall {
+        let gone = !g.in_view(g.message_rect(mine))
+        let go = g.click(strip.child("go"))
+        let _ = g.settle(pipes, WAIT_MS)
+        g.run_for(pipes, 400)
+        p.check("pressing_the_pinned_bar_goes_to_the_pin", "scene", gone && go && g.in_view(g.message_rect(mine)), "gone $gone, go $go")
+        let list = g.click(strip.child("all"))
+        let _ = g.wait(pipes, WAIT_MS, { s => !s.collection.items.is_empty() })
+        let _ = g.settle(pipes, WAIT_MS)
+        p.look_over(g, "pins_page")
+        let entry = g.w.rect_of(page_id("pinsHere").child("items").child("entry$mine")) is .Some(_)
+        p.check("pinned_bar_lists_the_pins", "scene", list && entry && g.app.menu.name == "pinsHere", g.app.menu.name)
+        g.close_panel(pipes)
+    }
+    g.app.act(.ToLatest)
+    let _ = g.settle(pipes, WAIT_MS)
+    let un = g.message_item(pipes, mine, "unpinMessage")
+    let _ = g.wait(pipes, WAIT_MS, { s => s.pins_of(1).is_empty() })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("unpin_removes_the_bar", "engine", un && p.message(1, mine).pinned_until == 0 && g.w.rect_of(strip) is .None, "${p.message(1, mine).pinned_until}")
+
+    // Names
+    // The layout check does not know a sheet covers the chat, so nothing to press is left behind it.
+    g.app.act(.Menu { name: "goto", chat: 1, id: first })
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    let who = g.click(ui.key("root").child("cols").child("main").child("header").child("who"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "contact")
+    let was = p.stored(1).title
+    // A short window scrolls to the row.
+    if g.w.rect_of(card_id().child("bodycontact")) is .Some(r) { if r.h < 400.0 { g.w.input(mut g.app, .Wheel { x: r.x + 120.0, y: r.y + 90.0, dy: 200.0, precise: true }) } }
+    let _ = g.settle(pipes, WAIT_MS)
+    let field = who && g.click(page_id("contact").child("g0").child("rename"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "rename")
+    g.scene_key(.Char { ch: 0x61 }, ui.Mods { cmd: true })
+    g.w.input(mut g.app, ui.Input.Commit { text: "Mari da Praia" })
+    let _ = g.settle(pipes, WAIT_MS)
+    let ok = field && g.click(page_id("rename").child("buttons").child("save"))
+    let _ = g.wait(pipes, WAIT_MS, { s => s.menu.name != "rename" })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("rename_saves_and_returns_to_the_contact", "engine", ok && p.stored(1).title == "Mari da Praia" && g.app.menu.name == "contact", "${p.stored(1).title}, was $was, page ${g.app.menu.name} ${g.app.menu.detail}")
+    g.close_panel(pipes)
+}
+
+/// Every chat at once. `qa/all_chats.py` makes the archive for it and reads the file afterwards.
+priv fn sweep_part(name: str) -> ui.Id { page_id(name).child("buttons") }
+
+/// From the open chat to one of the three pages, by clicks only.
+priv fn Stage.open_sweep(mut g: Stage, pipes: Pipes, name: str) -> bool needs { ui.WindowHost, Native, Clips } {
+    if g.app.menu.name != "chats" {
+        let _ = g.click(ui.key("root").child("owner").child("profile"))
+        let _ = g.settle(pipes, WAIT_MS)
+        let _ = g.click(pop_id().child("settings"))
+        let _ = g.settle(pipes, WAIT_MS)
+        let _ = g.seek_row(pipes, "settings", "chats")
+    }
+    g.seek_row(pipes, "chats", name) && g.app.menu.name == name
+}
+
+/// Scrolls `page` until the row `name` can be pressed, and presses it.
+priv fn Stage.seek_row(mut g: Stage, pipes: Pipes, page: str, name: str) -> bool needs { ui.WindowHost, Native, Clips } {
+    for _ in 0..12 {
+        for k in 0..12 {
+            let row = page_id(page).child("g$k").child(name)
+            if g.in_card(row) { let hit = g.click(row); let _ = g.settle(pipes, WAIT_MS); return hit }
+        }
+        if g.w.rect_of(card_id()) is .Some(r) { g.w.input(mut g.app, .Wheel { x: r.x + 120.0, y: r.y + 150.0, dy: 90.0, precise: true }) }
+        let _ = g.turn(pipes, 5)
+    }
+    false
+}
+
+/// All of `id` is inside the sheet, where it can be pressed.
+priv fn Stage.in_card(g: Stage, id: ui.Id) -> bool {
+    let (.Some(r), .Some(c)) = (g.w.rect_of(id), g.w.rect_of(card_id())) else { return false }
+    r.h > 0.0 && r.y >= c.y + 56.0 && r.y + r.h <= c.y + c.h
+}
+
+priv fn Stage.counted(mut g: Stage, pipes: Pipes) -> bool needs { ui.WindowHost, Native, Clips } {
+    let ok = g.wait(pipes, WAIT_MS, { s => s.sweep.step is .Ready || s.sweep.step is .Failed })
+    g.run_for(pipes, SWEEP_ARM_MS + 50)
+    ok && g.app.sweep.step is .Ready
+}
+
+priv fn Stage.press_sweep(mut g: Stage, pipes: Pipes, name: str, button: str) -> bool needs { ui.WindowHost, Native, Clips } {
+    let id = sweep_part(name).child(button)
+    g.in_card(id) && g.click(id)
+}
+
+priv fn Fio.said(s: Fio) -> str { "page ${s.menu.name}, ${s.sweep.chats} chats, ${s.sweep.messages} messages, ${s.sweep.stars} stars, ${s.sweep.drafts} drafts, why ${s.sweep.why}" }
+
+/// The chats this window may show the inside of.
+priv fn Fio.reachable(s: Fio) -> u64 {
+    let n: u64 = 0
+    for c in s.chats { if !c.locked && !c.restricted { n += 1 } }
+    n
+}
+
+/// No voice message on screen, whose controls the layout check would find behind the sheet.
+priv const HERE: u64 = 6
+
+priv fn sweeping_all(mut p: Probe, mut g: Stage, pipes: Pipes, lost: bool) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    g.app.memory.on = true
+    let _ = g.wait(pipes, WAIT_MS, { s => !s.memory.store.is_empty() })
+    let _ = g.settle(pipes, WAIT_MS)
+    g.go(pipes, HERE)
+    let all = g.app.reachable()
+    let hidden = g.app.chats.len() - all
+
+    // Archive: look, leave, then do it.
+    let opened = g.open_sweep(pipes, "archiveAll")
+    let ready = g.counted(pipes)
+    p.look_over(g, "sweep_archive")
+    p.check("sweep_archive_counts_before_anything", "engine", opened && ready && g.app.sweep.chats == all && g.in_card(sweep_part("archiveAll").child("confirm")) && !p.stored(HERE).archived, "opened $opened, $all here, ${g.app.said()}")
+    let left = g.press_sweep(pipes, "archiveAll", "cancel")
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("sweep_cancel_goes_back_to_chats", "engine", left && g.app.menu.name == "chats" && !p.stored(HERE).archived, g.app.said())
+    let _ = g.open_sweep(pipes, "archiveAll")
+    let _ = g.counted(pipes)
+    let sure = g.press_sweep(pipes, "archiveAll", "confirm")
+    // What a person tries while it works.
+    g.scene_key(.Escape, ui.Mods {})
+    let _ = g.turn(pipes, 1)
+    let shut = g.w.rect_of(sweep_part("archiveAll").child("confirm")) is .None && g.w.rect_of(card_id().child("heading").child("buttons").child("back")) is .None
+    let busy = g.app.sweep.step is .Working
+    if busy { p.look_over(g, "sweep_working") }
+    g.tap(4.0, 4.0)
+    let held = !busy || g.app.menu.name == "archiveAll"
+    p.check("sweep_cannot_be_left_while_it_works", "scene", sure && held && (shut || !busy), "working $busy, buttons gone $shut, ${g.app.said()}")
+    let _ = g.wait(pipes, WAIT_MS, { s => s.archive_count() == all })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("sweep_archives_every_chat", "engine", g.app.archive_count() == all && p.stored(HERE).archived && g.app.menu.name == "chats", "${g.app.archive_count()} of $all, ${g.app.said()}")
+    let _ = g.open_sweep(pipes, "archiveAll")
+    let _ = g.counted(pipes)
+    p.look_over(g, "sweep_nothing")
+    p.check("sweep_with_nothing_to_do_has_no_confirm", "scene", g.app.sweep.chats == 0 && g.w.rect_of(sweep_part("archiveAll").child("confirm")) is .None, g.app.said())
+    g.close_panel(pipes)
+
+    // Clear, with words still being typed and another client writing meanwhile.
+    g.go(pipes, HERE)
+    g.empty_composer(pipes)
+    Native.probe_type("half a thought")
+    let _ = g.turn(pipes, 1)
+    let _ = g.open_sweep(pipes, "clearAll")
+    let _ = g.counted(pipes)
+    let drafts = g.app.sweep.drafts
+    p.look_over(g, "sweep_clear")
+    p.check("sweep_counts_words_typed_just_before", "engine", drafts >= 1 && g.app.sweep.messages > 0 && g.app.sweep.stars >= 1, g.app.said())
+    let messages = g.app.sweep.messages
+    let post = p.ask(WireRequest { op: "send", chat: 8, body: "sent elsewhere", revision: p.stored(8).revision })
+    let _ = g.press_sweep(pipes, "clearAll", "confirm")
+    let _ = g.wait(pipes, WAIT_MS, { s => s.sweep.again && s.sweep.step is .Ready })
+    p.look_over(g, "sweep_again")
+    p.check("sweep_refuses_numbers_that_changed", "engine", post.ok && g.app.sweep.again && g.app.sweep.messages == messages + 1 && g.app.count_in(HERE) > 0 && composer_text(HERE) == "half a thought", "sent ${post.ok} ${post.error}, was $messages, ${g.app.said()}")
+    g.run_for(pipes, SWEEP_ARM_MS + 50)
+    let _ = g.press_sweep(pipes, "clearAll", "confirm")
+    if lost {
+        let _ = g.wait(pipes, 40_000, { s => s.sweep.step is .Unsure })
+        g.run_for(pipes, 700)
+        p.look_over(g, "sweep_unsure")
+        p.check("sweep_lost_answer_waits_for_a_person", "engine", g.app.sweep.step is .Unsure && g.app.menu.name == "clearAll", g.app.said())
+        let _ = g.press_sweep(pipes, "clearAll", "confirm")
+    }
+    let _ = g.wait(pipes, WAIT_MS, { s => s.menu.name == "chats" })
+    let _ = g.settle(pipes, WAIT_MS)
+    let _ = g.wait(pipes, WAIT_MS, { s => s.count_in(HERE) == 0 && s.draft(HERE).is_empty() })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("sweep_clears_every_chat_and_keeps_them", "engine", g.app.menu.name == "chats" && g.app.count_in(HERE) == 0 && g.app.draft(HERE).is_empty() && g.app.reachable() == all, "${g.app.count_in(HERE)} left, draft ${g.app.draft(HERE)}, ${g.app.said()}")
+    g.close_panel(pipes)
+    p.check("sweep_empties_the_composer", "native", composer_text(HERE).is_empty(), composer_text(HERE))
+    let _ = g.open_sweep(pipes, "clearAll")
+    let _ = g.counted(pipes)
+    p.check("sweep_clear_leaves_nothing_to_clear", "engine", g.app.sweep.step is .Ready && g.app.sweep.chats == 0, g.app.said())
+    let _ = g.press_sweep(pipes, "clearAll", "cancel")
+    let _ = g.settle(pipes, WAIT_MS)
+
+    // Delete, confirmed in another window first.
+    let _ = g.open_sweep(pipes, "deleteAll")
+    let _ = g.counted(pipes)
+    p.look_over(g, "sweep_delete")
+    p.check("sweep_delete_counts_every_chat", "engine", g.app.sweep.chats == all, g.app.said())
+    if lost {
+        let store = g.app.store_id()
+        let seen = p.ask(WireRequest { op: "previewAll", store: store.clone(), action: "delete" })
+        let gone = p.ask(WireRequest { op: "manageAll", store, action: "delete", token: seen.token, discard_drafts: true })
+        let _ = g.press_sweep(pipes, "deleteAll", "confirm")
+        let _ = g.wait(pipes, WAIT_MS, { s => s.sweep.again && s.sweep.step is .Ready })
+        p.check("sweep_done_in_another_window_is_seen_here", "engine", gone.ok && g.app.sweep.chats == 0, "other ${gone.ok} ${gone.error}, ${g.app.said()}")
+    } else {
+        let _ = g.press_sweep(pipes, "deleteAll", "confirm")
+        let _ = g.wait(pipes, WAIT_MS, { s => s.menu.name == "chats" })
+    }
+    let _ = g.wait(pipes, WAIT_MS, { s => s.reachable() == 0 })
+    let _ = g.settle(pipes, WAIT_MS)
+    g.close_panel(pipes)
+    let open = if g.app.chat(g.app.open) is .Some(c) { !c.restricted } else { false }
+    p.look_over(g, "sweep_empty")
+    p.check("sweep_deletes_every_chat_but_the_locked", "engine", g.app.reachable() == 0 && g.app.chats.len() == hidden && !open, "${g.app.chats.len()} left of $hidden locked, open ${g.app.open}")
+}
+
+// Storage and data. `qa/storage.py` puts real files in FIO_DATA_HOME first, with one message whose file is
+// gone and one in chat 12, which it locks. It checks the figures this writes down against the folder.
+
+priv const STORAGE_LOCKED: u64 = 12
+/// The chat this probe locks while its files are on screen.
+priv const STORAGE_LOCKS: u64 = 2
+
+/// Turns the loop as the live window does until storage has its figures. The longest turn is kept.
+priv fn Stage.read_storage(mut g: Stage, mut p: Probe, pipes: Pipes, done: |Fio| -> bool) -> bool needs { ui.WindowHost, Native, Clips, Disk } {
+    let start = std.perf.now_ns()
+    loop {
+        let t = std.perf.now_ns()
+        let _ = g.turn(pipes, 2)
+        g.tend_storage(pipes)
+        p.time("storage_turn", us_since(t))
+        let settled = !g.app.storage.busy() && g.in_flight == 0 && g.app.jobs.is_empty()
+        if settled && done(g.app) { let _ = g.settle_storage(pipes, WAIT_MS); return true }
+        if std.perf.now_ns() - start > WAIT_MS * 1_000_000 { return false }
+    }
+}
+
+priv fn Stage.storage_click(mut g: Stage, pipes: Pipes, id: ui.Id) -> bool needs { ui.WindowHost, Native, Clips, Disk } {
+    let page = g.app.menu.name.clone()
+    let hit = if id == storage_back() { g.click(id) } else { g.click_in(pipes, page, id) }
+    let _ = g.settle_storage(pipes, WAIT_MS)
+    hit
+}
+
+priv fn storage_back() -> ui.Id { card_id().child("heading").child("buttons").child("back") }
+
+/// What the summary counts, for qa/storage.py to compare with the folder.
+priv fn Fio.storage_said(s: Fio) -> str {
+    let r = s.storage.report(s.chats)
+    let kinds: str = ""
+    for i in 0..4 { kinds.push("${["photos", "videos", "audio", "documents"][i]}=${r.kinds[i].count}:${r.kinds[i].bytes} ") }
+    "${kinds}missing=${r.missing} other=${r.other} archive=${s.storage.archive} store=${s.storage.store} total=${r.total} chats=${[t.chat for t in r.chats]}"
+}
+
+priv fn Fio.storage_titles(s: Fio) -> Vec<str> { [s.file_title(s.storage.files[i]) for i in s.storage.matching(s, if s.menu.name == "storageChat" { s.menu.chat } else { 0 })] }
+
+priv fn storage_pages(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, Disk, std.os.Libc } {
+    // You, Settings, Storage and data, by clicks.
+    let _ = g.click(ui.key("root").child("owner").child("profile"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let _ = g.click(pop_id().child("settings"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let start = std.perf.now_ns()
+    let opened = g.seek_row(pipes, "settings", "storage")
+    let read = g.read_storage(mut p, pipes, { s => s.storage.ready || !s.storage.error.is_empty() })
+    p.time("storage_measured", us_since(start))
+    let total = g.w.rect_of(page_id("storage").child("usage").child("top").child("total"))
+    p.check("storage_summary_counts_real_files", "native", opened && read && g.app.storage.ready && g.app.storage.error.is_empty() && total is .Some(_) && g.app.menu.name == "storage", g.app.storage_said())
+    p.look_over(g, "storage")
+    let r = g.app.storage.report(g.app.chats)
+    let named = [f.chat for f in g.app.storage.files if f.chat == STORAGE_LOCKED || f.chat == 3]
+    let shown: Vec<u64> = [g.app.storage.files[i].chat for i in g.app.storage.rows(g.app.chats, 0)]
+    p.check("storage_names_no_locked_chat", "state", !r.chats.is_empty() && !shown.contains(STORAGE_LOCKED) && ![t.chat for t in r.chats].contains(STORAGE_LOCKED) && named.is_empty(), "${named.len()} held, rows ${shown}")
+
+    // Not on this Mac, then back.
+    let lost = g.storage_click(pipes, page_id("storage").child("missing").child("open"))
+    p.check("storage_missing_row_lists_what_is_gone", "scene", lost && g.app.menu.name == "storageFiles" && g.app.storage.filter == FileFilter.Missing && g.app.storage_titles() == ["sumiu.pdf"], "${g.app.menu.name} ${g.app.storage_titles()}")
+    p.look_over(g, "storage_missing")
+    let back = g.storage_click(pipes, storage_back())
+    p.check("storage_back_returns_to_the_summary", "scene", back && g.app.menu.name == "storage" && g.app.storage.ready, g.app.menu.name)
+
+    // Photos, then a search over every file.
+    let photos = g.storage_click(pipes, page_id("storage").child("usage").child("kind0"))
+    let titles = g.app.storage_titles()
+    p.check("storage_kind_opens_its_files", "scene", photos && g.app.menu.name == "storageFiles" && titles.len() == 2 && titles.contains("praia.jpg"), "$titles")
+    let field = card_id().child("box").child("input").child("field")
+    let typed = g.click(field)
+    let _ = g.settle_storage(pipes, WAIT_MS)
+    g.w.input(mut g.app, ui.Input.Commit { text: "relatorio" })
+    let all = g.storage_click(pipes, page_id("storageFiles").child("kinds").child("k1"))
+    p.check("storage_search_finds_files_by_name", "scene", typed && all && g.app.menu.field.value == "relatorio" && g.app.storage_titles().len() == 2, "${g.app.menu.field.value} ${g.app.storage_titles()}")
+    p.look_over(g, "storage_search")
+    let _ = g.storage_click(pipes, storage_back())
+    let _ = g.storage_click(pipes, storage_back())
+    p.check("storage_back_reaches_settings_and_forgets", "state", g.app.menu.name == "settings" && !g.app.storage.on && g.app.storage.files.is_empty(), "${g.app.menu.name} on ${g.app.storage.on} ${g.app.storage.files.len()} files")
+
+    // A lock from elsewhere while the page is up.
+    let _ = g.seek_row(pipes, "settings", "storage")
+    let _ = g.read_storage(mut p, pipes, { s => s.storage.ready })
+    let before = g.app.storage.report(g.app.chats)
+    let had = [f.bytes for f in g.app.storage.files if f.chat == STORAGE_LOCKS && f.here]
+    let bytes: u64 = 0
+    for b in had { bytes += b }
+    let locked = p.ask(WireRequest { op: "manage", action: "lock", chat: STORAGE_LOCKS, revision: p.stored(STORAGE_LOCKS).revision, store: g.app.store_id() })
+    let gone = g.read_storage(mut p, pipes, { s => [f.chat for f in s.storage.files if f.chat == STORAGE_LOCKS].is_empty() && s.storage.ready })
+    let after = g.app.storage.report(g.app.chats)
+    p.check("storage_lock_elsewhere_hides_its_files", "engine", locked.ok && had.len() > 0 && gone && after.files.bytes + after.other == before.files.bytes + before.other && after.other == before.other + bytes && after.files.count + had.len() == before.files.count, "lock ${locked.ok} ${locked.error}, ${had.len()} files, ${g.app.storage_said()}")
+
+    // A chat's files, then one of them in its chat.
+    let chats = g.storage_click(pipes, page_id("storage").child("g0").child("storageChats"))
+    let top = if after.chats.is_empty() { 0 } else { after.chats[0].chat }
+    let chat = g.storage_click(pipes, page_id("storageChats").child("chats").child("chat$top"))
+    let first = g.app.storage.matching(g.app, top)
+    let id = if first.is_empty() { 0 } else { g.app.storage.files[first[0]].id }
+    p.look_over(g, "storage_chat")
+    let open = g.storage_click(pipes, page_id("storageChat").child("files").child("file$id"))
+    p.check("storage_file_opens_its_message", "scene", chats && chat && open && !g.app.menu.up() && g.app.open == top && g.app.picked() == id && !g.app.storage.on, "chat $top, message $id, open ${g.app.open}, selected ${g.app.picked()}, page ${g.app.menu.name}")
+}

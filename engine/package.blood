@@ -1,0 +1,10 @@
+Package {
+    name: "fiod"
+    version: "0.3.0"
+    entry: "fiod.main"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock]
+    ffi: Ffi {
+        symbols: ["sqlite3_*", "memcpy"]
+        common: Link { libs: ["sqlite3"] }
+    }
+}

@@ -1,0 +1,653 @@
+namespace desktop
+
+priv fn some_chat(id: u64, title: str, kind: str, unread: u64) -> WireChat {
+    WireChat { id, title: title.clone(), kind: kind.clone(), unread, restricted: false, has_gap: false, revision: 1, preview: "p", ts: 1_798_440_000 - id }
+}
+
+priv fn row(id: u64, chat: u64, body: str, mine: bool) -> WireMessage {
+    WireMessage { id, chat, sender: if mine { "You" } else { "Marina Costa" }, body: body.clone(), kind: "text", ts: 1_798_440_000 + id, mine, duration: 0 }
+}
+
+priv fn rows(from: u64, to: u64, chat: u64) -> Vec<WireMessage> { [row(id, chat, "m$id", false) for id in from..to] }
+
+priv fn answer(mut s: Fio, ticket: Ticket, move result: WireResult) { s.apply(Done { ticket, result: move result }) }
+
+priv fn good() -> WireResult { WireResult { ok: true } }
+
+/// Four chats, with chat 1 open on messages 10 to 19 at revision 5 and nothing left to ask.
+priv fn at_home() -> Fio {
+    let s = Fio.new(look_of(1, false))
+    let chats: Vec<WireChat> = [some_chat(1, "Marina Costa", "direct", 0), some_chat(2, "Lisbon weekend", "group", 3), some_chat(5, "Marina Costa", "direct", 0), some_chat(6, "Nora", "direct", 1)]
+    chats.push(WireChat { restricted: true, ..some_chat(3, "Dr. Ingrid Solberg", "direct", 0) })
+    answer(mut s, .Chats, WireResult { chats: move chats, ..good() })
+    answer(mut s, .Latest { chat: 1 }, WireResult { messages: rows(10, 20, 1), revision: 5, ..good() })
+    s.jobs.clear()
+    s.acts.clear()
+    s
+}
+
+/// The text of every send waiting to go out.
+priv fn sends(s: Fio) -> Vec<str> {
+    let out: Vec<str> = []
+    for j in s.jobs { if j.request.op == "send" { out.push(j.request.body.clone()) } }
+    out
+}
+
+priv fn thread(s: Fio, chat: u64) -> u64 { s.thread_at(chat) ?? 9999 }
+
+priv fn listed(s: Fio) -> Vec<u64> { [s.chats[i].id for i in s.order()] }
+
+test "opens the first chat and no other" {
+    let s = at_home()
+    assert s.open == 1
+    assert s.threads.len() == 1
+    assert s.threads[0].rows.len() == 10
+}
+
+test "read only acknowledges messages visible before the latest arrival" {
+    let s = at_home()
+    s.chats[0].unread = 1
+    s.help = true
+    s.tend()
+    assert s.chats[0].unread == 1
+    s.help = false
+    s.chats[0].revision = 6
+    s.tend()
+    assert s.chats[0].unread == 1
+    for j in s.jobs { assert j.request.op != "read" }
+    answer(mut s, .Newer { chat: 1, after: 19 }, WireResult { messages: rows(20, 21, 1), revision: 6, ..good() })
+    s.tend()
+    assert s.chats[0].unread == 0
+    let reads = [j.request.revision for j in s.jobs if j.request.op == "read"]
+    assert reads == [6]
+}
+
+priv fn asked(s: Fio, op: str) -> u64 {
+    let n: u64 = 0
+    for j in s.jobs { if j.request.op == op { n += 1 } }
+    n
+}
+
+/// Runs `turns` turns a millisecond apart, answering every request for messages or reads with `error`.
+priv fn refuse(mut s: Fio, turns: u64, error: str) -> u64 {
+    let n: u64 = 0
+    for _ in 0..turns {
+        s.ms += 1
+        s.tend()
+        for j in std.mem.take(mut s.jobs) {
+            if j.request.op != "messages" && j.request.op != "read" { continue }
+            n += 1
+            answer(mut s, j.ticket, WireResult { error: error.clone() })
+            // The next chat list still counts it.
+            if j.request.op == "read" { s.chats[0].unread = 1 }
+        }
+    }
+    n
+}
+
+test "a new message the list tells of is fetched once, shown and then read" {
+    let s = at_home()
+    s.ms = 10
+    let next = s.chats.clone()
+    next[0].unread = 1
+    next[0].revision = 6
+    answer(mut s, .Chats, WireResult { chats: next.clone(), ..good() })
+    answer(mut s, .Chats, WireResult { chats: move next, ..good() })
+    s.tend()
+    s.tend()
+    assert asked(s, "messages") == 1 && asked(s, "read") == 0
+    answer(mut s, .Newer { chat: 1, after: 19 }, WireResult { messages: rows(20, 21, 1), revision: 6, ..good() })
+    s.tend()
+    s.tend()
+    assert s.threads[0].rows.len() == 11 && s.chats[0].unread == 0
+    assert asked(s, "messages") == 1 && asked(s, "read") == 1
+}
+
+test "a refused page or read waits before it is asked again" {
+    for op in ["newer", "read", "older"] {
+        let s = at_home()
+        s.ms = 10
+        if op == "older" { s.threads[0].has_older = true } else {
+            s.chats[0].unread = 1
+            s.chats[0].revision = if op == "newer" { 6 } else { 5 }
+        }
+        if op == "newer" { s.threads[0].retry_ms = 1 }
+        assert refuse(mut s, RETRY_MS, "bad_response") == 1
+        assert refuse(mut s, RETRY_MS, "bad_response") == 1
+    }
+}
+
+test "a read that raced an arrival goes out again once the arrival is here" {
+    let s = at_home()
+    s.ms = 10
+    s.chats[0].unread = 1
+    s.chats[0].revision = 5
+    s.tend()
+    assert asked(s, "read") == 1
+    s.jobs.clear()
+    answer(mut s, .Read { chat: 1 }, WireResult { error: "stale" })
+    let next = s.chats.clone()
+    next[0].unread = 2
+    next[0].revision = 6
+    answer(mut s, .Chats, WireResult { chats: move next, ..good() })
+    s.tend()
+    assert asked(s, "read") == 0 && asked(s, "messages") == 1
+    answer(mut s, .Newer { chat: 1, after: 19 }, WireResult { messages: rows(20, 21, 1), revision: 6, ..good() })
+    s.tend()
+    assert asked(s, "read") == 1
+}
+
+test "a second Return while a send is out does nothing" {
+    let s = at_home()
+    s.set_draft(1, "até já")
+    s.act(.Send)
+    s.act(.Send)
+    assert sends(s) == ["até já"]
+}
+
+test "a sent message leaves only what was typed after it" {
+    let s = at_home()
+    s.set_draft(1, "first")
+    s.act(.Send)
+    s.set_draft(1, "first and more ")
+    answer(mut s, .Send { chat: 1 }, WireResult { id: 20, revision: 6, ..good() })
+    assert s.draft(1) == " and more "
+    assert s.threads[0].sending is .None
+    assert sends(s).len() == 1
+}
+
+test "a stale send keeps the text and is not sent again" {
+    let s = at_home()
+    s.set_draft(1, "yes")
+    s.act(.Send)
+    s.jobs.clear()
+    answer(mut s, .Send { chat: 1 }, WireResult { error: "stale" })
+    answer(mut s, .Newer { chat: 1, after: 19 }, WireResult { messages: [row(20, 1, "wait", false)], revision: 6, ..good() })
+    assert s.draft(1) == "yes"
+    assert sends(s).is_empty()
+    assert !s.threads[0].notice.is_empty()
+    s.act(.Send)
+    assert sends(s) == ["yes"]
+    assert s.jobs[s.jobs.len() - 1].request.revision == 6
+}
+
+test "an unanswered send is looked for and never repeated" {
+    for arrived in [true, false] {
+        let s = at_home()
+        s.set_draft(1, "yes")
+        s.act(.Send)
+        s.jobs.clear()
+        answer(mut s, .Send { chat: 1 }, WireResult { error: "offline" })
+        assert s.draft(1) == "yes"
+        let found: Vec<WireMessage> = if arrived { [row(20, 1, "yes", true)] } else { [] }
+        answer(mut s, .Newer { chat: 1, after: 19 }, WireResult { messages: move found, revision: if arrived { 6 } else { 5 }, ..good() })
+        assert sends(s).is_empty()
+        assert s.threads[0].sending is .None
+        assert s.draft(1).is_empty() == arrived
+        assert s.threads[0].notice.is_empty() == arrived
+    }
+}
+
+test "an older identical message is not taken for the lost one" {
+    let s = at_home()
+    answer(mut s, .Newer { chat: 1, after: 19 }, WireResult { messages: [row(20, 1, "ok", true)], revision: 6, ..good() })
+    s.set_draft(1, "ok")
+    s.act(.Send)
+    answer(mut s, .Send { chat: 1 }, WireResult { error: "bad_response" })
+    answer(mut s, .Newer { chat: 1, after: 20 }, WireResult { revision: 6, ..good() })
+    assert s.draft(1) == "ok"
+    assert !s.threads[0].notice.is_empty()
+}
+
+test "sending offline or too much text keeps it" {
+    let s = at_home()
+    s.link = .Offline
+    s.set_draft(1, "later")
+    s.act(.Send)
+    assert sends(s).is_empty() && s.draft(1) == "later" && !s.threads[0].notice.is_empty()
+    s.link = .Online
+    let long: str = ""
+    for _ in 0..4001 { long.push("a") }
+    s.set_draft(1, long)
+    s.act(.Send)
+    assert sends(s).is_empty() && s.draft(1).len() == 4001
+}
+
+test "replies for one chat never move another" {
+    let s = at_home()
+    s.set_draft(1, "yes")
+    s.act(.Send)
+    s.act(.Open(2))
+    answer(mut s, .Latest { chat: 2 }, WireResult { messages: rows(100, 160, 2), revision: 1, ..good() })
+    let i = thread(s, 2)
+    s.act(.Wheel(-500.0))
+    let at = s.threads[i].list.offset()
+    answer(mut s, .Send { chat: 1 }, WireResult { error: "stale" })
+    answer(mut s, .Approve { chat: 1, id: 7 }, good())
+    answer(mut s, .Drafts { chat: 1 }, WireResult { drafts: [WireDraft { id: 7, chat: 1, agent: "Research", body: "hi", revision: 5 }], ..good() })
+    assert s.open == 2
+    assert s.threads[i].list.offset() == at
+    assert s.proposal() is .None
+}
+
+test "a page for rows that were replaced is dropped" {
+    let s = at_home()
+    answer(mut s, .Older { chat: 1, before: 999 }, WireResult { messages: rows(1, 5, 1), ..good() })
+    assert s.threads[0].rows[0].id == 10
+    answer(mut s, .Older { chat: 1, before: 10 }, WireResult { messages: rows(5, 10, 1), ..good() })
+    assert s.threads[0].rows[0].id == 5
+    assert s.threads[0].rows.len() == 15
+}
+
+test "adding a suggestion happens once until it is undone" {
+    let s = at_home()
+    answer(mut s, .Drafts { chat: 1 }, WireResult { drafts: [WireDraft { id: 7, chat: 1, agent: "Research", body: "The 19:40 gets in at 22:52.", revision: 5 }], ..good() })
+    s.set_draft(1, "So: ")
+    s.act(.ProposalInsert)
+    s.set_draft(1, "So: The 19:40 gets in at 22:52.")
+    let once = s.acts.len()
+    s.act(.ProposalInsert)
+    assert s.acts.len() == once
+    s.set_draft(1, "So: ")
+    s.act(.ProposalInsert)
+    assert s.acts.len() > once
+    assert sends(s).is_empty()
+}
+
+test "filters list what they say" {
+    let s = at_home()
+    assert listed(s) == [1, 2, 5, 6, 3]
+    s.act(.Filter(.Unread))
+    assert listed(s) == [2, 6]
+    s.act(.Filter(.Groups))
+    assert listed(s) == [2]
+    s.act(.Filter(.Drafts))
+    assert listed(s).is_empty()
+    s.set_draft(5, "  ")
+    assert listed(s).is_empty()
+    s.set_draft(5, "olá")
+    s.chats[3].pending = 1
+    assert listed(s) == [5, 6]
+}
+
+test "a chat read under Unread stays until it is left" {
+    let s = at_home()
+    s.act(.Filter(.Unread))
+    s.act(.StepChat(1))
+    assert s.open == 2
+    s.chats[1].unread = 0
+    assert listed(s) == [2, 6]
+    s.act(.StepChat(1))
+    assert s.open == 6
+    assert listed(s) == [6]
+}
+
+test "keys do nothing in an empty filter and next unread leaves it" {
+    let s = at_home()
+    s.act(.Filter(.Drafts))
+    s.act(.StepChat(1))
+    s.act(.StepChat(-1))
+    s.act(.PickChat(0))
+    s.act(.ListWheel(200.0))
+    assert s.open == 1
+    s.act(.NextUnread)
+    assert s.open == 2
+    assert s.filter == InboxFilter.All
+}
+
+test "an empty search offers chats only when looking everywhere" {
+    let s = at_home()
+    s.act(.FindAnywhere)
+    assert s.find.people == [1, 2, 5, 6]
+    s.act(.FindHere)
+    assert s.find.people.is_empty()
+    s.act(.Escape)
+    s.find.field.set("old words")
+    s.act(.FindAnywhere)
+    assert s.find.field.value.is_empty()
+    s.act(.Escape)
+    s.act(.Open(3))
+    s.act(.FindHere)
+    assert !s.find.open
+}
+
+test "late search results are ignored" {
+    let s = at_home()
+    s.act(.FindAnywhere)
+    s.find.field.set("a")
+    s.act(.FindHere)
+    let old = s.find.gen
+    s.act(.FindAnywhere)
+    answer(mut s, .Find { gen: old, more: false }, WireResult { messages: rows(1, 4, 1), ..good() })
+    assert s.find.hits.is_empty() && s.find.busy
+}
+
+test "help lets nothing through but itself" {
+    let s = at_home()
+    s.act(.Help)
+    s.act(.Open(2))
+    s.act(.FindAnywhere)
+    assert s.open == 1 && !s.find.open
+    s.act(.Escape)
+    assert !s.help
+}
+
+test "playback follows the player" {
+    let s = at_home()
+    s.threads[0].rows[9].kind = "voice"
+    s.voice.length_ms = 23000
+    s.act(.Voice(19))
+    s.hear(true, 900)
+    assert s.voice.position_ms == 900
+    s.act(.Voice(19))
+    assert !s.voice.playing && s.voice.position_ms == 900
+    s.act(.Voice(19))
+    s.hear(false, 0)
+    assert !s.voice.playing && s.voice.position_ms == 0
+}
+
+test "accents fold and phrases are found at word starts" {
+    assert fold("JOÃO às três") == "joao as tres"
+    let text = "Meet at Café Aurora, not the aurora"
+    if find_word(text, "cafe aurora") is .Some(m) { assert text[m.from..m.to] == "Café Aurora" } else { assert false }
+    if find_word(text, "aurora café") is .Some(m) { assert text[m.from..m.to] == "Aurora" } else { assert false }
+    assert find_word(text, "urora") is .None
+}
+
+test "the search result shows the matching caption or filename and can find a late match" {
+    let m = row(7, 1, "📎 viagem.pdf", true)
+    m.caption = "Último\ncafé antes de partir"
+    let (caption, hit) = search_line(m, "cafe")
+    assert caption == "Último café antes de partir"
+    if hit is .Some(where) { assert caption[where.from..where.to] == "café" } else { assert false }
+    let (label, id) = search_line(m, "viagem")
+    assert label == m.body && id is .Some(_)
+    m.caption = ""
+    for _ in 0..100 { m.body.push("ação ") }
+    m.body.push("terraço")
+    let (long, late) = search_line(m, "terraco")
+    if late is .Some(at) { assert at.from > 400 && long[at.from..at.to] == "terraço" } else { assert false }
+}
+
+test "days are told in local time" {
+    let s = at_home()
+    // 28 December 2026, 23:30 in Lisbon and already the 29th an hour east.
+    s.now = 1_798_500_600
+    s.zone = [ZoneStep { from: std.i64.MIN, offset: 0 }]
+    assert s.clock(1_798_500_600) == "23:30"
+    assert s.same_day(1_798_500_600, 1_798_416_000)
+    s.zone = [ZoneStep { from: std.i64.MIN, offset: 3600 }]
+    assert s.clock(1_798_500_600) == "00:30"
+    assert !s.same_day(1_798_500_600, 1_798_416_000)
+    s.clock24 = false
+    assert s.clock(1_798_500_600) == "12:30 AM"
+}
+
+test "the profile menu floats independently of the inbox and returns to a preserved draft" {
+    let s = at_home()
+    s.set_draft(1, "one more thing")
+    s.act(.Menu { name: "nav", chat: 0, id: 0 })
+    assert s.menu.up() && !s.menu.modal()
+    s.act(.Open(6))
+    assert s.open == 1
+    s.act(.Menu { name: "settings", chat: 0, id: 0 })
+    assert s.menu.modal()
+    s.act(.Escape)
+    assert !s.menu.up() && s.open == 1 && s.draft(1) == "one more thing"
+}
+
+test "settings back keeps the search and every level of a deep page" {
+    let s = at_home()
+    s.act(action("settings"))
+    s.menu.field.set("conta")
+    for name in ["account", "privacy", "blocked"] { s.act(action(name)) }
+    for name in ["privacy", "account", "settings"] {
+        s.act(.Escape)
+        assert s.menu.name == name
+    }
+    assert s.menu.field.value == "conta"
+    s.act(.Escape)
+    assert !s.menu.up()
+}
+
+test "cancelling from history restores the selected list without taking its chat along" {
+    let s = at_home()
+    for name in ["settings", "history", "selectDelete"] { s.act(action(name)) }
+    s.menu.field.set("Ana")
+    s.act(.Menu { name:"pick", chat:2, id:0 })
+    assert s.menu.name == "delete" && s.menu.chat == 2 && s.menu.revision == 1
+    s.act(action("back"))
+    assert s.menu.name == "selectDelete" && s.menu.field.value == "Ana" && s.menu.chat == 0
+    s.act(.Escape)
+    s.act(.Escape)
+    assert s.menu.name == "settings" && s.jobs.is_empty()
+}
+
+test "the mute submenu returns to the same conversation and position" {
+    let s = at_home()
+    s.act(.Menu { name:"row", chat:2, id:0 })
+    s.menu.x = 280.0
+    s.menu.y = 119.0
+    s.act(action("muteMenu"))
+    s.act(.Escape)
+    assert s.menu.name == "row" && s.menu.chat == 2 && s.menu.x == 280.0 && s.menu.y == 119.0
+}
+
+test "archives, muted chats and manual unread badges are independent" {
+    let s = at_home()
+    s.chats[0].archived = true
+    s.chats[2].manual = true
+    s.chats[2].muted_until = 1_800_000_000
+    assert s.archive_count() == 1
+    assert listed(s) == [2, 5, 6, 3]
+    s.act(.Menu { name: "archive", chat: 0, id: 0 })
+    assert s.in_archives() && listed(s) == [1]
+    s.act(.Menu { name: "archive", chat: 0, id: 0 })
+    s.act(.Filter(.Unread))
+    assert listed(s) == [2, 5, 6]
+}
+
+test "deleting locally requires a second click and targets the version the person confirmed" {
+    let s = at_home()
+    s.archive_id = "sample"
+    s.act(.Menu { name:"row", chat: 2, id: 0 })
+    s.act(action("delete"))
+    assert s.menu.up() && s.jobs.is_empty()
+    s.act(.Escape)
+    assert s.jobs.is_empty()
+    s.act(.Menu { name:"row", chat: 2, id: 0 })
+    s.act(action("delete"))
+    s.chats[1].revision += 1
+    s.act(action("confirm"))
+    assert s.jobs.len() == 1
+    assert s.jobs[0].request.revision == 1
+    assert s.jobs[0].request.op == "manage" && s.jobs[0].request.action == "delete"
+    assert s.jobs[0].request.store == "sample" && s.jobs[0].request.chat == 2
+}
+
+test "selection of a duplicate contact is by chat id and posting a proposal is a separate action" {
+    let s = at_home()
+    s.set_draft(1,"Keep this")
+    s.act(.Menu { name:"message", chat:1, id:13 })
+    s.act(action("forward"))
+    assert s.menu.up() && s.jobs.is_empty()
+    s.act(.Menu { name:"pick", chat:5, id:0 })
+    assert s.open == 5 && s.draft(1) == "Keep this"
+    for j in s.jobs { assert j.request.op != "send" }
+}
+
+test "secondary windows open the requested chat and never take over the first window's resume position" {
+    let s = at_home()
+    s.memory.want = 1
+    s.memory.chat = 1
+    s.open = 0
+    s.secondary = true
+    s.launch_chat = 6
+    s.open_first()
+    assert s.open == 6 && s.memory.want == 1 && s.launch_chat == 0
+    s.show(5)
+    assert s.memory.want == 1
+}
+
+test "a create during a slow directory read is followed by one fresh read" {
+    let s = at_home()
+    s.ask_chats()
+    answer(mut s, .Create, WireResult { chat:65, ..good() })
+    s.ask_chats()
+    assert s.jobs.len() == 1
+    answer(mut s, .Chats, WireResult { chats:s.chats.clone(), ..good() })
+    assert s.asking_chats && s.jobs.len() == 2 && s.jobs[1].request.op == "directory"
+    let current = s.chats.clone()
+    current.push(some_chat(65, "New", "direct", 0))
+    answer(mut s, .Chats, WireResult { chats:move current, ..good() })
+    assert s.open == 65 && s.queue_open == 0 && !s.asking_chats
+}
+
+test "attachment preview protects a draft and retries the same file at most once per click" {
+    let s = at_home()
+    s.archive_id = "archive"
+    s.set_draft(1,"My notes")
+    s.act(.Menu { name:"attach", chat:1, id:0 })
+    s.act(action("document"))
+    assert s.menu.name == "file" && s.jobs.is_empty()
+    s.media.clip = Clip { key:"0123456789abcdef0123456789abcdef", title:"📎 Plan.pdf" }
+    s.act(action("postClip"))
+    s.act(action("postClip"))
+    s.act(.Escape)
+    assert s.jobs.len() == 1 && s.jobs[0].request.op == "attach"
+    assert s.jobs[0].request.chat == 1 && s.jobs[0].request.store == "archive"
+    assert s.menu.name == "file" && s.media.sending
+    answer(mut s,.Attach { chat:1 },WireResult { error:"bad_response" })
+    assert s.media.unsure && !s.media.sending && s.draft(1) == "My notes"
+    s.act(action("postClip"))
+    assert s.jobs.len() == 2 && s.jobs[0].request.key == s.jobs[1].request.key
+    answer(mut s,.Attach { chat:1 },good())
+    assert !s.menu.up() && !s.media.sending && s.media.clip.key.is_empty()
+    assert s.draft(1) == "My notes" && sends(s).is_empty()
+}
+
+test "one microphone click starts capture and cancelling never attaches it" {
+    let s = at_home()
+    s.act(.Menu { name:"mic", chat:1, id:0 })
+    assert s.acts.len() == 1
+    if s.acts[0] is .Media(cmd) { assert cmd == "begin" } else { assert false }
+    s.acts.clear()
+    s.act(.Escape)
+    assert !s.menu.up() && s.jobs.is_empty() && s.acts.len() == 1
+    if s.acts[0] is .Media(cmd) { assert cmd == "discard" } else { assert false }
+}
+
+test "a lock in another window retires message bodies, saved draft, search, preview and modal" {
+    let s = at_home()
+    s.set_draft(1,"Saved earlier")
+    s.drafts[0].kept = "Saved earlier"
+    s.find.hits = rows(11,13,1)
+    s.collection.items = rows(13,15,1)
+    s.act(.Menu { name:"message", chat:1, id:12 })
+    let chats = s.chats.clone()
+    chats[0].restricted = true
+    chats[0].locked = true
+    answer(mut s,.Chats, WireResult { chats:move chats, ..good() })
+    assert s.open != 1 && s.thread_at(1) is .None && s.draft_at(1) is .None
+    assert s.find.hits.is_empty() && !s.menu.up() && s.collection.items.is_empty()
+}
+
+test "a star event updates the intended message without moving the reading position" {
+    let s = at_home()
+    s.threads[0].picked = 13
+    let before = s.threads[0].list.offset()
+    let mark = WireEvent { seq:1, kind:"read", chat:1, target:4503599627370496+3+13*2+1, revision:5 }
+    s.on_management(mark)
+    s.on_management(mark)
+    assert s.threads[0].rows[3].starred && !s.threads[0].rows[4].starred
+    assert s.threads[0].picked == 13 && s.threads[0].list.offset() == before && s.jobs.is_empty()
+    s.on_management(WireEvent { target:mark.target-1, ..mark })
+    assert !s.threads[0].rows[3].starred
+}
+test "stale attachment can be sent after the new message was shown" {
+    let s = at_home()
+    s.archive_id = "archive"
+    s.chats[0].revision = 5
+    s.act(.Menu { name:"mic", chat:1, id:0 })
+    s.menu.name = "file"
+    s.media.clip = Clip { key:"0123456789abcdef0123456789abcdef", title:"🎙 4:10", ms:250100 }
+    s.chats[0].revision = 6
+    s.act(action("postClip"))
+    answer(mut s,.Attach { chat:1 },WireResult { error:"stale" })
+    s.jobs.clear()
+    s.act(action("postClip"))
+    assert s.jobs.len() == 1 && s.jobs[0].request.op == "attach"
+    assert s.jobs[0].request.revision == 6
+    assert s.jobs[0].request.duration == 250
+}
+
+
+test "the next suggestion button always has somewhere to go" {
+    let s = at_home()
+    s.chats[3].archived = true
+    s.chats[3].pending = 1
+    assert s.suggested_chats() == 1
+    s.act(.NextProposal)
+    assert s.open == 6
+}
+
+test "opening a chat marked unread shows no error while offline" {
+    let s = at_home()
+    s.archive_id = "archive"
+    s.chats[3].manual = true
+    s.link = .Offline
+    s.act(.Open(6))
+    assert !s.menu.up()
+}
+
+test "opening a marked chat leaves unread alone when automatic reading is off" {
+    let s = at_home()
+    s.archive_id = "archive"
+    s.prefs.read = false
+    s.chats[3].manual = true
+    s.act(.Open(6))
+    assert asked(s, "manage") == 0
+}
+
+
+test "escape stops recording without removing the preview" {
+    let s = at_home()
+    s.act(.Menu { name:"mic", chat:1, id:0 })
+    s.acts.clear()
+    s.media.recording = true
+    s.act(.Escape)
+    assert s.menu.name == "mic" && !s.menu.modal()
+    assert s.acts.len() == 1
+    if s.acts[0] is .Media(cmd) { assert cmd == "pauseTake" } else { assert false }
+    s.media.recording = false
+    s.media.clip = Clip { key:"0123456789abcdef0123456789abcdef", title:"🎙 0:05" }
+    s.acts.clear()
+    s.act(.Escape)
+    assert s.menu.name == "mic" && s.acts.is_empty()
+    s.act(action("close"))
+    assert !s.menu.up() && s.acts.len() == 1
+}
+
+test "attachment menu does not offer a forward that would only forward the file name" {
+    let s = at_home()
+    s.threads[0].rows[3].attachment = "0123456789abcdef0123456789abcdef"
+    s.act(.Menu { name:"message", chat:1, id:13 })
+    let open = false
+    for c in s.choices() {
+        assert c.key != "forward"
+        if c.key == "previewFile" { open = true }
+    }
+    assert open
+}
+
+test "one window changing wallpaper cannot undo another window's privacy choices" {
+    let saved = Preferences { name:"Alex", read:false, previews:false, language:"pt", theme:"light" }
+    let previous = Preferences { paper:false, language:"en", theme:"dark" }
+    saved.update_field("paper",previous)
+    assert !saved.paper && !saved.read && !saved.previews
+    assert saved.language == "pt" && saved.theme == "light"
+    saved.update_field("languageEn",previous)
+    assert saved.language == "en" && saved.theme == "light"
+    saved.update_field("autoRead",previous)
+    assert saved.read && !saved.previews
+}

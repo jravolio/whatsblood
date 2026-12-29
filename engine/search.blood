@@ -1,0 +1,72 @@
+/// Turns what a person typed into an FTS5 expression that can only ever mean literal words.
+namespace fiod
+
+/// Whether FTS5's tokenizer could find a token in `text`. Non-ASCII text may hold none (an emoji);
+/// FTS5 drops such a phrase from an implicit AND, so it needs no table of its own here.
+priv fn has_token(text: [u8]) -> bool {
+    for c in text {
+        if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128 { return true }
+    }
+    false
+}
+
+/// Appends `text` as one quoted phrase. The scan below never leaves a `"` or a control in `text`.
+priv fn push_phrase(mut out: std.bytes.Bytes, text: [u8], prefix: bool) {
+    if !has_token(text) { return }
+    if out.len() > 0 { out.push_byte(' ') }
+    out.push_byte('"')
+    out.push_bytes(text)
+    out.push_byte('"')
+    if prefix { out.push_byte('*') }
+}
+
+/// The FTS5 expression for `query`: every word must match, `"quoted text"` matches as a phrase, and
+/// the word still being typed (the last one, or an unclosed quote) matches as a prefix. Operators,
+/// column filters and `*` in `query` are ordinary punctuation. Empty when no token could match.
+pub fn fts_expression(query: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(query.len() + 16)
+    let word = std.bytes.Bytes.new()
+    let quoted = false
+    for i in 0..query.len() {
+        let c = query.byte(i)
+        if c == '"' {
+            push_phrase(mut out, word, false)
+            word.clear()
+            quoted = !quoted
+        } else if c > ' ' && c != 127 {
+            word.push_byte(c)
+        } else if quoted {
+            word.push_byte(' ')
+        } else {
+            // A trailing space ends nothing the person sees, so the last word stays a prefix.
+            let last = is_blank(query[i..])
+            push_phrase(mut out, word, last)
+            word.clear()
+            if last { return out }
+        }
+    }
+    push_phrase(mut out, word, true)
+    out
+}
+
+/// The plain ASCII letter under each accented Latin one, `.` where there is none: U+00C0 to U+024F,
+/// then U+1E00 to U+1EFF. Canonical decompositions, plus the barred and dotless letters that have
+/// none. `tests/test_fiod.py` checks every entry against Python's Unicode data.
+const LATIN: str = "aaaaaa.ceeeeiiii.nooooo.ouuuuy..aaaaaa.ceeeeiiii.nooooo.ouuuuy.yaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiii..jjkk.llllll..llnnnnnn...oooooo..rrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzz.................................oo.............uu............................aaiioouuuuuuuuuu.aaaa....ggkkoooo..j...gg..nnaa....aaaaeeeeiiiioooorrrruuuusstt..hh......aaeeooooooooyy............................"
+const LATIN_ADDITIONAL: str = "aabbbbbbccddddddddddeeeeeeeeeeffgghhhhhhhhhhiiiikkkkkkllllllllmmmmmmnnnnnnnnoooooooopppprrrrrrrrssssssssssttttttttuuuuuuuuuuvvvvwwwwwwwwwwxxxxyyzzzzzzhtwy......aaaaaaaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeiiiioooooooooooooooooooooooouuuuuuuuuuuuuuyyyyyyyy......"
+
+/// `text` as titles are compared: Unicode case folded, and Latin letters without their accents
+/// whether those came composed or as combining marks. Other scripts keep theirs, where a mark can
+/// make another letter.
+pub fn fold(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let latin = false
+    for c in text.chars() {
+        if latin && c >= 768 && c <= 879 { continue }
+        let plain: u8 = if c >= 192 && c < 592 { LATIN.byte(c.to_u64() - 192) } else if c >= 7680 && c < 7936 { LATIN_ADDITIONAL.byte(c.to_u64() - 7680) } else { '.' }
+        let folded = if plain == '.' { std.text.fold_char(c) } else { std.text.Char(plain.to_u32()) }
+        latin = folded >= 'a' && folded <= 'z'
+        let _ = out.push_scalar(folded)
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}

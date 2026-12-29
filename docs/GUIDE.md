@@ -1,0 +1,128 @@
+# Using WhatsBlood
+
+WhatsBlood is a local chat app and agent CLI built in Blood. One conversation list sits beside the open chat. Your profile floats at the foot of the list. An agent's proposed reply appears above your own draft and leaves the keyboard with you.
+
+**This build is a working offline prototype.** It starts with 100,000 synthetic messages in 64 chats. You can close WhatsApp Desktop and all browser tabs, or leave them alone. WhatsBlood does not read them. It has no WhatsApp sign-in, sync, network delivery, calls or account access. Sending in WhatsBlood appends a row to the sample archive.
+
+See the [test report](VERIFICATION.md) for platform checks and known limits. See [feature coverage](PARITY.md) for the differences from WhatsApp for Mac.
+
+## Try it on Mac
+
+On an Apple silicon Mac running macOS 15 or later, build with `./scripts/local bundle` and open `build/WhatsBlood.app`. In the unpacked kit, open `WhatsBlood.app` and keep `wblood` beside it. The app is signed ad hoc for local testing and has no Apple notarization. No login, installation or background service is required.
+
+To run `wblood` from any directory, open a terminal in the checkout or unpacked kit and run `export PATH="$PATH:$PWD"`. The launcher finds the app relative to its own location. Moving just the launcher or symlinking it into a different directory breaks that lookup.
+
+Upgrading from Fio? Finish any edits and quit the previous copy first. Then open the new app. The old `./fio` command still works. The internal file locations and `FIO_*` environment variables are unchanged. It reuses the same archive, saved editors and pending proposals. In a portable kit, use the included `wblood` executable so the CLI and app versions match.
+
+From the repository root or the unpacked kit, try a search with the app closed.
+
+```sh
+./wblood --once status
+./wblood --once chats --all
+./wblood --once search 'café aurora' --limit 3
+./wblood --once chats --query 'Marina Costa'
+./wblood --once messages --chat 1 --around 99996 --limit 3
+```
+
+A one-shot command reuses WhatsBlood if it is open. Otherwise it starts the engine just for that command, without a window. With no existing session, simultaneous one-shot calls take turns. For sustained parallel use, leave WhatsBlood open or explicitly run `./scripts/headless` from source. Stop a headless session with Control-C. Use `./scripts/window` to attach the window to that session.
+
+A bare `./wblood` command needs an active session. Use it for long-running work such as `./wblood watch --checkpoint "$HOME/.fio-travel.seq" --timeout 60`. Give each agent its own checkpoint. The [agent guide](AGENT.md) shows how to select a recipient, read a conversation, propose a reply and recover after an interrupted request.
+
+## Work without a window on Linux
+
+From a source checkout on Linux x86_64, build the Blood engine, agent CLI and synthetic archive. The launcher uses the Python 3 standard library, Linux process descriptors and private Unix sockets. On Ubuntu 24.04, install the build dependencies if needed. These commands use the distribution's Clang and LLD 18.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git make curl ca-certificates python3 libdigest-sha-perl \
+  clang-18 lld-18 libclang-rt-18-dev libsqlite3-dev
+export PATH="/usr/lib/llvm-18/bin:$PATH"
+export BLOOD_CC=/usr/bin/clang-18
+```
+
+From the repository root, build and run the sample.
+
+```sh
+./scripts/local engine cli seed
+./wblood --once status
+./wblood --once search 'bottom bell' --limit 5
+./scripts/headless
+```
+
+The last command stays in the foreground. When it prints `ready`, agents can run `./wblood search`, `./wblood messages` or `./wblood watch` from other terminals. Control-C ends the session. For occasional reads, use `--once` on its own. The Linux sample includes the searchable voice transcript. The Mac build also renders its speech file.
+
+Run `./scripts/local dist-linux` to produce `build/WhatsBlood-CLI-linux-x86_64.tar.gz` and its SHA-256 file. The packer generates a new sample and tests the extracted commands in a clean environment. See the [Linux kit guide](../README-linux.md) for use without the build toolchain.
+
+Linux keeps an independent copy under `~/.fio-offline`. There is no automatic transfer between computers. The Linux launcher has no system network sandbox. Keep it on a trusted machine with synthetic data. For details, see the [CLI guide](../cli/README.md).
+
+## Use the inbox
+
+Choose **You** at the bottom of the list to reach the other sections. The menu closes when you choose one. **Settings** lets you edit the local profile, switch appearance, turn off previews or automatic reading, and change language. WhatsBlood starts with the Mac's appearance and language. It supports Brazilian Portuguese and English. The chat text stays in its original language.
+
+- Use **+** above the list to find someone or create an empty sample conversation or group. Use **…** in the list header to filter. Right-click a conversation or use the arrow next to its time to manage it, open it in a separate window or export a text copy.
+- **Favorites** stores favorite contacts. **Starred** opens starred messages. Right-click a message to star it, reply or copy it. Forwarded text goes into the destination draft for review.
+- Pick a file with **+**, paste with ⌘V or drop a single file or picture on the composer. Review the private copy and add an optional caption before sending locally. The file limit is 256 MiB. The filename and caption together can use up to 4,000 UTF-8 bytes. Your chat draft stays separate.
+- **A short microphone click starts hands-free recording. Holding and releasing after at least one second of recorded audio sends the note locally.** While holding, slide left to discard or up to keep recording hands-free. Pause to review, resume to add more, or discard with the trash button. Click a voice note to play or pause and use the waveform to seek.
+- Click a profile photo to inspect it at a larger size, zoom and drag. In Settings, open **Storage and data** to review space used by chats and files, find missing copies and see which conversations use the most space. The inventory is read-only.
+- Calls, updates and Meta AI explain the offline limit. Communities shows local groups. Polls and events are cards in the local conversation: vote, answer or cancel your own event from the card. WhatsBlood only knows your own votes and answers. Sharing a contact inserts its name. The ticks on outgoing bubbles are illustrative and carry no delivery status.
+
+| Shortcut | Action |
+|---|---|
+| ⌘K or ⌘F | Search across conversations or only the open chat |
+| ←, →, ↑ or ↓, then Return | In the calendar of a chat search, pick a day and open its first message |
+| ↑ or ↓, then Return | Pick a search result and open it in context |
+| ⌥⌘↓ or ⌥⌘↑ | Next or previous chat |
+| ⇧⌘U | Next unread chat |
+| ⇧⌘↑ or ⌘J | First unread or latest message |
+| ⇧⌘P | Play or pause the voice note |
+| ⌥⌘I | Next chat with an agent suggestion |
+| ⇧⌘I | Insert a suggestion into your text |
+| Return or ⇧Return | Send locally or insert a line break |
+| ⌘, | Settings |
+| ⌘/ | Show all shortcuts |
+
+Try the group **Lisbon weekend** for long scrolling. Search **café aurora** to jump into older messages, or use the calendar at the end of a chat search to go to a day. The two Marina Costas have different IDs. Chat 1 includes a 23-second voice note with a searchable, supplied transcript. Chat 3 is locked and chat 4 has an explicit gap in its history.
+
+The default style is Standard. To open another version, quit the existing window first.
+
+```sh
+./scripts/window 1     # Standard
+./scripts/window 2     # Plain background
+./scripts/window 3     # Compact
+./scripts/window 4     # Larger text
+FIO_LANGUAGE=en FIO_THEME=dark ./scripts/window
+```
+
+## What stays on disk
+
+The Mac launcher copies the sample archive once to `~/Library/Application Support/Fio Offline/fio.sqlite`. It keeps sent sample messages, proposals, read state, chat flags, stars, the last open conversation and unfinished replies there. Profile preferences and private file copies live beside the database. Closing the last normal window stops the engine. A separately started headless session has its own lifetime.
+
+The archive holds up to 500 chats. Archiving only moves a chat out of the main list. Locking hides it from the agent CLI and requires the Mac owner's authentication to unlock in the interface. SQLite is unencrypted. Clearing a chat or deleting a message removes it from the interface and agent queries. **This is a soft delete.** Database rows, indexes and copied files can remain on disk. A chat-level clear or deletion can remove a saved draft with your confirmation. Never put sensitive data into this prototype.
+
+The editor saves after a short pause, on chat switches and on a clean quit. A crash can lose the last few seconds of typing. Unsaved text above 8,000 UTF-8 bytes, a conflict with another window, or a store error needs attention before quitting. Messages and proposals have a 4,000-byte limit.
+
+Agent queries cannot mark chats read, select a conversation, read unfinished human text or send replies through the CLI. This is an interface for trusted local agents. An unrestricted process under your macOS login can access your files and the private application socket. No real chat data belongs in this prototype.
+
+## Build and verify
+
+Run `BLOOD_NO_VERDICT_CACHE=1 ./scripts/local portable` on either platform. On Linux this exercises both the compiled client and the source launcher. The full test, UI, signing and distribution targets require Apple silicon and macOS.
+
+The Mac build uses the macOS command-line developer tools, Python 3, the system SQLite and Blood 0.0.25. Setup installs the pinned compiler under this checkout and verifies the download. The first build needs internet access to obtain the compiler and dependencies. The packaged app needs no downloads.
+
+```sh
+./scripts/local bundle
+BLOOD_NO_VERDICT_CACHE=1 ./scripts/local test
+./scripts/local bench
+./scripts/local matrix
+./scripts/local gallery scenes
+./scripts/local dist
+```
+
+`scripts/local` uses the Mac's local workload scheduler when installed and falls back to Make. The tests use isolated copies of the archive under a temporary directory. They never use your saved WhatsBlood archive. The app and the verified kit are in `build/`. Screens, probe reports and measurements are in `artifacts/`.
+
+- [Measurements and limitations](VERIFICATION.md)
+- [Window design and behavior](DESKTOP.md) and [interaction probes](../desktop/PROBES.md)
+- [CLI reference](../cli/README.md) and [socket protocol](CONTRACT.md)
+- [Engine](../engine/README.md), [fixtures](../fixtures/README.md) and [app packaging](../packaging/README.md)
+
+A future live WhatsApp client would be a separate decision. A replacement client cannot guarantee that a personal account will avoid restrictions. See [WhatsApp's linked-device guidance](https://faq.whatsapp.com/1217634902127718/). This build has no connectivity to test that risk.

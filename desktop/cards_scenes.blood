@@ -1,0 +1,123 @@
+/// Snapshot scenes for polls and events. Each one types into the real form and asks the real engine,
+/// so a picture is also proof that the whole way through works.
+namespace desktop
+
+priv const SCENE_WAIT_MS: u64 = 8000
+
+priv fn Stage.press_card(mut g: Stage, pipes: Pipes, name: str, id: u64) needs { ui.WindowHost, Native, Clips } {
+    let chat = if g.app.menu.up() { 0 } else { g.app.open }
+    g.app.act(.Menu { name: name.clone(), chat, id })
+    g.dirty = true
+    let _ = g.settle(pipes, SCENE_WAIT_MS)
+}
+
+/// Clicks the middle of what is drawn at `id`.
+priv fn Stage.click_card(mut g: Stage, pipes: Pipes, id: ui.Id) needs { ui.WindowHost, Native, Clips } {
+    let .Some(r) = g.w.rect_of(id) else { return }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    g.w.input(mut g.app, ui.Input.Move { x, y })
+    g.w.input(mut g.app, ui.Input.Down { x, y })
+    g.w.input(mut g.app, ui.Input.Up { x, y })
+    g.dirty = true
+    let _ = g.settle(pipes, SCENE_WAIT_MS)
+}
+
+/// Opens the newest card that is `back` messages from the end, by its button.
+priv fn Stage.open_card(mut g: Stage, pipes: Pipes, back: u64) needs { ui.WindowHost, Native, Clips } {
+    let .Some(i) = g.app.thread_at(g.app.open) else { return }
+    let row = g.app.threads[i].rows.len().saturating_sub(1 + back)
+    g.click_card(pipes, log_id().index(row).child("m").child("b").child("line").child("in").child("body").child("open"))
+}
+
+priv fn Stage.choose_card(mut g: Stage, pipes: Pipes, at: u64) needs { ui.WindowHost, Native, Clips } {
+    g.click_card(pipes, page_id("card").child("choices").child("choice$at").child("press"))
+}
+
+priv fn Stage.save_card(mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    let name = g.app.menu.name.clone()
+    if g.w.rect_of(card_id().child("body$name")) is .Some(r) { g.w.input(mut g.app, ui.Input.Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dy: 2000.0, precise: true }) }
+    let _ = g.settle(pipes, SCENE_WAIT_MS)
+    g.click_card(pipes, page_id(name).child("buttons").child("save"))
+}
+
+/// Types into the field that has the keyboard. Return then moves on to the next.
+priv fn Stage.type_line(mut g: Stage, pipes: Pipes, text: str, on: bool) needs { ui.WindowHost, Native, Clips } {
+    g.type_text(text)
+    let _ = g.settle(pipes, SCENE_WAIT_MS)
+    if !on { return }
+    g.w.input(mut g.app, ui.Input.Key { key: .Enter, mods: ui.Mods {} })
+    let _ = g.settle(pipes, SCENE_WAIT_MS)
+}
+
+priv fn Stage.write_poll(mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    let pt = g.app.pt
+    g.press_card(pipes, "attach", 0)
+    g.press_card(pipes, "poll", 0)
+    let texts: Vec<str> = if pt { ["Onde vamos jantar na sexta?", "Tasca do Zé", "Pizzaria da esquina", "Em casa, cada um leva um prato"] }
+        else { ["Where shall we eat on Friday?", "Tasca do Zé", "The pizza place on the corner", "At home, everyone brings a dish"] }
+    for i in 0..texts.len() { g.type_line(pipes, texts[i], i + 1 < texts.len()) }
+}
+
+priv fn Stage.write_event(mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    let pt = g.app.pt
+    g.press_card(pipes, "attach", 0)
+    g.press_card(pipes, "event", 0)
+    let texts: Vec<str> = if pt { ["Jantar de boas-vindas", "Tasca do Zé, Rua das Flores 12", "Mesa para oito no nome da Marina"] }
+        else { ["Welcome dinner", "Tasca do Zé, Rua das Flores 12", "Table for eight under Marina’s name"] }
+    for text in texts { g.type_line(pipes, text, true) }
+    g.press_card(pipes, "cardEnds", 0)
+}
+
+/// The longest texts a card takes, and the most options.
+priv fn Stage.write_most(mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+    g.press_card(pipes, "attach", 0)
+    g.press_card(pipes, "poll", 0)
+    g.type_line(pipes, "Qual destes lugares você prefere para o jantar de boas-vindas, considerando que a Zoë não come glúten e o Tomás só chega depois das nove?", true)
+    for i in 1..13 {
+        let text = if i == 1 { "Donaudampfschifffahrtsgesellschaftskapitän".repeat(9) } else if i == 2 { "Uma opção comprida, com muitas palavras. ".repeat(9) } else { "Opção número $i" }
+        g.type_line(pipes, text, i < 12)
+    }
+}
+
+pub fn Stage.card_scene(mut g: Stage, pipes: Pipes, scene: str) needs { ui.WindowHost, Native, Clips } {
+    match scene {
+        "poll" => g.write_poll(pipes)
+        "pollWrong" => {
+            g.write_poll(pipes)
+            if g.app.writing_card() is .Some(i) { let first = g.app.cards.forms[i].text(1); g.app.cards.forms[i].lines[2].set(first) }
+            g.save_card(pipes)
+        }
+        "event" => g.write_event(pipes)
+        "eventDays" => { g.write_event(pipes); g.press_card(pipes, "cardPick", 3) }
+        "pollFull" => g.write_most(pipes)
+        "pollLong" | "cardsLong" => {
+            g.write_most(pipes)
+            g.save_card(pipes)
+            g.open_card(pipes, 0)
+            g.choose_card(pipes, 0)
+            if scene == "cardsLong" { g.press_card(pipes, "close", 0) }
+        }
+        _ => {
+            g.write_poll(pipes)
+            g.press_card(pipes, "cardMultiple", 0)
+            g.save_card(pipes)
+            g.write_event(pipes)
+            g.save_card(pipes)
+            g.open_card(pipes, 1)
+            g.choose_card(pipes, 0)
+            g.choose_card(pipes, 2)
+            if scene == "pollCard" { return }
+            g.press_card(pipes, "close", 0)
+            g.open_card(pipes, 0)
+            g.choose_card(pipes, 0)
+            if scene == "eventCard" { return }
+            if scene == "eventCancel" { g.press_card(pipes, "cancelEvent", 0); return }
+            if scene == "eventCancelled" {
+                g.press_card(pipes, "cancelEvent", 0)
+                g.press_card(pipes, "confirm", 0)
+                return
+            }
+            g.press_card(pipes, "close", 0)
+        }
+    }
+}

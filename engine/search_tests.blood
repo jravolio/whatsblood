@@ -1,0 +1,30 @@
+namespace fiod
+
+fn expression(query: str) -> str { std.bytes.Bytes.into_str_lossy(fts_expression(query)) }
+
+test "words are literal, and only the one being typed is a prefix" {
+    assert expression("hello") == "\"hello\"*"
+    assert expression("  hello   big world ") == "\"hello\" \"big\" \"world\"*"
+    assert expression("a AND b*") == "\"a\" \"AND\" \"b*\"*"
+    assert expression("body:x") == "\"body:x\"*"
+}
+
+test "quotes make phrases and can never escape one" {
+    assert expression("\"by the river\" cafe") == "\"by the river\" \"cafe\"*"
+    assert expression("\"by the river\"") == "\"by the river\""
+    assert expression("\"by the ri") == "\"by the ri\"*"
+    assert expression("a\"b") == "\"a\" \"b\"*"
+    assert expression("\"\"\"") == ""
+}
+
+test "punctuation alone finds nothing, and controls separate words" {
+    assert expression("!!! - ?") == ""
+    assert expression("a\0b\tc") == "\"a\" \"b\" \"c\"*"
+    assert expression("olá, ☕") == "\"olá,\" \"☕\"*"
+}
+
+test "titles fold case everywhere and accents in Latin only" {
+    assert fold("ZOË Łukasz Søren İpek Nguyễn ẞ") == "zoe lukasz soren ipek nguyen ß"
+    assert fold("e\u{302}\u{303}") == "e" && fold("\u{301}x") == "\u{301}x"
+    assert fold("Олена Й") == "олена й" && fold("ليلى 佐藤 健 ☕") == "ليلى 佐藤 健 ☕"
+}

@@ -1,0 +1,102 @@
+namespace fio_cli
+
+@derive(std.Json)
+pub struct ErrorLine {
+    ok: bool = false
+    error: str
+    @std.Json(omit_empty)
+    detail: str
+}
+
+priv fn print_line(line: str) needs { std.sys.Stdio } fails { Failure } {
+    std.sys.Stdio.write_out(line) catch {
+        std.sys.IoError { .. } => fail Failure { code: 3, error: "output_failed", detail: "stdout cannot be written" },
+    }
+}
+
+priv fn ask(socket: str, request: str) needs { std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let line = exchange(socket, request)?
+    print_line("$line\n")?
+}
+
+priv fn read_body() -> str needs { std.sys.Stdio } fails { Failure } {
+    if std.sys.Stdio.is_tty(0) {
+        fail Failure { code: 2, error: "bad_body", detail: "pipe the draft text to stdin" }
+    }
+    let bytes = std.sys.Stdio.read_all_bytes(MAX_BODY_BYTES * 2) catch {
+        std.sys.IoError { .. } => fail Failure { code: 2, error: "bad_body", detail: "the draft must be at most $MAX_BODY_BYTES bytes" },
+    }
+    draft_body(bytes)?
+}
+
+pub fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    validate(command)?
+    let socket = agent_socket(std.sys.Env.var("FIO_SOCKET") ?? "")?
+    match command {
+        .Status { .. } => ask(socket, std.json.encode(StatusRequest {}))?,
+        .Chats { query, limit, all, .. } => {
+            let name = query.clone() ?? ""
+            let request = if all {
+                std.json.encode(AllChatsRequest { query: name })
+            } else {
+                std.json.encode(ChatsRequest { limit: limit ?? DEFAULT_LIMIT, query: name })
+            }
+            let line = exchange(socket, request)?
+            if query.is_some() { check_named(line)? }
+            if all { check_all(line)? }
+            print_line("$line\n")?
+        },
+        .Messages { chat, before, after, around, limit, .. } => {
+            let newer: Option<u64> = if after > 0 { .Some(after) } else { .None }
+            let request = MessagesRequest { chat, before, after: newer, around, limit: page_limit(around, limit) }
+            let line = exchange(socket, std.json.encode(request))?
+            if around is .Some(anchor) { check_anchor(line, anchor)? }
+            print_line("$line\n")?
+        },
+        .Search { query, chat, since, until, before, limit, .. } => {
+            let request = SearchRequest { query: query.clone() ?? "", chat, since, until, before, limit }
+            let line = exchange(socket, std.json.encode(request))?
+            check_dated(line, since ?? 0, until ?? MAX_ID)?
+            print_line("$line\n")?
+        },
+        .Pins { chat, before, limit, .. } => ask(socket, std.json.encode(ListRequest { op: "pinnedMessages", chat, before, limit }))?,
+        .Stars { chat, before, limit, .. } => ask(socket, std.json.encode(ListRequest { op: "starredMessages", chat, before, limit }))?,
+        .Media { chat, before, limit, .. } => ask(socket, std.json.encode(ListRequest { op: "sharedMedia", chat, before, limit }))?,
+        .Changes { after, limit, .. } => ask(socket, std.json.encode(ChangesRequest { after, limit }))?,
+        .Watch { after, checkpoint, timeout, interval, limit, .. } => watch(socket, WatchOptions { after, checkpoint: checkpoint.clone(), timeout_s: timeout, interval_ms: interval, limit })?,
+        .Draft { chat, revision, agent, key, .. } => {
+            let body = read_body()?
+            ask(socket, std.json.encode(DraftRequest { chat, revision, agent: agent.clone(), key: key.clone() ?? "", body }))?
+        },
+        .Proposal { agent, key, .. } => ask(socket, std.json.encode(ProposalRequest { agent: agent.clone(), key: key.clone() }))?,
+    }
+}
+
+priv fn usage_failure(usage: cli.Usage) -> Failure {
+    let parts: Vec<str> = []
+    for line in usage.message.lines() {
+        if line.is_empty() { break }
+        parts.push(line.trim())
+    }
+    let detail = std.text.join(parts, " ")
+    Failure { code: 2, error: "bad_args", detail: detail.replace("error: ", "") }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let command = cli.parse<Command>(std.os.args())?
+        run(command)?
+        0
+    } catch {
+        cli.Usage { message, usage, code, kind } => {
+            let given = cli.Usage { message, usage, code, kind }
+            if code == 0 { cli.report(move given) } else { report(usage_failure(given)) }
+        },
+        Failure { code, error, detail } => report(Failure { code, error, detail }),
+    }
+}
+
+priv fn report(failure: Failure) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(std.json.encode(ErrorLine { error: failure.error.clone(), detail: failure.detail.clone() }))
+    failure.code
+}

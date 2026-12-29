@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+exec "$root/.tools/blood/toolchains/v0.0.25/blood" "$@"

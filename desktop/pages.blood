@@ -1,0 +1,315 @@
+/// Detail pages for the one floating sheet. A choice labelled as an account service always
+/// explains what's available on this Mac before offering a local operation.
+namespace desktop
+
+priv fn toggle(key: str, text: str, icon: str, check: bool) -> Choice {
+    Choice { toggle:true, check, ..item(key, text, icon) }
+}
+
+priv fn Fio.options_for(s: Fio) -> Vec<Choice> {
+    let p = s.prefs
+    match s.menu.name {
+        "profile" => {
+            let rows = [
+                item("name", s.tr("Nome", "Name"), "person")
+                item("about", s.tr("Recado", "About"), "bubble")
+            ]
+            if !s.custom_photo.is_none() {
+                rows.push(Choice { group:true, danger:true, ..item("removePhoto",s.tr("Remover foto", "Remove photo"),"trash") })
+            }
+            rows
+        }
+        "account" => [
+            item("profile", s.tr("Editar perfil", "Edit profile"), "person.crop.circle")
+            item("language", s.tr("Idioma do app", "App language"), "globe")
+            item("privacy", s.tr("Privacidade", "Privacy"), "lock")
+        ]
+        "privacy" => [
+            toggle("previews", s.tr("Mostrar prévias das mensagens", "Show message previews"), "eye", p.previews)
+            toggle("autoRead", s.tr("Marcar como lidas ao visualizar", "Mark as read when viewed"), "checkmark.circle", p.read)
+            Choice { group:true, ..item("locked", s.tr("Conversas trancadas", "Locked chats"), "lock") }
+            item("blocked", s.tr("Contatos bloqueados", "Blocked contacts"), "nosign")
+        ]
+        "chats" => [
+            item("display", s.tr("Aparência", "Appearance"), "circle.lefthalf.filled")
+            Choice { group:true, ..toggle("downloads", s.tr("Salvar em Downloads", "Save to Downloads"), "arrow.down.circle", p.downloads) }
+            Choice { group:true, ..item("selectExport", s.tr("Exportar conversa", "Export chat"), "square.and.arrow.up") }
+            item("archiveAll", s.tr("Arquivar todas as conversas", "Archive all chats"), "archivebox")
+            Choice { danger:true, ..item("clearAll",s.tr("Limpar todas as conversas", "Clear all chats"),"eraser") }
+            Choice { danger:true, ..item("deleteAll",s.tr("Apagar todas as conversas", "Delete all chats"),"trash") }
+            Choice { group:true, ..toggle("spelling", s.tr("Verificar ortografia", "Check spelling"), "textformat.abc", p.spell) }
+            item("drafts", s.tr("Rascunhos", "Drafts"), "pencil.line")
+        ]
+        "appearance" => [
+            item("chatTheme", s.tr("Tema padrão das conversas", "Default chat theme"), "paintbrush")
+            Choice { group:true, ..item("animations",s.tr("Animações","Animations"),"play.circle") }
+        ]
+        "animations" => [
+            toggle("gifs", s.tr("Reproduzir GIFs automaticamente", "Autoplay GIFs"), "play.circle", p.gifs)
+        ]
+        "display" => [
+            Choice { check:p.theme == "system", ..item("themeAuto", s.tr("Igual ao sistema", "System default"), "circle.lefthalf.filled") }
+            Choice { check:p.theme == "light", ..item("themeLight", s.tr("Clara", "Light"), "sun.max") }
+            Choice { check:p.theme == "dark", ..item("themeDark", s.tr("Escura", "Dark"), "moon") }
+        ]
+        "language" => [
+            Choice { check:p.language == "system", ..item("languageAuto", s.tr("Idioma do Mac", "Mac language"), "globe") }
+            Choice { check:p.language == "pt", ..item("languagePt", "Português (Brasil)", "character.bubble") }
+            Choice { check:p.language == "en", ..item("languageEn", "English", "character.bubble") }
+        ]
+        "history" => [
+            item("find", s.tr("Pesquisar mensagens", "Search messages"), "magnifyingglass")
+            Choice { count:s.archive_count(), ..item("archive", s.tr("Arquivadas", "Archived"), "archivebox") }
+            item("selectExport", s.tr("Exportar conversa", "Export chat"), "square.and.arrow.up")
+            Choice { danger:true, group:true, ..item("selectClear", s.tr("Limpar conversa", "Clear chat"), "eraser") }
+            Choice { danger:true, ..item("selectDelete", s.tr("Apagar conversa", "Delete chat"), "trash") }
+        ]
+        "helpPage" => [
+            item("help", s.tr("Atalhos do teclado", "Keyboard shortcuts"), "keyboard")
+            item("infoApp", s.tr("Sobre o WhatsBlood", "About WhatsBlood"), "info.circle")
+            item("copySummary", s.tr("Copiar dados para feedback", "Copy feedback details"), "doc.on.doc")
+        ]
+        _ => []
+    }
+}
+
+priv fn Fio.explanation(s: Fio) -> str {
+    match s.menu.name {
+        "account" => s.tr("Seu perfil e suas preferências ficam neste Mac. O WhatsBlood está usando uma base de demonstração local.", "Your profile and preferences stay on this Mac. WhatsBlood is using a local demo archive.")
+        "privacy" => s.tr("Os agentes não veem conversas trancadas pela CLI. O bloqueio usa a autenticação do Mac e não criptografa o arquivo.", "Agents can’t see locked chats in the CLI. Chat lock uses Mac authentication. The archive itself remains unencrypted.")
+        "history" => s.tr("As alterações afetam somente o histórico local deste Mac.", "Changes apply only to this Mac’s local history.")
+        "profile" => s.tr("Seu nome, foto e recado aparecem só neste Mac.", "Your name, photo and about text are shown only on this Mac.")
+        "appearance" => s.tr("Escolha se os GIFs serão reproduzidos automaticamente ao abrir a prévia.", "Choose whether GIFs play automatically when you open a preview.")
+        "animations" => s.tr("O WhatsBlood respeita a opção Reduzir Movimento do Mac. GIFs muito grandes são exibidos como imagens estáticas.", "WhatsBlood respects Reduce Motion on your Mac. Very large GIFs appear as still images.")
+        "infoApp" => s.tr("WhatsBlood é um cliente experimental feito em Blood. As conversas são fictícias. Nada é enviado ao WhatsApp.", "WhatsBlood is an experimental client built in Blood. The chats are fictional. Nothing is sent to WhatsApp.")
+        "helpPage" => s.tr("Ao copiar, você obtém apenas a versão, o idioma e o tema. Nenhuma mensagem é incluída ou enviada.", "Copies only the version, language and theme. No messages are included or sent.")
+        _ => ""
+    }
+}
+
+priv fn page_note(s: Fio, mut v: ui.View<Msg>, key: str, text: str) {
+    if text.is_empty() { return }
+    v.col(key, ui.Box { pad:ui.Insets.xy(12.0,12.0) }) { mut v =>
+        say_fill(mut v, "text", text, typed(12.5,17.0,ui.FACE_REGULAR), s.look.soft)
+    }
+}
+
+pub fn panel_page(s: Fio, mut v: ui.View<Msg>) {
+    if card_page(s, mut v) { return }
+    if s.menu.sweeping() { sweep_page(s, mut v); return }
+    if storage_view(s, s.storage, mut v) { return }
+    if s.menu.styling() { style_page(s, mut v); return }
+    if s.menu.collection() { collection_page(s, mut v); return }
+    if s.menu.name == "editMessage" { edit_message(s, mut v); return }
+    if s.menu.name == "notifications" { notice_page(s, s.prefs.alerts, mut v); return }
+    if s.menu.editable() { edit_page(s, mut v); return }
+    if s.menu.searchable() { directory(s, mut v); return }
+    if s.menu.name == "profile" { edit_portrait(s, mut v); gap_h(mut v,"gap",22.0) }
+    let items = s.options_for()
+    if !items.is_empty() {
+        groups(s, mut v, items)
+        page_note(s, mut v, "note", s.explanation())
+        return
+    }
+    match s.menu.name {
+        "info" => empty_tip(s,mut v,"info.circle",s.heading(),s.menu.detail)
+        "infoApp" => empty_tip(s, mut v, "bubble.left.and.bubble.right", "WhatsBlood", s.explanation())
+        "contact" => contact_page(s, mut v)
+        "messageInfo" => if s.message(s.menu.chat,s.menu.id) is .Some(m) {
+            let at = "${s.calendar_date(m.ts)} · ${s.clock(m.ts)}"
+            let author = if m.mine { s.tr("Você","You") } else { m.sender.clone() }
+            let more: str = ""
+            if m.edited_at > 0 { more.push(s.tr("\n\nEditada: ${s.calendar_date(m.edited_at)} · ${s.clock(m.edited_at)}", "\n\nEdited: ${s.calendar_date(m.edited_at)} · ${s.clock(m.edited_at)}")) }
+            if s.is_pinned(m) { more.push(s.tr("\n\nFixada até ${s.calendar_date(m.pinned_until)} · ${s.clock(m.pinned_until)}", "\n\nPinned until ${s.calendar_date(m.pinned_until)} · ${s.clock(m.pinned_until)}")) }
+            empty_tip(s,mut v,"info.circle",at,"$author\n\n${m.body}$more")
+        }
+        "clear" | "delete" | "deleteMessage" | "lock" | "block" => confirmation(s, mut v)
+        "removePhoto" => {
+            empty_tip(s,mut v,"person.crop.circle",s.tr("Restaurar a foto padrão?", "Restore the default photo?"),s.tr("A cópia do WhatsBlood será removida deste Mac. A foto original ficará onde está.", "WhatsBlood will remove its local copy. The original photo stays where it is."))
+            v.row("buttons",ui.Box { align:.Center, justify:.Center, gap:10.0 }) { mut v =>
+                push(mut v,s.look,"cancel",s.tr("Cancelar","Cancel"),.Quiet,action("back"))
+                push(mut v,s.look,"remove",s.heading(),.Filled,action("confirm"))
+            }
+        }
+        "export" => empty_tip(s,mut v,"square.and.arrow.up",s.tr("Preparando arquivo…","Preparing file…"),s.tr("${s.transcript.count} mensagens", "${s.transcript.count} messages"))
+        "calls" => empty_tip(s,mut v,"phone",s.tr("Nenhuma ligação", "No calls"),s.tr("Chamadas de voz e vídeo precisam de uma conta conectada. Este arquivo local não possui um histórico de ligações.", "Voice and video calls require a connected account. This local archive has no call history."))
+        "updates" => empty_tip(s,mut v,"circle.dashed",s.tr("Nenhuma atualização","No updates"),s.tr("Status e canais precisam de uma conta conectada. Esta versão usa somente conversas locais.", "Status and channels require a connected account. This version only uses local chats."))
+        "ai" => empty_tip(s,mut v,"circle.hexagongrid","Meta AI",s.tr("O Meta AI precisa de uma conta conectada. Os agentes locais podem sugerir respostas na conversa. Nenhum dado sai deste Mac pelo WhatsBlood.", "Meta AI needs a connected account. Local agents can suggest replies in the conversation. WhatsBlood keeps your data on this Mac."))
+        "file" => media_card(s,mut v)
+        _ => empty_tip(s,mut v,"paperclip",s.heading(),s.menu.detail)
+    }
+}
+
+priv fn confirmation(s: Fio, mut v: ui.View<Msg>) {
+    let .Some(c) = s.chat(s.menu.chat) else { return }
+    let title = fit(mut v,c.title,typed(16.0,21.0,ui.FACE_SEMIBOLD),345.0)
+    let detail = match s.menu.name {
+        "delete" => s.tr("A conversa e o histórico vão sair deste arquivo local. Essa ação não pode ser desfeita no WhatsBlood.", "Remove this conversation and its history from the local archive. You can’t undo this in WhatsBlood.")
+        "clear" => s.tr("As mensagens sairão do histórico local. A conversa continuará na lista. Essa ação não pode ser desfeita no WhatsBlood.", "Clear the local message history and keep the chat in the list. You can’t undo this in WhatsBlood.")
+        "deleteMessage" => s.tr("A mensagem será removida deste histórico local.", "Remove this message from the local history.")
+        "block" => s.tr("O WhatsBlood vai impedir novas mensagens e sugestões nesta conversa local até você desbloquear o contato.", "WhatsBlood will stop new messages and suggestions in this local chat until you unblock the contact.")
+        _ => s.tr("Oculta a conversa da lista, da pesquisa e dos agentes. Para destrancar, use o Touch ID ou a senha do Mac. O banco de dados não é criptografado.", "Hide the chat from the list, search and agents. Unlock with Touch ID or your Mac password. The database remains unencrypted.")
+    }
+    let lock = s.menu.name == "lock"
+    empty_tip(s, mut v, if lock { "lock" } else if s.menu.name == "block" { "nosign" } else { "trash" }, title, detail)
+    if (s.menu.name == "clear" || s.menu.name == "delete") && !s.draft(c.id).is_empty() {
+        page_note(s,mut v,"draft",s.tr("O rascunho salvo também será apagado. Guarde uma cópia antes de continuar.", "The saved draft will also be deleted. Keep a copy before continuing."))
+    }
+    v.row("buttons",ui.Box { align:.Center, justify:.Center, gap:10.0 }) { mut v =>
+        push(mut v,s.look,"cancel",s.tr("Cancelar","Cancel"),.Quiet,action("back"))
+        let tint = if lock { s.look.solid } else { 0xBF2639 }
+        let st = v.style(ui.Style { bg:paint(tint), hover_bg:paint(tint), pressed_bg:paint(if lock { s.look.solid } else { 0xA61F30 }), color:paint(if lock { s.look.on_solid } else { 0xFFFFFF }), ..push_style(s.look, .Filled) })
+        v.button_box("confirm",s.heading(),.Hug,.Fixed { pt:32.0 },st,action("confirm"))
+    }
+}
+
+priv fn edit_page(s: Fio, mut v: ui.View<Msg>) {
+    panel_field(s, mut v, s.heading(), false)
+    let note = s.tr("Salvo apenas neste Mac.", "Saved only on this Mac.")
+    page_note(s, mut v, "why", if s.menu.detail.is_empty() { note } else { s.menu.detail.clone() })
+    v.row("buttons", ui.Box { justify:.End }) { mut v =>
+        if s.menu.name == "rename" && s.pending_change { say(mut v, "busy", s.tr("Salvando…","Saving…"), plain(ui.FACE_REGULAR), s.look.soft) }
+        else { push(mut v, s.look, "save", s.tr("Salvar","Save"), .Filled, action("save")) }
+    }
+}
+
+priv fn contact_page(s: Fio, mut v: ui.View<Msg>) {
+    let .Some(c) = s.chat(s.menu.chat) else { return }
+    let st = group_style(mut v, s.look)
+    let name = fit(mut v, c.title, typed(16.0,20.0,ui.FACE_SEMIBOLD), 396.0)
+    v.col("summary", ui.Box { align:.Center, gap:6.0, pad:ui.Insets.xy(12.0,16.0), style:st }) { mut v =>
+        s.contact_photo(mut v, "face", c, 64.0)
+        s.picture_button(mut v, c)
+        say(mut v,"name",name,typed(16.0,20.0,ui.FACE_SEMIBOLD),s.look.ink)
+        let kind = if c.kind == "group" { s.tr("Grupo","Group") } else { s.tr("Contato","Contact") }
+        say(mut v,"id","$kind · #${c.id}",plain(ui.FACE_REGULAR),s.look.soft)
+    }
+    if c.restricted { page_note(s,mut v,"restricted",s.tr("Conversa protegida.", "Protected chat.")); return }
+    gap_h(mut v,"after",18.0)
+    let items: Vec<Choice> = [
+        item("searchChat",s.tr("Pesquisar na conversa", "Search in chat"),"magnifyingglass")
+        item("mediaHere",s.tr("Mídia, links e docs","Media, links and docs"),"photo.stack")
+        item("starsHere",s.tr("Mensagens favoritas","Starred messages"),"star")
+        item("pinsHere",s.tr("Mensagens fixadas","Pinned messages"),"pin")
+        item("rename",s.tr("Editar nome","Edit name"),"pencil")
+    ]
+    if c.favorite { items.push(item("unfavorite",s.tr("Remover dos favoritos","Remove from favorites"),"heart.slash")) }
+    else { items.push(item("favorite",s.tr("Adicionar aos favoritos","Add to favorites"),"heart")) }
+    items.push(Choice { group:true, ..item("export",s.tr("Exportar conversa","Export chat"),"square.and.arrow.up") })
+    items.push(item("lock",s.tr("Trancar conversa","Lock chat"),"lock"))
+    if c.kind == "direct" {
+        if c.blocked { items.push(item("unblock",s.tr("Desbloquear contato","Unblock contact"),"person.crop.circle.badge.checkmark")) }
+        else { items.push(Choice { danger:true, ..item("block",s.tr("Bloquear contato","Block contact"),"nosign") }) }
+    }
+    groups(s, mut v, items)
+}
+
+pub fn Fio.people(s: Fio) -> Vec<u64> {
+    let query = fold(s.menu.field.value.trim())
+    let ids: Vec<u64> = []
+    for c in s.chats {
+        if c.restricted && !(s.menu.name == "locked" && c.locked) { continue }
+        let include = match s.menu.name {
+            "favorites" => c.favorite
+            "locked" => c.locked
+            "blocked" => c.blocked
+            "communities" => c.kind == "group"
+            "forward" => !c.blocked
+            "shareContact" => c.kind == "direct"
+            "chooseFavorite" => !c.favorite
+            _ => true
+        }
+        if include && (query.is_empty() || fold(c.title).contains(query)) { ids.push(c.id) }
+    }
+    ids
+}
+
+priv fn directory(s: Fio, mut v: ui.View<Msg>) {
+    let page = s.menu.name
+    if page == "communities" { page_note(s,mut v,"offline",s.tr("Comunidades precisam de uma conta conectada. Estes são os grupos locais.", "Communities require an account. These are your local groups.")) }
+    if page == "new" && s.menu.field.value.is_empty() {
+        groups(s,mut v,[
+            item("newGroup",s.tr("Novo grupo", "New group"),"person.2")
+            item("newContact",s.tr("Novo contato","New contact"),"person.crop.circle.badge.plus")
+            item("communities",s.tr("Comunidades", "Communities"),"person.3")
+        ])
+        gap_h(mut v,"gap",20.0)
+    }
+    if page == "favorites" {
+        groups(s, mut v,[item("chooseFavorite", s.tr("Adicionar favorito","Add favorite"), "plus.circle")])
+        gap_h(mut v,"gap",18.0)
+    }
+    let ids = s.people()
+    if ids.is_empty() {
+        let detail = match page {
+            "locked" => s.tr("Use Trancar conversa no menu de uma conversa para protegê-la.", "Choose Lock chat from a chat menu to protect it.")
+            "blocked" => s.tr("Você não bloqueou nenhum contato.", "You haven’t blocked any contacts.")
+            "favorites" => s.tr("Adicione os contatos e grupos que mais usa.", "Add the people and groups you talk to most.")
+            _ => s.tr("Tente pesquisar outro nome.", "Try searching for a different name.")
+        }
+        empty_tip(s,mut v,if page == "locked" { "lock" } else { "magnifyingglass" },s.tr("Nenhum resultado","No results"),detail)
+        return
+    }
+    let st = group_style(mut v,s.look)
+    v.col("people",ui.Box { style:st }) { mut v =>
+        for id in ids {
+            let .Some(c) = s.chat(id) else { continue }
+            let l = s.look
+            let row = v.style(ui.Style { hover_bg:paint(l.chosen), pressed_bg:paint(l.button), radius: 9.0 })
+            let font = typed(13.5, 17.0, ui.FACE_SEMIBOLD)
+            let label = fit(mut v,c.title,font,292.0)
+            v.row("chat$id",ui.Box { h:.Fixed { pt:56.0 }, align:.Center, gap:12.0, pad:ui.Insets.xy(13.0,0.0), style:row }) { mut v =>
+                s.contact_photo(mut v,"p",c,36.0)
+                say_fill(mut v,"label",label,font,l.ink)
+                if s.namesakes(c.title) > 1 { say(mut v,"id","#$id",small(ui.FACE_REGULAR),l.faint) }
+                let sym = if c.locked { "lock" } else if page == "chooseFavorite" { "heart" } else { "chevron.right" }
+                v.system_symbol("icon",sym,20.0,12.0,1,.Color { color:ui.Color.from_rgb(l.faint,1.0) })
+            }
+            v.on_click(.Menu { name:"pick", chat:id, id:0 })
+            v.describe_click_label(s.say_row(c))
+        }
+    }
+}
+
+priv fn collection_page(s: Fio, mut v: ui.View<Msg>) {
+    let media = s.menu.name == "media" || s.menu.name == "mediaHere"
+    let l = s.look
+    if !s.collection.busy && s.collection.items.is_empty() {
+        let pins = s.menu.name == "pinsHere"
+        let tip = if media { s.tr("Arquivos, áudios e mensagens com links aparecem aqui.","Files, voice notes and messages with links appear here.") }
+            else if pins { s.tr("Abra o menu de uma mensagem e selecione Fixar.","Use Pin in a message’s menu to keep it here.") } else { s.tr("Abra o menu de uma mensagem e selecione Favoritar.","Use Star in a message’s menu to keep it here.") }
+        empty_tip(s,mut v,if media { "photo.stack" } else if pins { "pin" } else { "star" },s.tr("Nada por aqui","Nothing here yet"),tip)
+        return
+    }
+    let st = group_style(mut v, l)
+    v.col("items",ui.Box { style:st }) { mut v =>
+        for m in s.collection.items {
+            let .Some(c) = s.chat(m.chat) else { continue }
+            if c.restricted { continue }
+            let bg = v.style(ui.Style { hover_bg:paint(l.chosen), pressed_bg:paint(l.button), radius: 9.0 })
+            let short = if m.kind == "voice" { s.tr("Mensagem de voz","Voice message") } else { m.body.clone() }
+            let font = plain(ui.FACE_REGULAR)
+            let line = fit(mut v, short, font, 358.0)
+            // Within one chat the title says nothing, so a row shows who wrote it.
+            let here = s.menu.name.ends_with("Here")
+            let name = if !here { c.title } else if m.mine { s.label(.You) } else { m.sender }
+            let who = fit(mut v, name, typed(13.0,17.0,ui.FACE_SEMIBOLD), 258.0)
+            v.row("entry${m.id}",ui.Box { gap:10.0, align:.Center, h:.Fixed { pt:63.0 }, pad:ui.Insets.xy(14.0,0.0), style:bg }) { mut v =>
+                if here && m.mine { v.stack("pic",ui.Box { w:.Fixed { pt:34.0 }, h:.Fixed { pt:34.0 } }) { mut v => s.owner_photo(mut v,34.0) } }
+                else if here && c.kind == "group" { portrait(mut v,l,"pic",m.sender,hue_of(m.sender),34.0) }
+                else { s.contact_photo(mut v,"pic",c,34.0) }
+                v.col("lines",ui.Box { gap:3.0 }) { mut v =>
+                    v.row("top",ui.Box { align:.Center }) { mut v =>
+                        say_fill(mut v,"name",who,typed(13.0,17.0,ui.FACE_SEMIBOLD),l.ink)
+                        say(mut v,"when",s.brief(m.ts),small(ui.FACE_REGULAR),l.soft)
+                    }
+                    say(mut v,"line",line,font,l.soft)
+                }
+            }
+            v.on_click(.Menu { name:"goto", chat:m.chat, id:m.id })
+            v.describe_click_label("$who · $line")
+        }
+    }
+    if s.collection.more && !s.collection.busy { push(mut v,l,"more",s.tr("Mostrar mais","Show more"),.Quiet,action("moreItems")) }
+    if s.collection.busy { page_note(s,mut v,"load",s.tr("Carregando…","Loading…")) }
+}

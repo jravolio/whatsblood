@@ -1,0 +1,107 @@
+/// The same right-hand target handles the whole pointer gesture, including release
+/// after the native text surface has been replaced by the recorder.
+namespace desktop
+
+pub fn mic_button(s: Fio, mut v: ui.View<Msg>) {
+    disc(mut v, s.look, "mic", "mic.fill", s.tr("Gravar áudio. Arraste à esquerda para cancelar ou para cima para manter a gravação.", "Record voice. Drag left to cancel or up to lock recording."), .Solid, DISC, .Menu { name:"mic",chat:s.open,id:0 })
+    v.on_drag(|e| { .Some(.HoldMic(e)) })
+}
+
+priv fn recording_track(s: Fio, mut v: ui.View<Msg>, width: f32) {
+    let l = s.look
+    let take = s.media.take
+    let count = std.num.max(8,((width+2.0)/4.0).to_u64())
+    let bars = if take.paused && !take.peaks.is_empty() { take.peaks } else { take.levels }
+    let n = bars.len()
+    let done = v.style(ui.Style { bg:paint(l.accent),corners:.Capsule })
+    let todo = v.style(ui.Style { bg:wash(l.ink, if l.dark { 0.53 } else { 0.47 }),corners:.Capsule })
+    let ratio = if s.media.clip.ms>0 { take.position.to_f32()/s.media.clip.ms.to_f32() } else { 0.0 }
+    v.row("track",ui.Box { w:.Fill, h:.Fixed { pt:32.0 },gap:2.0,align:.Center,justify:.Center }) { mut v =>
+        for i in 0..count {
+            let at = if take.paused { (i*n)/count } else if i+n>=count { i+n-count } else { n }
+            let level = if at<n { bars[at] } else { 0.0 }
+            let height = 2.5+std.num.clamp(level,0.0,1.0)*20.0
+            let passed = (i.to_f32()+0.5)/count.to_f32()<=ratio
+            v.col_ix(i,ui.Box { w:.Fixed { pt:2.0 },h:.Fixed { pt:height },style:if passed { done } else { todo } }) { _ => }
+        }
+    }
+    if take.paused && s.media.clip.ms>0 {
+        v.on_drag({ e => match e.kind {
+            .Start | .Move => .Some(Msg.ReviewSeek(e.ratio_x()))
+            _ => .None
+        } })
+        v.describe_range(ratio,0.0,1.0)
+    } else { v.decorative() }
+}
+
+priv fn still_icon(mut v: ui.View<Msg>, name: str, glyph: str, color: u32) {
+    v.system_symbol(name,glyph,DISC,17.0,1,.Color { color:ui.Color.from_rgb(color,1.0) })
+    v.decorative()
+}
+
+pub fn recording_bar(s: Fio, mut v: ui.View<Msg>) {
+    let l = s.look
+    let waiting = s.media.waiting
+    let paused = s.media.take.paused
+    let held = s.media.take.held
+    let busy = !s.media.take.joining.is_empty() || s.media.sending
+    let available = (s.media.recording || paused) && !waiting && !busy
+    let tight = s.main_w()<450.0
+    let pad = if tight { 6.0 } else { 16.0 }
+    let gap = if tight { 3.0 } else { 8.0 }
+    let bar = v.style(ui.Style { bg:paint(l.bar) })
+    if !s.menu.detail.is_empty() {
+        v.row("voiceIssue",ui.Box { h:.Fixed { pt:27.0 },pad:ui.Insets.xy(pad,0.0),align:.Center,style:bar }) { mut v =>
+            let hint = plain(ui.FACE_REGULAR)
+            say(mut v,"explain",fit(mut v,s.menu.detail,hint,s.main_w()-2.0*pad),hint,l.ink)
+        }
+    }
+    v.row("composer",ui.Box { h:.Fixed { pt:46.0 },gap,align:.Center,pad:ui.Insets.xy(pad,0.0),style:bar }) { mut v =>
+        if s.media.sending { still_icon(mut v,"pending","clock",l.soft) }
+        else { disc(mut v,l,"trash","trash",s.tr("Descartar áudio","Discard recording"),.Bare,DISC,action("discardTake")) }
+        let capsule = v.style(ui.Style { bg:paint(l.slot), corners:.Capsule, border_w:if l.dark { 0.0 } else { 0.8 },border:paint(l.line) })
+        v.row("recording",ui.Box { h:.Fixed { pt:34.0 },align:.Center,gap:7.0,pad:ui.Insets { left:if paused { 3.0 } else { 12.0 },right:12.0 },style:capsule }) { mut v =>
+            if available {
+                if paused && !s.media.clip.key.is_empty() {
+                    let playing = s.media.take.playing
+                    disc(mut v,l,"play",if playing { "pause.fill" } else { "play.fill" },if playing { s.label(.Pause) } else { s.tr("Ouvir gravação","Play recording") },.Bare,28.0,action("playTake"))
+                } else {
+                    let red = v.style(ui.Style { bg:paint(if l.dark { 0xFF5757 } else { 0xE42A34 }),corners:.Circle })
+                    v.rect("dot",ui.Box { w:.Fixed { pt:9.0 },h:.Fixed { pt:9.0 },style:red })
+                    v.decorative()
+                }
+                let clock = ui.Font { tabular_digits:true,..typed(13.5,18.0,ui.FACE_MEDIUM) }
+                let elapsed = if s.media.take.playing || s.media.take.position>0 { s.media.take.position } else { s.media.elapsed }
+                say(mut v,"time",span(elapsed),clock,l.ink)
+                if held && !tight {
+                    say_fill(mut v,"cancel",s.tr("‹  Deslize para cancelar","‹  Slide to cancel"),plain(ui.FACE_REGULAR),l.soft)
+                    v.system_symbol("lock","lock.fill",20.0,12.0,1,.Color { color:ui.Color.from_rgb(l.soft,1.0) })
+                } else {
+                    let w = s.main_w()-pad*2.0-DISC*3.0-gap*3.0-108.0
+                    recording_track(s,mut v,std.num.max(40.0,w))
+                }
+            } else {
+                let why = if s.media.sending { s.tr("Enviando…","Sending…") }
+                    else if busy { s.tr("Preparando áudio…","Preparing recording…") }
+                    else if waiting || s.menu.detail.is_empty() { s.tr("Aguardando o microfone…","Waiting for microphone…") }
+                    else { s.tr("Microfone indisponível","Microphone unavailable") }
+                say_fill(mut v,"why",why,plain(ui.FACE_MEDIUM),l.ink)
+            }
+        }
+        if held {
+            still_icon(mut v,"lock","arrow.up",l.ink)
+            mic_button(s,mut v)
+        } else {
+            if s.media.recording {
+                disc(mut v,l,"pause","pause.fill",s.tr("Pausar gravação","Pause recording"),.Bare,DISC,action("pauseTake"))
+            } else if paused && !busy && !s.media.take.sealed && s.media.elapsed < 900000 {
+                disc(mut v,l,"resume","mic.fill",s.tr("Retomar gravação","Resume recording"),.Bare,DISC,action("resumeTake"))
+            } else if !available && !busy && !waiting && !s.menu.detail.is_empty() {
+                disc(mut v,l,"retry","arrow.clockwise",s.tr("Tentar novamente","Try again"),.Bare,DISC,action("begin"))
+            } else { v.spacer("empty",.Fixed { pt:DISC },.Fixed { pt:DISC }) }
+            if available && s.media.elapsed>=1000 {
+                disc(mut v,l,"send","paperplane.fill",s.label(.Send),.Solid,DISC,action("sendTake"))
+            } else { still_icon(mut v,"wait","paperplane.fill",l.faint) }
+        }
+    }
+}

@@ -1,0 +1,265 @@
+namespace desktop
+
+priv const ERASED: u64 = 4503599627370497
+
+/// Chat 1 open on messages 10 to 209 at revision 5, each row a different height, with message 100
+/// partly scrolled past the top. Nothing left to ask.
+priv fn mid_history() -> Fio {
+    let s = at_home()
+    s.archive_id = "archive"
+    s.chats[0].revision = 5
+    answer(mut s, .Latest { chat: 1 }, WireResult { messages: rows(10, 210, 1), revision: 5, ..good() })
+    for k in 0..200 { let _ = s.threads[0].list.resize(k, 30.0 + (k % 7).to_f32() * 11.0) }
+    s.threads[0].stick = false
+    s.threads[0].list.anchor = ui.Anchor { row: 90, within: 640 }
+    s.jobs.clear()
+    s.acts.clear()
+    s
+}
+
+/// Where the top of message `id` is, from the top of the view.
+priv fn at(s: Fio, id: u64) -> i64 {
+    let row = s.threads[0].row_of(id) ?? 9999
+    s.threads[0].list.rows.top(row) - s.threads[0].list.offset()
+}
+
+priv fn drop_here(mut s: Fio, id: u64, revision: u64) { answer(mut s, .Manage { chat: 1, message: id, edit: .Drop }, WireResult { revision, ..good() }) }
+
+test "deleting an unseen arrival lowers the new messages badge without counting our own reply" {
+    let s = mid_history()
+    s.threads[0].below = 2
+    s.threads[0].rows[198].mine = true
+    drop_here(mut s,208,6)
+    assert s.threads[0].below == 2
+    drop_here(mut s,150,7)
+    assert s.threads[0].below == 2
+    drop_here(mut s,207,8)
+    assert s.threads[0].below == 1
+    drop_here(mut s,209,9)
+    assert s.threads[0].below == 0
+}
+
+priv fn erased(seq: u64, revision: u64) -> WireResult {
+    WireResult { seq, store: "archive", events: [WireEvent { seq, chat: 1, kind: "read", target: ERASED, revision }], ..good() }
+}
+
+/// Answers every page asked of chat 1 as an archive holding `left` would. Returns how many there were.
+priv fn serve_pages(mut s: Fio, left: Vec<WireMessage>, revision: u64) -> u64 {
+    let n: u64 = 0
+    loop {
+        let jobs = std.mem.take(mut s.jobs)
+        let more = false
+        for j in jobs {
+            if j.request.op != "messages" { continue }
+            more = true
+            n += 1
+            let (before, after) = (j.request.before, j.request.after)
+            let fit = [m.clone() for m in left if (before == 0 || m.id < before) && m.id > after]
+            let over = fit.len() > PAGE
+            let from = if over && after == 0 { fit.len() - PAGE } else { 0 }
+            let page = [fit[k].clone() for k in from..std.num.min(fit.len(), from + PAGE)]
+            answer(mut s, j.ticket, WireResult { messages: page, has_more: over, revision, ..good() })
+        }
+        if !more { break }
+    }
+    n
+}
+
+priv fn without(ids: Vec<u64>) -> Vec<WireMessage> { [m.clone() for m in rows(10, 210, 1) if !ids.contains(m.id)] }
+
+test "deleting a message above, at or below the view moves nothing else on screen" {
+    for id in [10u64, 60, 99, 101, 150, 209] {
+        let s = mid_history()
+        let (top, next) = (at(s, 100), at(s, 103))
+        drop_here(mut s, id, 6)
+        assert s.threads[0].rows.len() == 199 && s.threads[0].row_of(id) is .None
+        assert at(s, 100) == top && !s.threads[0].stick && s.threads[0].loaded
+        if id != 101 { assert at(s, 103) == next }
+        assert asked(s, "messages") == 0
+    }
+    // The row at the top of the view itself: the next one takes its place.
+    let s = mid_history()
+    drop_here(mut s, 100, 6)
+    assert at(s, 101) == 0
+}
+
+test "a deleted message leaves nothing pointing at it" {
+    let s = mid_history()
+    s.threads[0].picked = 120
+    s.threads[0].goal = 120
+    s.threads[0].divider = 120
+    s.threads[0].fresh = 90
+    s.voice.message = 120
+    s.voice.playing = true
+    drop_here(mut s, 120, 6)
+    assert s.threads[0].picked == 0 && s.threads[0].goal == 0
+    assert s.threads[0].divider == 121 && s.threads[0].fresh == 89
+    assert s.voice.message == 0 && !s.voice.playing
+    // A different one leaves the recording that is playing alone.
+    s.voice.message = 130
+    s.voice.playing = true
+    drop_here(mut s, 131, 7)
+    assert s.voice.message == 130 && s.voice.playing
+}
+
+test "a chat followed at its end is still followed after a deletion" {
+    let s = mid_history()
+    s.threads[0].stick = true
+    s.threads[0].settle()
+    drop_here(mut s, 209, 6)
+    assert s.threads[0].stick && s.threads[0].at_end()
+}
+
+test "a reply can be sent right after deleting a message, but not past one that was never shown" {
+    let s = mid_history()
+    drop_here(mut s, 50, 6)
+    assert s.threads[0].revision == 6
+    let t = mid_history()
+    drop_here(mut t, 50, 7)
+    assert t.threads[0].revision == 5
+}
+
+test "a message deleted in another window goes from this one without moving the view" {
+    let s = mid_history()
+    let top = at(s, 100)
+    answer(mut s, .Changes, erased(1, 6))
+    // Nothing is blanked while the archive is read.
+    assert s.threads[0].rows.len() == 200 && at(s, 100) == top
+    let pages = serve_pages(mut s, without([60]), 6)
+    assert pages == 2
+    assert s.threads[0].rows.len() == 199 && s.threads[0].row_of(60) is .None
+    assert at(s, 100) == top && !s.threads[0].stick
+    assert serve_pages(mut s, without([60]), 6) == 0
+}
+
+test "a deletion is noticed even after newer messages were already fetched" {
+    let s = mid_history()
+    answer(mut s, .Newer { chat: 1, after: 209 }, WireResult { revision: 6, ..good() })
+    assert s.threads[0].revision == 6
+    answer(mut s, .Changes, erased(1, 6))
+    let _ = serve_pages(mut s, without([150]), 6)
+    assert s.threads[0].row_of(150) is .None && s.threads[0].rows.len() == 199
+}
+
+test "messages that arrive during the comparison stay" {
+    let s = mid_history()
+    answer(mut s, .Changes, erased(1, 6))
+    answer(mut s, .Newer { chat: 1, after: 209 }, WireResult { messages: rows(210, 212, 1), revision: 8, ..good() })
+    let left = without([209])
+    left.append_move(rows(210, 212, 1))
+    let _ = serve_pages(mut s, left, 8)
+    assert s.threads[0].rows.len() == 201 && s.threads[0].row_of(209) is .None && s.threads[0].row_of(211) is .Some(_)
+}
+
+test "a chat cleared in another window ends up empty, or with what came after" {
+    for left in [rows(0, 0, 1), rows(300, 302, 1)] {
+        let s = mid_history()
+        answer(mut s, .Changes, erased(1, 6))
+        let _ = serve_pages(mut s, left, 6)
+        assert s.threads[0].rows.len() == left.len() && s.threads[0].loaded
+    }
+}
+
+test "an older page asked for by a deleted message is asked for again" {
+    let s = mid_history()
+    s.threads[0].has_older = true
+    s.threads[0].list.anchor = ui.Anchor { row: 0, within: 0 }
+    s.tend()
+    assert asked(s, "messages") == 1
+    s.jobs.clear()
+    drop_here(mut s, 10, 6)
+    let befores = [j.request.before for j in s.jobs if j.request.op == "messages"]
+    assert befores == [11]
+    answer(mut s, .Older { chat: 1, before: 10 }, WireResult { messages: rows(1, 10, 1), revision: 6, ..good() })
+    assert s.threads[0].rows.len() == 199
+    answer(mut s, .Older { chat: 1, before: 11 }, WireResult { messages: rows(1, 10, 1), revision: 6, ..good() })
+    assert s.threads[0].rows.len() == 208 && s.threads[0].rows[0].id == 1
+}
+
+test "a comparison cut off by an outage is made when the log is next read" {
+    let s = mid_history()
+    answer(mut s, .Changes, erased(1, 6))
+    let asked_for = [j.ticket for j in s.jobs if j.ticket is .Recheck { .. }]
+    assert asked_for.len() == 1
+    s.jobs.clear()
+    answer(mut s, asked_for[0], WireResult { error: "offline" })
+    assert s.threads[0].rows.len() == 200
+    answer(mut s, .Changes, WireResult { seq: 1, store: "archive", ..good() })
+    let _ = serve_pages(mut s, without([60]), 6)
+    assert s.threads[0].rows.len() == 199
+}
+
+test "old erasures replayed at launch are compared once, after the whole log" {
+    let s = mid_history()
+    for page in 0u64..4 {
+        let events: Vec<WireEvent> = [WireEvent { seq: page * PAGE + k + 1, chat: 1, kind: "read", target: ERASED, revision: 1 } for k in 0..PAGE]
+        answer(mut s, .Changes, WireResult { seq: (page + 1) * PAGE, store: "archive", events: move events, ..good() })
+        assert asked(s, "messages") == 0
+    }
+    answer(mut s, .Changes, WireResult { seq: 4 * PAGE, store: "archive", ..good() })
+    assert asked(s, "messages") == 1
+}
+
+priv fn proposed(id: u64, revision: u64) -> WireDraft { WireDraft { id, chat: 1, agent: "a", body: "quotes the chat $id", revision } }
+
+test "suggestions written before a clear or a deletion go at once, and later ones stay" {
+    for edit in [Change.Clear, Change.Drop] {
+        let s = mid_history()
+        s.threads[0].proposals = [proposed(7, 4), proposed(9, 5)]
+        s.threads[0].proposal = 1
+        answer(mut s, .Manage { chat: 1, message: 50, edit }, WireResult { revision: 6, ..good() })
+        assert s.threads[0].proposals.is_empty() && s.proposal() is .None
+    }
+    let s = mid_history()
+    s.threads[0].proposals = [proposed(7, 4), proposed(9, 5), proposed(11, 6), proposed(12, 6)]
+    s.threads[0].proposal = 3
+    answer(mut s, .Changes, erased(1, 6))
+    assert [p.id for p in s.threads[0].proposals] == [11, 12]
+    assert s.threads[0].proposal == 1 && asked(s, "drafts") == 1
+}
+
+test "a refused deletion changes nothing" {
+    let s = mid_history()
+    s.threads[0].proposals = [proposed(9, 5)]
+    answer(mut s, .Manage { chat: 1, message: 50, edit: .Drop }, WireResult { error: "stale" })
+    assert s.threads[0].rows.len() == 200 && s.threads[0].proposals.len() == 1
+}
+
+test "a deletion in another window closes a search but not a recording" {
+    let s = mid_history()
+    s.find.open = true
+    s.menu = Panel { name: "mic", chat: 1 }
+    answer(mut s, .Changes, erased(1, 6))
+    assert !s.find.open && s.menu.name == "mic"
+    for a in s.acts { assert !(a is .Media(name) && name == "discard") }
+    // Losing the chat itself does end it.
+    s.invalidate_history(1)
+    let ended = false
+    for a in s.acts { if a is .Media(name) && name == "discard" { ended = true } }
+    assert ended && !s.menu.up()
+}
+
+test "a delayed clear notification never closes the next chat confirmation" {
+    let s = mid_history()
+    answer(mut s,.Manage { chat:1, message:0, edit:.Clear },WireResult { revision:6,..good() })
+    answer(mut s,.Latest { chat:1 },WireResult { revision:6,..good() })
+    s.chats[0].revision = 6
+    s.act(.Menu { name:"row", chat:1, id:0 })
+    s.act(action("delete"))
+    answer(mut s,.Changes,erased(1,6))
+    assert s.menu.name == "delete" && s.menu.revision == 6 && s.menu.chat == 1
+    s.act(.Escape)
+    assert !s.menu.up()
+}
+
+test "an erased message closes its text but leaves an unrelated contact open" {
+    let s = mid_history()
+    s.act(.Menu { name:"messageInfo", chat:1, id:109 })
+    answer(mut s,.Changes,erased(1,6))
+    assert !s.menu.up()
+    s.act(.Menu { name:"contact", chat:1, id:0 })
+    answer(mut s,.Changes,erased(2,7))
+    assert s.menu.name == "contact"
+    s.invalidate_history(1)
+    assert !s.menu.up()
+}

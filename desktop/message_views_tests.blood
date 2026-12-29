@@ -1,0 +1,208 @@
+namespace desktop
+
+/// Chat 1 with message 19 written here a minute ago and message 18 by the other person.
+priv fn writing_now() -> Fio {
+    let s = at_home()
+    s.archive_id = "archive"
+    s.chats[0].revision = 5
+    s.threads[0].rows[9].mine = true
+    s.threads[0].rows[9].sender = "You"
+    s.now = s.threads[0].rows[9].ts.to_i64() + 60
+    s
+}
+
+priv fn open_menu(mut s: Fio, name: str, id: u64) { s.act(.Menu { name: name.clone(), chat: 1, id }) }
+
+priv fn offered(s: Fio) -> Vec<str> { [c.key.clone() for c in s.choices()] }
+
+/// What the last request asked the archive to do, as one line.
+priv fn last_ask(s: Fio) -> str {
+    if s.jobs.is_empty() { return "" }
+    let r = s.jobs[s.jobs.len() - 1].request
+    "${r.op} ${r.action} ${r.chat} ${r.id} ${r.body}"
+}
+
+test "a message offers only what can be done with it" {
+    let s = writing_now()
+    open_menu(mut s, "message", 19)
+    assert offered(s) == ["reply", "copy", "forward", "star", "pinMenu", "editMessage", "messageInfo", "deleteMessage"]
+    open_menu(mut s, "message", 18)
+    assert offered(s) == ["reply", "copy", "forward", "star", "pinMenu", "messageInfo", "deleteMessage"]
+    // Fifteen minutes later the words are settled.
+    s.now += 900
+    open_menu(mut s, "message", 19)
+    assert !offered(s).contains("editMessage")
+    s.threads[0].rows[8].pinned_until = s.now.to_u64() + 60
+    open_menu(mut s, "message", 18)
+    assert offered(s).contains("unpinMessage") && !offered(s).contains("pinMenu")
+    s.now += 60
+    assert offered(s).contains("pinMenu")
+}
+
+test "a blocked chat offers no reply, reaction, pin or edit" {
+    let s = writing_now()
+    s.chats[0].blocked = true
+    s.threads[0].rows[8].pinned_until = s.now.to_u64() + 60
+    open_menu(mut s, "message", 19)
+    assert offered(s) == ["copy", "forward", "star", "messageInfo", "deleteMessage"]
+    assert s.over_menu("message") == 0.0
+    // A pin can still be taken off.
+    open_menu(mut s, "message", 18)
+    assert offered(s).contains("unpinMessage")
+}
+
+test "choosing a reaction asks for it, and choosing it again takes it off" {
+    let s = writing_now()
+    open_menu(mut s, "react", 18)
+    open_menu(mut s, "react:👍", 18)
+    assert last_ask(s) == "manage react 1 18 👍"
+    assert !s.menu.up()
+    s.pending_change = false
+    s.threads[0].rows[8].reaction = "👍"
+    open_menu(mut s, "message", 18)
+    open_menu(mut s, "react:👍", 18)
+    assert last_ask(s) == "manage react 1 18 "
+    s.pending_change = false
+    open_menu(mut s, "react:❤️", 18)
+    assert last_ask(s) == "manage react 1 18 ❤️"
+}
+
+test "more reactions open in place" {
+    let s = writing_now()
+    open_menu(mut s, "message", 18)
+    let before = s.over_menu("message")
+    open_menu(mut s, "moreReactions", 18)
+    assert s.menu.name == "message" && s.menu.id == 18 && s.menu.all
+    assert s.over_menu("message") > before
+    assert s.jobs.is_empty()
+}
+
+test "a pin lasts as long as was chosen, for the message its menu was opened on" {
+    for (key, days) in [("pin24", 1u64), ("pin7", 7), ("pin30", 30)] {
+        let s = writing_now()
+        open_menu(mut s, "message", 18)
+        s.menu.x = 500.0
+        s.menu.y = 300.0
+        s.act(action("pinMenu"))
+        assert s.menu.submenu() && s.menu.parent() == "message" && s.menu.id == 18
+        assert s.menu.x == 500.0 && s.menu.y == 300.0
+        assert offered(s) == ["pin24", "pin7", "pin30"]
+        s.act(action(key))
+        assert last_ask(s) == "manage pinMessage 1 18 "
+        assert s.jobs[0].request.until == s.now.to_u64() + days * 86400
+    }
+    let s = writing_now()
+    s.threads[0].rows[8].pinned_until = s.now.to_u64() + 60
+    open_menu(mut s, "message", 18)
+    s.act(action("unpinMessage"))
+    assert last_ask(s) == "manage unpinMessage 1 18 "
+}
+
+test "the edit sheet starts with the message's own lines and saves them once" {
+    let s = writing_now()
+    s.threads[0].rows[9].body = "first\nsecond"
+    open_menu(mut s, "message", 19)
+    s.act(action("editMessage"))
+    assert s.menu.name == "editMessage" && s.menu.modal() && s.menu.words == "first\nsecond"
+    assert s.editor_for() == EDITOR
+    let put = false
+    for a in s.acts { if a is .Write { chat, text } { if chat == EDITOR && text == "first\nsecond" { put = true } } }
+    assert put
+    s.menu.words = "  first\nthird \n"
+    s.act(action("save"))
+    s.act(action("save"))
+    assert asked(s, "manage") == 1 && last_ask(s) == "manage edit 1 19 first\nthird"
+    // The words stay until the archive has them.
+    assert s.menu.name == "editMessage"
+}
+
+test "an edit that is empty, too long or unchanged asks for nothing" {
+    let s = writing_now()
+    open_menu(mut s, "message", 19)
+    s.act(action("editMessage"))
+    s.menu.words = " \n "
+    s.act(action("save"))
+    assert s.jobs.is_empty() && s.menu.name == "editMessage" && !s.menu.detail.is_empty()
+    s.menu.words = "x".repeat(4001)
+    s.act(action("save"))
+    assert s.jobs.is_empty() && s.menu.name == "editMessage"
+    s.menu.words = "m19 "
+    s.act(action("save"))
+    assert s.jobs.is_empty() && !s.menu.up() && s.editor_for() == 1
+}
+
+test "a chat is renamed from its details, starting from the name it has" {
+    let s = writing_now()
+    open_menu(mut s, "contact", 0)
+    s.act(action("rename"))
+    assert s.menu.name == "rename" && s.menu.field.value == "Marina Costa" && s.menu.id == 0
+    let typing = false
+    for a in s.acts { if a is .FocusFind { typing = true } }
+    assert typing
+    s.act(action("save"))
+    assert s.jobs.is_empty() && s.menu.name == "contact"
+    s.act(action("rename"))
+    s.menu.field.set(" Mari ")
+    s.act(action("save"))
+    assert last_ask(s) == "manage rename 1 0 Mari" && s.menu.name == "rename"
+}
+
+test "a reply shows who and what it answers until it is cancelled" {
+    let s = writing_now()
+    open_menu(mut s, "message", 18)
+    s.act(action("reply"))
+    assert !s.menu.up() && s.reply_id(1) == 18 && s.draft(1).is_empty()
+    let .Some(m) = s.replying(1) else { return }
+    let q = s.quote_of(m)
+    assert q.who == "Marina Costa" && q.text == "m18" && q.source == 18
+    open_menu(mut s, "cancelReply", 18)
+    assert s.reply_id(1) == 0
+}
+
+test "a quote names its author, and says when the original is gone" {
+    let s = writing_now()
+    let m = row(30, 1, "yes", true)
+    assert s.quote_in(m) is .None
+    m.reply_to = 5
+    m.quote = "are you coming?"
+    m.quote_sender = "Marina Costa"
+    if s.quote_in(m) is .Some(q) { assert q.who == "Marina Costa" && q.text == "are you coming?" && q.source == 5 } else { assert false }
+    m.quote_mine = true
+    s.pt = true
+    if s.quote_in(m) is .Some(q) { assert q.who == "Você" } else { assert false }
+    m.quote = ""
+    m.quote_sender = ""
+    m.quote_mine = false
+    if s.quote_in(m) is .Some(q) { assert q.source == 0 && q.who.is_empty() && q.text == "Mensagem original apagada" } else { assert false }
+}
+
+test "a quoted recording is named instead of transcribed" {
+    let s = writing_now()
+    s.threads[0].rows[8].kind = "voice"
+    s.threads[0].rows[8].duration = 23
+    let m = row(30, 1, "ok", true)
+    m.reply_to = 18
+    m.quote = "the words of the recording"
+    m.quote_sender = "Marina Costa"
+    if s.quote_in(m) is .Some(q) { assert q.text == "Voice message (0:23)" && q.symbol == "mic.fill" } else { assert false }
+}
+
+test "presses on the pinned bar walk through the pins and come round" {
+    let pins: Vec<WireMessage> = [row(9, 1, "c", false), row(5, 1, "b", false), row(2, 1, "a", false)]
+    assert pin_next(pins, 0) == 0 && pin_next(pins, 9) == 1 && pin_next(pins, 5) == 2 && pin_next(pins, 2) == 0
+    assert pin_next(pins, 7) == 0
+}
+
+test "an edited message says so beside its time" {
+    let s = writing_now()
+    let m = row(30, 1, "x", true)
+    let plain = s.stamp_words(m)
+    m.edited_at = m.ts + 5
+    assert s.stamp_words(m) == "Edited $plain"
+    s.pt = true
+    assert s.stamp_words(m) == "Editada $plain"
+    assert s.stamp_marks_w(m) == 0.0
+    m.starred = true
+    m.pinned_until = s.now.to_u64() + 5
+    assert s.stamp_marks_w(m) > 0.0
+}

@@ -1,0 +1,33 @@
+#!/bin/sh
+# Install the pinned compiler under this checkout only. Never change the user's PATH.
+set -eu
+cd "$(dirname "$0")/.."
+version=0.0.25
+dir="$PWD/.tools/blood/toolchains/v$version"
+case "$(uname -sm)" in
+    'Darwin arm64')
+        platform=macos-arm64
+        archive_sha=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566 ;;
+    'Linux x86_64')
+        platform=linux-x86_64
+        archive_sha=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 ;;
+    *) echo "Use an Apple silicon Mac for WhatsBlood, or Linux x86_64 for headless tests." >&2; exit 1 ;;
+esac
+if [ ! -x "$dir/blood" ]; then
+    mkdir -p .tools
+    temp=$(mktemp -d "$PWD/.tools/setup.XXXXXX")
+    trap 'rm -rf -- "$temp"' EXIT
+    artifact="blood-$version-$platform.tar.gz"
+    fetch() {
+        curl --retry 2 --connect-timeout 20 --max-time 300 --proto '=https' --proto-redir '=https' -fsSL "$1" -o "$temp/$2"
+    }
+    # Use the installer from the same release. The website serves a moving version.
+    fetch https://raw.githubusercontent.com/anomalyco/blood/427981f4d5a53da52eaa1f70b75170bd23c2de46/tools/install/install.sh install.sh
+    (cd "$temp"; printf '%s  install.sh\n' 274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3 | shasum -a 256 -c -)
+    fetch "https://github.com/anomalyco/blood/releases/download/v$version/$artifact" "$artifact"
+    printf '%s  %s\n' "$archive_sha" "$artifact" > "$temp/checksums"
+    sh "$temp/install.sh" --archive "$temp/$artifact" --checksums "$temp/checksums" \
+        --root "$PWD/.tools/blood" --version "$version" --no-default
+fi
+test "$(cat "$dir/.archive-sha256")" = "$archive_sha"
+"$dir/blood" --version

@@ -1,0 +1,223 @@
+/// A microphone press never sends a short tap. A deliberate hold can slide left to
+/// cancel or up to lock. In either mode, only the captured chat may receive the clip.
+namespace desktop
+
+pub struct Take {
+    held: bool = false
+    started: u64 = 0
+    paused: bool = false
+    sealed: bool = false
+    joining: str = ""
+    levels: Vec<f32> = []
+    last: u64 = 0
+    peaks: Vec<f32> = []
+    reviewing: bool = false
+    playing: bool = false
+    position: u64 = 0
+}
+
+pub fn Fio.start_take(mut s: Fio, chat: u64, held: bool) {
+    if s.menu.up() || chat != s.open || chat == 0 || s.media.sending { return }
+    let .Some(c) = s.chat(chat) else { return }
+    if c.locked || c.restricted || c.blocked { return }
+    s.menu = Panel { name:"mic",chat,revision:c.revision }
+    s.media = Transfer { reply_to:s.reply_id(chat), take:Take { held, started:s.ms } }
+    s.acts.push(.Media("begin"))
+}
+
+pub fn Fio.handle_hold(mut s: Fio, e: ui.DragEvent) {
+    if e.kind is .Start { s.start_take(s.open,true); return }
+    if s.menu.name != "mic" || !s.media.take.held { return }
+    if e.kind is .Cancel || e.dx <= -78.0 {
+        s.media.take.held = false
+        s.take_command("discardTake")
+    } else if e.dy <= -54.0 {
+        s.media.take.held = false
+    } else if e.kind is .End {
+        s.media.take.held = false
+        // The permission prompt or a very quick click may predate the first sample.
+        if s.media.recording && s.media.elapsed >= 1000 && s.ms >= s.media.take.started + 400 {
+            s.take_command("sendTake")
+        }
+    }
+}
+
+pub fn Fio.seek_review(mut s: Fio, part: f32) {
+    if s.menu.name != "mic" || s.media.sending || !s.media.take.paused || s.media.clip.key.is_empty() || !s.media.take.joining.is_empty() { return }
+    s.media.take.position = (s.media.clip.ms.to_f32()*std.num.clamp(part,0.0,1.0)).to_u64()
+    s.acts.push(.Media("seekTake"))
+}
+
+pub fn Fio.take_command(mut s: Fio, cmd: str) {
+    if s.media.sending || s.menu.name != "mic" { return }
+    if cmd == "discardTake" || cmd == "close" || cmd == "back" && !s.media.recording && !s.media.take.paused && s.media.clip.key.is_empty() && s.media.take.joining.is_empty() {
+        s.acts.push(.Media("discard"))
+        s.menu = Panel {}
+        return
+    }
+    if !s.media.take.joining.is_empty() || s.media.waiting { return }
+    if s.media.recording && (cmd == "pauseTake" || cmd == "back" || cmd == "voiceSpace") {
+        s.acts.push(.Media("pauseTake"))
+    } else if cmd == "sendTake" && s.media.elapsed >= 1000 {
+        if s.media.take.sealed { s.acts.push(.Media("stopReview")); s.post_clip() }
+        else if s.media.recording || s.media.take.paused { s.acts.push(.Media("sendTake")) }
+    } else if s.media.take.paused && !s.media.clip.key.is_empty() && (cmd == "playTake" || cmd == "voiceSpace") {
+        s.acts.push(.Media("playTake"))
+    } else if cmd == "resumeTake" && s.media.take.paused && !s.media.take.sealed {
+        s.acts.push(.Media("resumeTake"))
+    } else if cmd == "begin" && !s.media.recording && !s.media.take.paused {
+        s.acts.push(.Media("begin"))
+    }
+}
+
+pub fn Stage.stop_review(mut g: Stage) needs { Native, Clips } {
+    if !g.app.media.take.reviewing { return }
+    Native.voice_pause()
+    g.app.media.take.reviewing = false
+    g.app.media.take.playing = false
+    g.app.media.take.position = 0
+    g.restore_player()
+}
+
+priv fn Stage.review(mut g: Stage, play: bool) needs { Native, Clips } {
+    if !g.app.media.take.paused || g.app.media.clip.key.is_empty() { return }
+    if !g.app.media.take.reviewing {
+        let path = clip_file(g.home,g.app.media.clip.key)
+        if path.is_empty() || Native.voice_open(path) == 0 {
+            g.app.menu.detail = g.app.media_problem("missing")
+            g.restore_player()
+            return
+        }
+        Native.voice_speed(100)
+        g.app.media.take.reviewing = true
+    }
+    if play && g.app.media.take.playing {
+        Native.voice_pause()
+        g.app.media.take.playing = false
+        g.app.media.take.position = Native.voice_position()
+    } else {
+        if play && g.app.media.take.position >= g.app.media.clip.ms { g.app.media.take.position = 0 }
+        Native.voice_seek(g.app.media.take.position)
+        if play {
+            g.app.media.take.playing = Native.voice_play() == 1
+            if !g.app.media.take.playing { g.app.menu.detail = g.app.media_problem("unsupported") }
+        }
+    }
+    g.dirty = true
+}
+
+pub fn Stage.track_review(mut g: Stage) needs { Native, Clips } {
+    if g.app.menu.name != "mic" || !g.app.media.take.paused { return }
+    if g.app.media.take.playing {
+        g.app.media.take.playing = Native.voice_playing() == 1
+        g.app.media.take.position = if g.app.media.take.playing { Native.voice_position() } else { 0 }
+        g.dirty = true
+    }
+    if g.app.media.take.peaks.is_empty() && !g.app.media.clip.key.is_empty() {
+        let peaks = take_wave()
+        if !peaks.is_empty() { g.app.media.take.peaks = move peaks; g.dirty = true }
+    }
+}
+
+/// A paused take joins in the background. Do not hand a temporary key to the archive.
+/// Once sealed, the same retry key survives a lost answer or a chat revision change.
+priv fn Stage.finish_take(mut g: Stage, send: bool) needs { Clips, Native } {
+    if g.app.media.sending || g.app.media.take.sealed { return }
+    g.stop_review()
+    g.app.media.recording = false
+    g.app.media.take.held = false
+    g.dirty = true
+    let clip = pause_voice()
+    if clip.error.is_empty() && send && clip.ms >= 1000 {
+        // A failed disk commit must leave the playable draft addressable.
+        g.app.media.clip = clip.clone()
+        g.app.media.elapsed = clip.ms
+        clip = stop_voice()
+    }
+    if clip.error == "busy" {
+        g.app.media.take.joining = if send { "send" } else { "pause" }
+        return
+    }
+    g.app.media.take.joining = ""
+    g.app.media.take.paused = true
+    if !clip.error.is_empty() {
+        g.app.menu.detail = g.app.media_problem(clip.error)
+        if !g.app.media.clip.key.is_empty() { request_wave(g.home,g.app.media.clip.key) }
+        return
+    }
+    g.app.media.elapsed = clip.ms
+    g.app.media.take.peaks.clear()
+    g.app.media.clip = move clip
+    g.app.menu.detail = if g.app.media.elapsed < 1000 { g.app.media_problem("short") } else { "" }
+    if send && g.app.media.elapsed >= 1000 {
+        g.app.media.take.sealed = true
+        g.app.post_clip()
+    } else { request_wave(g.home, g.app.media.clip.key) }
+}
+
+pub fn Stage.control_take(mut g: Stage, cmd: str) needs { Native, Clips } {
+    if cmd == "stopReview" { g.stop_review(); return }
+    if g.app.menu.name != "mic" || g.app.menu.chat != g.app.open || g.app.media.sending { return }
+    if cmd == "playTake" || cmd == "seekTake" { g.review(cmd=="playTake"); return }
+    // A render or a test mode may play a supplied file silently, never open the microphone.
+    if g.offscreen { return }
+    match cmd {
+        "begin" => {
+            if g.app.media.recording || g.app.media.waiting || g.app.media.take.paused { return }
+            Native.voice_pause()
+            g.app.voice.playing = false
+            hide_clip()
+            g.app.menu.detail = ""
+            g.app.media.waiting = true
+            if mic_access() == 0 {
+                g.app.media.take.held = false
+                ask_mic()
+            }
+        }
+        "pauseTake" | "sendTake" => g.finish_take(cmd == "sendTake")
+        "resumeTake" => {
+            if !g.app.media.take.paused || g.app.media.take.sealed { return }
+            g.stop_review()
+            let error = resume_voice()
+            if !error.is_empty() { g.app.menu.detail = g.app.media_problem(error); return }
+            g.app.menu.detail = ""
+            g.app.media.take.paused = false
+            g.app.media.recording = true
+            g.app.media.clip = Clip {}
+        }
+        _ => {}
+    }
+    g.dirty = true
+}
+
+pub fn Stage.track_media(mut g: Stage) needs { Clips, Native } {
+    if g.app.menu.name != "mic" || g.app.menu.chat != g.app.open {
+        if g.app.media.recording || g.app.media.waiting || g.app.media.take.paused || !g.app.media.take.joining.is_empty() { g.discard_media() }
+        return
+    }
+    if !g.app.media.take.joining.is_empty() {
+        g.finish_take(g.app.media.take.joining=="send")
+        return
+    }
+    if g.app.media.waiting {
+        let status = mic_access()
+        if status == 0 || status == 1 && !g.app.active { return }
+        g.app.media.waiting = false
+        let error = if status == 1 { start_voice(g.home) } else if status == 2 { "microphone" } else { "unavailable" }
+        g.app.media.recording = error.is_empty()
+        if !error.is_empty() { g.app.menu.detail = g.app.media_problem(error); g.app.media.take.held = false }
+        g.dirty = true
+    }
+    if g.app.media.recording {
+        let take = voice_take()
+        if !take.recording || !g.app.active { g.finish_take(false); return }
+        g.app.media.level = take.level
+        g.app.media.elapsed = take.ms
+        if take.ms >= g.app.media.take.last + 60 {
+            g.app.media.take.last = take.ms
+            if g.app.media.take.levels.len() >= 96 { let _ = g.app.media.take.levels.remove(0) catch { std.NotFound {} => return } }
+            g.app.media.take.levels.push(take.level.to_f32()/1000.0)
+        }
+        g.dirty = true
+    }
+}

@@ -1,0 +1,172 @@
+/// What a person does to one message: react, edit, pin, answer. The archive decides, and each change
+/// is read back from it, so this window never shows something that wasn't saved.
+namespace desktop
+
+/// How long after sending a message its words can still change, in seconds.
+priv const EDIT_FOR: u64 = 900
+priv const PINS_MAX: u64 = 3
+
+// Changes
+
+/// Asks for one change to message `id`, or to the chat's name. A message that arrived since the menu
+/// opened doesn't make it a different message, so the newest revision known here is the one named.
+pub fn Fio.message_change(mut s: Fio, command: str, chat: u64, id: u64, revision: u64, body: str, until: u64) {
+    let edit = match command {
+        "react" | "pinMessage" | "unpinMessage" => Change.Mark
+        "edit" => Change.Edit
+        "rename" => Change.Rename
+        _ => return
+    }
+    let known = if s.chat(chat) is .Some(c) { c.revision } else { 0 }
+    let words = if edit == .Mark { body.clone() } else { body.trim().clone() }
+    let error = s.change(command, chat, id, std.num.max(revision, known), until, words, edit)
+    if !error.is_empty() { s.refuse_change(chat, id, edit, error) }
+}
+
+/// Words someone is still writing stay where they are, with the reason beside them.
+pub fn Fio.refuse_change(mut s: Fio, chat: u64, id: u64, edit: Change, code: str) {
+    if s.refuse_answer(chat, id, code) { return }
+    if (edit == .Edit || edit == .Rename) && s.writing(chat, id) { s.menu.detail = s.reason(code) } else { s.failure(code) }
+}
+
+/// The editor for message `id` is open.
+pub fn Fio.writing(s: Fio, chat: u64, id: u64) -> bool { s.menu.editable() && s.menu.chat == chat && s.menu.id == id }
+
+/// The archive took the change. Reads back what it touched.
+pub fn Fio.settle_change(mut s: Fio, chat: u64, id: u64, edit: Change) {
+    s.settle_answer(chat, id, edit)
+    if (edit == .Edit || edit == .Rename) && s.writing(chat, id) { s.choose("back", 0, 0) }
+    if edit == .Rename { return }
+    s.ask_pins(chat)
+    if edit == .Edit { s.search_again() }
+    s.recollect(chat)
+    let .Some(i) = s.thread_at(chat) else { return }
+    let words = edit == .Edit
+    for target in [m.id for m in s.threads[i].rows if m.id == id || words && m.reply_to == id] { s.reread(chat, target) }
+    if words && s.reply_id(chat) == id && s.threads[i].row_of(id) is .None { s.reread(chat, id) }
+}
+
+/// Reads one message again. If it is gone, the answer says so by leaving it out.
+pub fn Fio.reread(mut s: Fio, chat: u64, id: u64) {
+    let before = id + 1
+    s.ask(.Recheck { chat, before, one: true }, WireRequest { op: "messages", chat, before, limit: 1 })
+}
+
+/// True when `e` moved its chat on, which is what an edit or a deletion does and a reaction or a pin
+/// doesn't. Every event names the revision its chat had then, so the log itself tells them apart.
+pub fn Fio.follow_log(mut s: Fio, e: WireEvent) -> bool {
+    let last = s.logged.lookup(e.chat) ?? 0
+    if e.revision > last { s.logged.insert(e.chat, e.revision) }
+    e.revision > last
+}
+
+/// This window made the change `e` tells of, and has already shown it.
+pub fn Fio.did(mut s: Fio, e: WireEvent) -> bool {
+    let n = s.own.len()
+    s.own.retain { x => x.chat != e.chat || x.revision != e.revision }
+    s.own.len() < n
+}
+
+/// The loaded messages of `chat` may not be as the archive has them now.
+pub fn Fio.touch(mut s: Fio, chat: u64) { if !s.memory.touched.contains(chat) { s.memory.touched.push(chat) } }
+
+/// Puts the archive's rows in place of the same ones here. The view stays where it is.
+pub fn Fio.renew(mut s: Fio, i: u64, page: Vec<WireMessage>) {
+    let chat = s.threads[i].chat
+    let k: u64 = 0
+    for m in page {
+        while k < s.threads[i].rows.len() && s.threads[i].rows[k].id < m.id { k += 1 }
+        if k == s.threads[i].rows.len() { return }
+        if s.threads[i].rows[k] == m || s.threads[i].rows[k].id != m.id { continue }
+        if s.threads[i].rows[k].body != m.body {
+            let _ = s.breaks.remove(m.id)
+            if s.writing(chat, m.id) {
+                s.menu.detail = s.tr("Esta mensagem foi editada em outra janela. Salvar substitui aquela versão.", "This message was edited in another window. Saving replaces that version.")
+            }
+        }
+        s.threads[i].rows[k] = m.clone()
+    }
+}
+
+/// Line breaks are kept by message, and only fit the words they were found for.
+pub fn Fio.forget_breaks(mut s: Fio, page: Vec<WireMessage>) { for m in page { let _ = s.breaks.remove(m.id) } }
+
+// Pins
+
+/// Still pinned. The archive keeps the date after it has passed.
+pub fn Fio.is_pinned(s: Fio, m: WireMessage) -> bool { m.pinned_until.to_i64() > s.now }
+
+/// The pinned messages of a chat that has been opened, newest first. They may be older than what is loaded.
+pub fn Fio.pins_of(s: Fio, chat: u64) -> Vec<WireMessage> {
+    let .Some(i) = s.thread_at(chat) else { return [] }
+    [m.clone() for m in s.threads[i].pins if s.is_pinned(m)]
+}
+
+pub fn Fio.ask_pins(mut s: Fio, chat: u64) {
+    if s.thread_at(chat) is .Some(_) { s.ask(.Pins { chat }, WireRequest { op: "pins", chat, limit: PINS_MAX }) }
+}
+
+pub fn Fio.take_pins(mut s: Fio, chat: u64, move r: WireResult) {
+    let .Some(i) = s.thread_at(chat) else { return }
+    if r.error == "offline" { s.touch(chat); return }
+    s.threads[i].pins = move r.messages
+}
+
+// Editing
+
+/// The person's own words, recent enough to change.
+pub fn Fio.can_edit(s: Fio, m: WireMessage) -> bool {
+    let .Some(c) = s.chat(m.chat) else { return false }
+    m.mine && m.kind == "text" && !m.is_card() && m.attachment.is_empty() && !c.blocked && !c.restricted && s.now <= (m.ts + EDIT_FOR).to_i64()
+}
+
+// Replies
+
+/// Answers message `id` with whatever the person sends next in `chat`.
+pub fn Fio.begin_reply(mut s: Fio, chat: u64, id: u64) {
+    let blocked = if s.chat(chat) is .Some(c) { if c.restricted { return }; c.blocked } else { return }
+    let .Some(i) = s.thread_at(chat) else { return }
+    let .Some(k) = s.threads[i].row_of(id) else { return }
+    if blocked { s.failure("blocked"); return }
+    s.threads[i].reply = [s.threads[i].rows[k].clone()]
+    s.threads[i].picked = 0
+    if s.threads[i].notice == s.reply_gone() { s.threads[i].notice = "" }
+    if s.open == chat { s.acts.push(.FocusComposer) }
+}
+
+pub fn Fio.cancel_reply(mut s: Fio, chat: u64) { if s.thread_at(chat) is .Some(i) { s.threads[i].reply.clear() } }
+
+/// The reply to `id` went out. One the person has chosen since stays.
+pub fn Fio.end_reply(mut s: Fio, chat: u64, id: u64) { if s.reply_id(chat) == id { s.cancel_reply(chat) } }
+
+/// Message `id` is gone. A reply to it ends, and says so before anything is sent without the quote.
+pub fn Fio.lose_reply(mut s: Fio, chat: u64, id: u64) {
+    if id == 0 || s.reply_id(chat) != id { return }
+    s.cancel_reply(chat)
+    if s.thread_at(chat) is .Some(i) { s.threads[i].notice = s.reply_gone() }
+}
+
+/// The message being answered in `chat`, as the archive last had it.
+pub fn Fio.replying(s: Fio, chat: u64) -> Option<view WireMessage> {
+    let .Some(i) = s.thread_at(chat) else { return .None }
+    s.threads[i].reply.get_view(0)
+}
+
+/// 0 when nothing is being answered.
+pub fn Fio.reply_id(s: Fio, chat: u64) -> u64 { if s.replying(chat) is .Some(m) { m.id } else { 0 } }
+
+/// `page` is everything the archive has in `chat` from message `from` up to `before`.
+pub fn Fio.meet_reply(mut s: Fio, chat: u64, from: u64, before: u64, page: Vec<WireMessage>) {
+    let id = s.reply_id(chat)
+    if id == 0 || id < from || id >= before { return }
+    for m in page {
+        if m.id != id { continue }
+        if s.thread_at(chat) is .Some(i) { s.threads[i].reply = [m.clone()] }
+        return
+    }
+    s.lose_reply(chat, id)
+}
+
+pub fn Fio.reply_gone(s: Fio) -> str {
+    s.tr("A mensagem que você respondia não existe mais. O próximo envio vai sem a citação.", "The message you were replying to is gone. Your next send goes without the quote.")
+}

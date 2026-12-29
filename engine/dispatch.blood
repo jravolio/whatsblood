@@ -1,0 +1,133 @@
+/// One request line in, one response line out. The listener a client reached decides what it may ask.
+namespace fiod
+
+/// Which listener a client came through. Nothing in a request can change it.
+@derive(Copy, Eq, Show)
+pub enum Surface { App, Agent }
+
+@derive(Copy, Eq)
+enum Op { Status, Chats, Messages, Search, Changes, Draft, Proposal, Drafts, Dismiss, Approve, Send, Incoming, Read, Resume, Compose, Remember, Manage, Create, Attach, Stars, Media, Directory, Pins, PinnedMessages, StarredMessages, SharedMedia, CreatePoll, CreateEvent, PreviewAll, ManageAll }
+
+priv fn op_named(name: str) -> Option<Op> {
+    match name {
+        "status" => .Some(.Status),
+        "chats" => .Some(.Chats),
+        "messages" => .Some(.Messages),
+        "search" => .Some(.Search),
+        "changes" => .Some(.Changes),
+        "draft" => .Some(.Draft),
+        "proposal" => .Some(.Proposal),
+        "drafts" => .Some(.Drafts),
+        "dismiss" => .Some(.Dismiss),
+        "approve" => .Some(.Approve),
+        "send" => .Some(.Send),
+        "incoming" => .Some(.Incoming),
+        "read" => .Some(.Read),
+        "resume" => .Some(.Resume),
+        "compose" => .Some(.Compose),
+        "remember" => .Some(.Remember),
+        "manage" => .Some(.Manage),
+        "create" => .Some(.Create),
+        "attach" => .Some(.Attach),
+        "stars" => .Some(.Stars),
+        "media" => .Some(.Media),
+        "directory" => .Some(.Directory),
+        "pins" => .Some(.Pins),
+        "pinnedMessages" => .Some(.PinnedMessages),
+        "starredMessages" => .Some(.StarredMessages),
+        "sharedMedia" => .Some(.SharedMedia),
+        "createPoll" => .Some(.CreatePoll),
+        "createEvent" => .Some(.CreateEvent),
+        "previewAll" => .Some(.PreviewAll),
+        "manageAll" => .Some(.ManageAll),
+        _ => .None,
+    }
+}
+
+/// What an agent may do: look, propose, and look up what it proposed. Written as a list to extend on purpose, so a new
+/// operation starts out closed to agents.
+priv fn agent_may(op: Op) -> bool {
+    op is .Status | .Chats | .Messages | .Search | .Changes | .Draft | .Proposal | .PinnedMessages | .StarredMessages | .SharedMedia
+}
+
+/// The response line that refuses a request.
+pub fn refusal_line(why: Refusal) -> std.bytes.Bytes { line_of(std.json.encode(Failed { error: why.code() })) }
+
+priv fn line_of(json: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(json.len() + 1)
+    out.push_str(json)
+    out.push_byte('\n')
+    out
+}
+
+priv fn run(s: Store, surface: Surface, op: Op, r: Request, now: u64) -> str needs { SqliteSys } fails { SqlError, Refusal } {
+    match op {
+        .Status => std.json.encode(s.status()?),
+        .Chats => std.json.encode(s.chats(surface, r.query, r.listed()?)?),
+        .Directory => std.json.encode(s.chats(surface, r.query, if r.limit == 0 { DIRECTORY_MAX } else { std.num.min(r.limit, DIRECTORY_MAX) })?),
+        .Messages => if r.around == 0 {
+            std.json.encode(s.messages(surface, r.chat, r.bounds(), r.rows())?)
+        } else {
+            std.json.encode(s.around(surface, r.chat, r.bounds(), r.neighbours())?)
+        },
+        .Search => std.json.encode(s.search(surface, r)?),
+        .Changes => std.json.encode(s.changes(surface, r.store, r.after, r.rows())?),
+        .Draft => std.json.encode(s.propose(surface, r.chat, r.agent, r.body, r.revision, r.key)?),
+        .Proposal => std.json.encode(s.proposal(surface, r.agent, r.key)?),
+        .Drafts => std.json.encode(s.drafts(r.chat, r.rows())?),
+        .Dismiss => {
+            s.dismiss(r.id)?
+            std.json.encode(Done {})
+        },
+        .Approve => std.json.encode(s.approve(r.id, r.revision, now)?),
+        .Send => {
+            let (sent, cleared) = s.send(r, now)?
+            if cleared == 0 { std.json.encode(sent) } else {
+                std.json.encode(SentAndCleared { id: sent.id, revision: sent.revision, editor_revision: cleared })
+            }
+        },
+        .Incoming => std.json.encode(s.incoming(r.chat, r.sender, r.body, now)?),
+        .Manage => std.json.encode(s.manage(r, now)?),
+        .PreviewAll => std.json.encode(s.preview_all(r)?),
+        .ManageAll => std.json.encode(s.manage_all(r)?),
+        .Create => std.json.encode(s.create(r.store, r.body, r.action)?),
+        .Attach => std.json.encode(s.attach(r, now)?),
+        .CreatePoll | .CreateEvent => std.json.encode(s.publish(r, op is .CreatePoll, now)?),
+        .Stars | .StarredMessages => std.json.encode(s.kept(surface, s.sql.stars, r, 0)?),
+        .Media | .SharedMedia => std.json.encode(s.kept(surface, s.sql.media, r, 0)?),
+        .Pins | .PinnedMessages => std.json.encode(s.kept(surface, s.sql.pins, r, now)?),
+        .Resume => std.json.encode(s.resume()?),
+        .Compose => std.json.encode(s.compose(r.store, r.chat, r.revision, r.body)?),
+        .Remember => {
+            s.remember(r.store, r.chat)?
+            std.json.encode(Done {})
+        },
+        .Read => {
+            s.read(r.chat, r.revision)?
+            std.json.encode(Done {})
+        },
+    }
+}
+
+priv fn answer(s: Store, surface: Surface, line: [u8], now: u64) -> str needs { SqliteSys } fails { SqlError, Refusal } {
+    if !line.is_valid_utf8() { fail .BadRequest }
+    let r = try { std.json.decode_bytes<Request>(line)? } catch { std.json.Bad { .. } => fail .BadRequest }
+    let .Some(op) = op_named(r.op) else { fail .UnknownOp }
+    if surface is .Agent && !agent_may(op) { fail .Forbidden }
+    run(s, surface, op, r, now)?
+}
+
+/// Answers `line`, a request without its newline, that arrived through `surface` at `now` (Unix
+/// seconds). A storage failure is logged by code; nothing a request said is ever logged.
+pub fn respond(s: Store, surface: Surface, line: [u8], now: u64) -> std.bytes.Bytes needs { SqliteSys, std.sys.Stdio } {
+    try {
+        line_of(answer(s, surface, line, now)?)
+    } catch {
+        SqlError { code } => {
+            let e = SqlError { code }
+            if !e.is_busy() { std.sys.Stdio.eprintln("fiod: storage error $code") }
+            refusal_line(if e.is_busy() { .Busy } else { .Storage })
+        },
+        why => refusal_line(why),
+    }
+}
