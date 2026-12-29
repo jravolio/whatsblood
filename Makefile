@@ -1,6 +1,6 @@
 # Use a single local build at a time. The window, spoken fixture and package require macOS.
 .NOTPARALLEL:
-.PHONY: all setup binaries engine cli desktop seed check system core-processes processes portable test bundle bench gallery scenes matrix dist dist-linux
+.PHONY: all setup binaries engine cli desktop-deps desktop seed check system core-processes processes portable test bundle bench gallery scenes matrix dist dist-linux
 PYTHON := /usr/bin/python3 -B
 BLOOD := ../scripts/blood
 ifeq ($(shell uname -s),Darwin)
@@ -21,7 +21,11 @@ engine: setup
 cli: setup
 	cd cli && $(BLOOD) build --release -o ../build/fio
 
-desktop: setup
+# A frozen fetch can verify the lock only after the local cache has its receipts.
+desktop-deps: setup
+	cd desktop && $(BLOOD) pkg fetch && $(BLOOD) --frozen pkg fetch
+
+desktop: desktop-deps
 	@test "$$(uname -sm)" = "Darwin arm64" || { echo "The window needs an Apple silicon Mac. Use ./scripts/local portable for headless checks." >&2; exit 1; }
 	cd desktop && $(BLOOD) build --release -o ../build/FioUI
 
@@ -34,8 +38,7 @@ seed: setup
 		$(PYTHON) fixtures/seed.py --output build/seed.sqlite $(VOICE); \
 	fi
 
-check: setup
-	cd desktop && $(BLOOD) --frozen pkg fetch
+check: desktop-deps
 	@set -e; for target in engine cli desktop; do \
 		echo "Checking $$target"; \
 		(cd "$$target" && $(BLOOD) check && $(BLOOD) lint && $(BLOOD) test); \
