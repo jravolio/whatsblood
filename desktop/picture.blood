@@ -1,0 +1,230 @@
+/// One enlarged photograph at a time. The header, settings and chat list share the same source.
+namespace desktop
+
+@derive(Copy)
+pub enum PictureInput {
+    Toggle
+    Scale(f32)
+    Fit
+    Drag(ui.DragEvent)
+    Pan { x: f32, y: f32 }
+}
+
+@derive(Copy)
+pub struct Picture {
+    image: ui.ImageId = ui.ImageId.none()
+    chat: u64 = 0
+    stamp: u64 = 0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    legacy: bool = false
+    zoom: f32 = 1.0
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+    start_x: f32 = 0.0
+    start_y: f32 = 0.0
+    dragged: bool = false
+}
+
+pub fn Fio.picture_button(s: Fio, mut v: ui.View<Msg>, chat: WireChat) {
+    if photo_index(chat) >= s.photos.len() { return }
+    v.on_click(.Menu { name:"picture", chat:chat.id, id:0 })
+    v.describe_click_label(s.tr("Ver foto de ${chat.title}", "View ${chat.title}’s photo"))
+}
+
+pub fn Fio.owner_button(s: Fio, mut v: ui.View<Msg>) {
+    if s.custom_photo.is_none() && s.photos.len() < 16 { return }
+    v.on_click(action("picture"))
+    v.describe_click_label(s.tr("Ver minha foto de perfil", "View my profile photo"))
+}
+
+priv fn Fio.picture_source(s: Fio, chat: u64) -> u64 {
+    if chat == 0 { return if s.custom_photo.is_none() { 15 } else { 16 } }
+    if s.chat(chat) is .Some(row) { photo_index(row) } else { 99 }
+}
+
+pub fn Fio.open_picture(mut s: Fio, chat: u64) {
+    let source = s.picture_source(chat)
+    if source != 16 && source >= s.photos.len() { return }
+    let old = std.mem.replace(mut s.menu, Panel { name:"picture", chat })
+    if old.modal() { s.menu.trail = old.visited() }
+}
+
+priv fn Stage.drop_picture(mut g: Stage) needs { ui.WindowHost } {
+    if !g.app.picture.image.is_none() {
+        g.sh.release_image(g.app.picture.image)
+        g.app.picture = Picture {}
+        g.dirty = true
+    }
+}
+
+pub fn Stage.refresh_picture(mut g: Stage) needs { ui.WindowHost, Native, Clips } {
+    if g.app.menu.name != "picture" { g.drop_picture(); return }
+    let chat = g.app.menu.chat
+    let token: u64 = if chat == 0 { g.face_token } else { 0 }
+    let index = g.app.picture_source(chat)
+    if index > 16 {
+        g.drop_picture()
+        g.app.menu = Panel {}
+        g.dirty = true
+        return
+    }
+    if !g.app.picture.image.is_none() && g.app.picture.chat == chat && g.app.picture.stamp == token { return }
+    g.drop_picture()
+    let fresh = Picture { chat, stamp:token }
+    if index == 16 {
+        let photo = full_face(g.home)
+        if photo.width > 0 && photo.height > 0 && photo.rgba.len()==photo.width*photo.height*4 {
+            fresh.w = photo.width.to_f32()
+            fresh.h = photo.height.to_f32()
+            fresh.legacy = photo.legacy
+            fresh.image = g.sh.upload_image(photo.rgba, photo.width, photo.height)
+        }
+    } else {
+        let rgba: Vec<u8> = Vec.filled(512*512*4,0)
+        let side = Native.portrait(index, mut rgba)
+        if side > 0 && side <= 512 {
+            fresh.w = side.to_f32()
+            fresh.h = fresh.w
+            fresh.image = g.sh.upload_image(rgba[0..side*side*4],side,side)
+        }
+    }
+    if fresh.image.is_none() {
+        g.app.info(g.app.tr("Foto do perfil","Profile photo"), g.app.tr("Não foi possível abrir esta foto.", "This photo couldn’t be opened."))
+    } else { g.app.picture = move fresh }
+    g.dirty = true
+}
+
+priv const TOP: f32 = 64.0
+priv const BOTTOM: f32 = 64.0
+priv const MAX_ZOOM: f32 = 4.0
+
+pub fn Picture.base(p: Picture, width: f32, height: f32) -> ui.Size {
+    let factor = std.num.min(if p.legacy { 2.0 } else { 1.65 },
+        std.num.min((width-48.0)/std.num.max(p.w,1.0), (height-TOP-BOTTOM-16.0)/std.num.max(p.h,1.0)))
+    ui.Size { w:std.num.max(1.0,p.w*factor), h:std.num.max(1.0,p.h*factor) }
+}
+
+/// Keep each edge reachable, but never let a drag pull the photo away from the viewport.
+priv fn slide(offset: f32, edge: f32, frame: f32, z: f32) -> f32 {
+    let limit = std.num.max(0.0, (edge*z - frame) / 2.0)
+    std.num.clamp(offset, -limit, limit)
+}
+
+pub fn Picture.constrain(mut p: Picture, width: f32, height: f32) {
+    let size = p.base(width,height)
+    p.dx = slide(p.dx,size.w,width,p.zoom)
+    p.dy = slide(p.dy,size.h,height-TOP-BOTTOM,p.zoom)
+}
+
+pub fn Fio.adjust_picture(mut s: Fio, input: PictureInput) {
+    if s.menu.name != "picture" || s.picture.image.is_none() { return }
+    let previous = s.picture.zoom
+    match input {
+        .Toggle => s.picture.zoom = if previous > 1.0 { 1.0 } else { 2.0 }
+        .Scale(delta) => s.picture.zoom = std.num.clamp(previous + delta, 1.0, MAX_ZOOM)
+        .Fit => s.picture.zoom = 1.0
+        .Pan { x,y } => { s.picture.dx += x; s.picture.dy += y }
+        .Drag(ev) => {
+            if ev.kind is .Start {
+                s.picture.start_x = s.picture.dx
+                s.picture.start_y = s.picture.dy
+                s.picture.dragged = false
+            } else if !(ev.kind is .Cancel) {
+                // A captured pointer never receives a click. Ignore normal hand jitter
+                // and remember a real drag even if it ends right back at the start.
+                if ev.dx*ev.dx + ev.dy*ev.dy > 9.0 { s.picture.dragged = true }
+                if s.picture.dragged {
+                    s.picture.dx = s.picture.start_x + ev.dx
+                    s.picture.dy = s.picture.start_y + ev.dy
+                } else if ev.kind is .End { s.picture.zoom = 1.0 }
+            }
+        }
+    }
+    if previous != s.picture.zoom {
+        s.picture.dx *= s.picture.zoom / previous
+        s.picture.dy *= s.picture.zoom / previous
+    }
+    s.picture.constrain(s.w,s.h)
+}
+
+/// Moving the zoom anchor translates the image without moving the control or editing any pixels.
+priv fn axis(offset: f32, edge: f32, frame: f32, z: f32) -> f32 {
+    if z <= 1.0 || edge <= 0.0 { return 0.5 }
+    0.5 - slide(offset,edge,frame,z) / (edge * (z-1.0))
+}
+
+priv fn picture_keys(mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd:true }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Space, ui.Mods {}, .Picture(.Toggle))
+    v.key(.Char { ch:0x3D }, cmd, .Picture(.Scale(0.5)))
+    v.key(.Char { ch:0x2B }, ui.Mods { cmd:true,shift:true }, .Picture(.Scale(0.5)))
+    v.key(.Char { ch:0x2D }, cmd, .Picture(.Scale(-0.5)))
+    v.key(.Char { ch:0x30 }, cmd, .Picture(.Fit))
+    v.key(.Up, ui.Mods {}, .Picture(.Pan { x:0.0,y:48.0 }))
+    v.key(.Down, ui.Mods {}, .Picture(.Pan { x:0.0,y:-48.0 }))
+    v.key(.Left, ui.Mods {}, .Picture(.Pan { x:48.0,y:0.0 }))
+    v.key(.Right, ui.Mods {}, .Picture(.Pan { x:-48.0,y:0.0 }))
+}
+
+priv fn zoom_control(mut v: ui.View<Msg>, l: Look, key:str, glyph:str, label:str, step:f32, enabled:bool) {
+    if enabled { disc(mut v,l,key,glyph,label,.Bare,36.0,.Picture(.Scale(step))) }
+    else {
+        v.system_symbol(key,glyph,36.0,17.0,1,.Color { color:ui.Color.from_rgb(l.idle,1.0) })
+        v.decorative()
+    }
+}
+
+pub fn picture_view(s: Fio, mut v: ui.View<Msg>) {
+    let l = s.look
+    let chat = s.menu.chat
+    let name = if chat == 0 { s.prefs.name.clone() } else if s.chat(chat) is .Some(c) { c.title.clone() } else { "" }
+    let group = if s.chat(chat) is .Some(c) { c.kind == "group" } else { false }
+    let caption = if s.picture.legacy { s.tr("Miniatura salva · Escolha a foto de novo para ver a imagem completa", "Saved thumbnail · Choose the photo again to see the full image") }
+        else if group { s.tr("Foto do grupo","Group photo") } else { s.tr("Foto do perfil","Profile photo") }
+    let bg = v.style(ui.Style { bg:paint(if l.dark { 0x101010 } else { 0xF5F5F7 }) })
+    let z = s.picture.zoom
+    picture_keys(mut v)
+    v.col("picture", ui.Box { w:.Fill, h:.Fill, style:bg }) { mut v =>
+        v.row("top",ui.Box { h:.Fixed { pt:TOP }, pad:ui.Insets { left:88.0,right:16.0 }, align:.Center }) { mut v =>
+            v.col("heading",ui.Box { w:.Fill, gap:2.0 }) { mut v =>
+                let font = typed(14.0,18.0,ui.FACE_SEMIBOLD)
+                say(mut v,"name",fit(mut v,name,font,s.w-184.0),font,l.ink)
+                v.describe_heading()
+                say(mut v,"type",fit(mut v,caption,small(ui.FACE_REGULAR),s.w-184.0),small(ui.FACE_REGULAR),l.soft)
+            }
+            disc(mut v,l,"close","xmark",s.label(.Close),.Grey,36.0,action("back"))
+        }
+        let clip = v.style(ui.Style { clip_children:true })
+        v.col("view",ui.Box { w:.Fill,h:.Fill,align:.Center,justify:.Center,style:clip }) { mut v =>
+            v.on_click(action("back"))
+            v.describe_click_label(s.label(.Close))
+            if !s.picture.image.is_none() {
+                let size = s.picture.base(s.w,s.h)
+                let style = v.style(ui.Style { scale:z, anchor_x:axis(s.picture.dx,size.w,s.w,z), anchor_y:axis(s.picture.dy,size.h,s.h-TOP-BOTTOM,z) })
+                v.image_styled("photo",size,s.picture.image,style)
+                v.on_click(.Picture(.Toggle))
+                v.describe_click_label(if z > 1.0 { s.tr("Ajustar à janela","Fit to window") } else { s.tr("Ampliar foto","Zoom in") })
+                if z > 1.0 { v.on_drag(|ev| { .Some(.Picture(.Drag(ev))) }) }
+            }
+        }
+        v.on_input({ move e => match e.kind {
+            .Wheel { dx, dy, .. } => .Send(.Picture(.Pan { x:-dx, y:-dy }))
+            _ => .Pass
+        } })
+        v.row("tools",ui.Box { w:.Fill,h:.Fixed { pt:BOTTOM },justify:.Center,align:.Center }) { mut v =>
+            let dock = v.style(ui.Style { bg:paint(l.raised),corners:.Capsule,border_w:0.7,border:paint(l.line) })
+            v.row("zoom",ui.Box { w:.Hug,h:.Fixed { pt:44.0 },align:.Center,gap:4.0,pad:ui.Insets.xy(4.0,0.0), style:dock }) { mut v =>
+                zoom_control(mut v,l,"minus","minus.magnifyingglass",s.tr("Reduzir","Zoom out"),-0.5,z>1.0)
+                let center = v.style(ui.Style { pad:ui.Insets.zero(), ..push_style(l,.Quiet) })
+                v.row("fit",ui.Box { w:.Fixed { pt:56.0 },h:.Fixed { pt:36.0 },align:.Center,justify:.Center,style:center }) { mut v =>
+                    say(mut v,"level","${(100.0*z).to_u64()}%",plain(ui.FACE_MEDIUM),l.ink)
+                }
+                v.on_click(.Picture(.Fit))
+                v.describe_click_label(s.tr("Ajustar à janela", "Fit to window"))
+                zoom_control(mut v,l,"plus","plus.magnifyingglass",s.tr("Ampliar","Zoom in"),0.5,z<MAX_ZOOM)
+            }
+        }
+    }
+}

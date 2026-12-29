@@ -1,0 +1,447 @@
+/// Two listeners, one thread, one readiness queue. Every socket is non-blocking and every client
+/// has a deadline, so one that stalls, floods or vanishes costs its own slot and nobody's time.
+///
+///   Reading   until the first newline, at most `REQUEST_MAX` bytes and `READ_NS` from accept
+///   Writing   the one response, at most `WRITE_NS`
+///   Draining  only after an oversized request: discards what the peer is still sending, so it can
+///             finish its write and read why it was refused
+namespace fiod
+
+/// The longest request, its newline included.
+pub const REQUEST_MAX: u64 = 65536
+/// Clients per listener. Each listener has its own, so agents cannot crowd out the desktop, and
+/// both together stay under macOS's default of 256 descriptors.
+pub const CLIENTS_MAX: u64 = 96
+const BACKLOG: i32 = 128
+/// `0o600`.
+const OWNER_ONLY: u32 = 384
+const READ_CHUNK: u64 = 16384
+const DRAIN_MAX: u64 = 1048576
+const MILLI: u64 = 1_000_000
+const READ_NS: u64 = 5_000 * MILLI
+const WRITE_NS: u64 = 10_000 * MILLI
+const DRAIN_NS: u64 = 1_000 * MILLI
+/// How long a client may make no headway once its listener is full before a new one takes its place.
+const CROWDED_NS: u64 = 250 * MILLI
+const PAUSE_NS: u64 = 50 * MILLI
+/// How long a stop waits for responses already being written.
+const STOP_NS: u64 = 1_000 * MILLI
+
+/// Tokens the queue answers with: a listener's place in `Server.doors`, the signals, then clients.
+const DOORS: u64 = 2
+const SIGNALS: u64 = 2
+const FIRST_CLIENT: u64 = 3
+
+@derive(Copy, Eq)
+enum Phase { Reading, Writing, Draining }
+
+/// One connection. Its descriptor is held raw because a map cannot hold a linear `Fd`; `hang_up`
+/// is the only place that closes it.
+struct Client {
+    fd: i32,
+    surface: Surface,
+    phase: Phase = .Reading,
+    inbox: std.bytes.Bytes,
+    outbox: std.bytes.Bytes,
+    sent: u64 = 0,
+    drained: u64 = 0,
+    oversized: bool = false,
+    /// When it connected, or last took some of its response. Bytes of a request do not count, so
+    /// one sent a byte at a time earns nothing.
+    since: u64,
+    deadline: u64,
+}
+
+/// One listening socket. While it has no slot to offer it is not watched, and `resume_at` says when
+/// to look again.
+struct Door {
+    fd: i32,
+    path: str,
+    file: std.sys.FileId,
+    surface: Surface,
+    watched: bool = false,
+    resume_at: u64 = 0,
+}
+
+struct Server {
+    store: Store,
+    poll: std.sys.Poller,
+    /// Keyed by a token that is never reused, so an event for a closed client cannot reach the one
+    /// that inherited its descriptor.
+    clients: Map<u64, Client>,
+    next: u64,
+    /// The application's listener, then the agents'. Empty once the program is stopping.
+    doors: Vec<Door>,
+}
+
+/// What one socket call did.
+@derive(Copy)
+enum Step { Moved { n: u64 }, Blocked, Ended, Failed }
+
+priv fn step_of(e: std.sys.IoError) -> Step {
+    if e.kind is .WouldBlock || e.kind.is_interrupted() { .Blocked } else { .Failed }
+}
+
+priv fn receive(fd: i32, mut into: std.bytes.Bytes, max: u64) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let got: Step = try {
+        let n = std.sys.Net.recv_upto(f, mut into, max)?
+        if n == 0 { .Ended } else { .Moved(n) }
+    } catch { e => step_of(e) }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+priv fn transmit(fd: i32, tx: std.bytes.Bytes, from: u64) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let put: Step = try { .Moved(std.sys.Net.send_from(f, tx, from)?) } catch { e => step_of(e) }
+    let _ = std.os.into_raw(move f)
+    put
+}
+
+priv fn close_raw(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+
+/// Asks the queue to report `fd` under `token`; `false` when it refuses.
+priv fn watch(mut poll: std.sys.Poller, fd: i32, token: u64, flag: std.sys.InterestFlag) -> bool needs { std.sys.Poll } {
+    let how = std.sys.Interest.of(flag)
+    let changed = try std.sys.Poll.modify(mut poll, fd, std.sys.Token { raw: token }, how)
+    changed.is_ok() || (try std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: token }, how)).is_ok()
+}
+
+priv fn unwatch(mut poll: std.sys.Poller, fd: i32) needs { std.sys.Poll } {
+    std.sys.Poll.deregister(mut poll, fd) ?? ()
+}
+
+priv fn hang_up(mut s: Server, move c: Client) needs { std.sys.Poll, std.sys.Net } {
+    unwatch(mut s.poll, c.fd)
+    close_raw(c.fd)
+}
+
+/// Queues `line` as this client's one response.
+priv fn reply(mut c: Client, move line: std.bytes.Bytes, now: u64) {
+    c.outbox = line
+    c.sent = 0
+    c.phase = .Writing
+    c.since = now
+    c.deadline = now + WRITE_NS
+}
+
+/// Reads what has arrived and answers the first whole line. Whatever follows that line is ignored:
+/// one connection carries one request.
+priv fn read_request(s: Server, mut c: Client, now: u64) -> bool needs { std.sys.Net, std.sys.Clock, SqliteSys, std.sys.Stdio } {
+    let had = c.inbox.len()
+    match receive(c.fd, mut c.inbox, std.num.min(READ_CHUNK, REQUEST_MAX + 1 - had)) {
+        .Blocked => true,
+        .Failed => false,
+        .Ended => {
+            // The peer finished without a newline: nothing it sent may run.
+            if had > 0 { reply(mut c, refusal_line(.BadRequest), now) }
+            had > 0
+        },
+        .Moved(_) => {
+            let end = c.inbox.len()
+            let newline = std.bytes.find_byte(c.inbox, had, end, '\n')
+            if newline < end && newline < REQUEST_MAX {
+                let wall = std.sys.Clock.wall().ns / 1_000_000_000
+                reply(mut c, respond(s.store, c.surface, c.inbox.view_range(0, newline), wall.to_u64()), now)
+            } else if end >= REQUEST_MAX {
+                c.oversized = true
+                reply(mut c, refusal_line(.TooLarge), now)
+            }
+            true
+        },
+    }
+}
+
+/// Writes as much of the response as fits. Returns whether the client is still wanted.
+priv fn write_response(mut c: Client, now: u64) -> bool needs { std.sys.Net } {
+    while c.sent < c.outbox.len() {
+        match transmit(c.fd, c.outbox, c.sent) {
+            .Moved(n) => {
+                c.sent += n
+                c.since = now
+            },
+            .Blocked => return true,
+            .Ended | .Failed => return false,
+        }
+    }
+    if !c.oversized { return false }
+    let f = std.os.from_raw(c.fd)
+    std.sys.Net.shutdown_write(f) ?? ()
+    let _ = std.os.into_raw(move f)
+    c.phase = .Draining
+    c.deadline = now + DRAIN_NS
+    true
+}
+
+priv fn drain(mut c: Client) -> bool needs { std.sys.Net } {
+    c.inbox.clear()
+    match receive(c.fd, mut c.inbox, READ_CHUNK) {
+        .Moved(n) => {
+            c.drained += n
+            c.drained < DRAIN_MAX
+        },
+        .Blocked => true,
+        .Ended | .Failed => false,
+    }
+}
+
+/// Moves client `token` as far as its socket allows, then keeps or closes it.
+priv fn advance(mut s: Server, token: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Clock, SqliteSys, std.sys.Stdio } {
+    let .Some(c) = s.clients.remove(token) else { return }
+    let now = std.sys.Clock.now()
+    let was = c.phase
+    let wanted = match c.phase {
+        .Reading => read_request(s, mut c, now),
+        .Writing => true,
+        .Draining => drain(mut c),
+    }
+    if wanted && c.phase is .Writing { wanted = write_response(mut c, now) }
+    keep(mut s, token, move c, was, wanted)
+}
+
+/// Puts a client back under watch for what its phase waits on, or closes it.
+priv fn keep(mut s: Server, token: u64, move c: Client, was: Phase, wanted: bool) needs { std.sys.Poll, std.sys.Net } {
+    let ready = wanted && (c.phase == was || {
+        unwatch(mut s.poll, c.fd)
+        watch(mut s.poll, c.fd, token, if c.phase is .Writing { .Writable } else { .Readable })
+    })
+    if ready { s.clients.insert(token, move c) } else { hang_up(mut s, move c) }
+}
+
+/// Tells client `token` why it is being let go, if it was still asking, and closes it otherwise.
+priv fn expire(mut s: Server, token: u64, now: u64) needs { std.sys.Poll, std.sys.Net } {
+    let .Some(c) = s.clients.remove(token) else { return }
+    let was = c.phase
+    let wanted = false
+    if was is .Reading {
+        reply(mut c, refusal_line(.Timeout), now)
+        wanted = write_response(mut c, now)
+    }
+    keep(mut s, token, move c, was, wanted)
+}
+
+priv fn crowd(s: Server, surface: Surface) -> u64 {
+    let n: u64 = 0
+    s.clients.for_each { _, c => if c.surface == surface { n += 1 } }
+    n
+}
+
+/// The client of `surface` that has gone longest without headway, once that is long enough.
+priv fn idler(s: Server, surface: Surface, now: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let oldest = std.u64.MAX
+    s.clients.for_each { token, c =>
+        if c.surface == surface && now - c.since >= CROWDED_NS && c.since < oldest {
+            oldest = c.since
+            found = .Some(token)
+        }
+    }
+    found
+}
+
+/// Accepts one waiting connection: `.None` when there is none, `.Failed` when the machine is short
+/// of something and the listener should rest.
+priv fn accept_one(listener: i32) -> Result<Option<i32>, std.sys.IoError> needs { std.sys.Unix, std.sys.Net } {
+    let l = std.os.from_raw(listener)
+    let got: Result<Option<i32>, std.sys.IoError> = try {
+        let fd = std.sys.Unix.accept(l)?
+        let ready = try std.sys.Net.set_nonblocking(fd, true)
+        let raw = std.os.into_raw(move fd)
+        if ready is .Err(e) {
+            close_raw(raw)
+            fail e
+        }
+        .Ok(.Some(raw))
+    } catch {
+        e => if e.kind is .WouldBlock { .Ok(.None) } else { .Err(e) },
+    }
+    let _ = std.os.into_raw(move l)
+    got
+}
+
+/// Takes in waiting connections until there are none, the listener is full, or its share of this
+/// turn is spent. A full or failing listener rests; `reopen` brings it back.
+priv fn admit(mut s: Server, at: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock } {
+    if at >= s.doors.len() { return }
+    let surface = s.doors[at].surface
+    let now = std.sys.Clock.now()
+    let full = crowd(s, surface)
+    for _ in 0..CLIENTS_MAX {
+        if full >= CLIENTS_MAX {
+            let .Some(token) = idler(s, surface, now) else {
+                rest(mut s, at, now)
+                return
+            }
+            expire(mut s, token, now)
+            full = crowd(s, surface)
+            continue
+        }
+        match accept_one(s.doors[at].fd) {
+            .Ok(.None) => return,
+            .Err(_) => {
+                rest(mut s, at, now)
+                return
+            },
+            .Ok(.Some(fd)) => {
+                let token = s.next
+                s.next += 1
+                if watch(mut s.poll, fd, token, .Readable) {
+                    s.clients.insert(token, Client { fd, surface, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), since: now, deadline: now + READ_NS })
+                    full += 1
+                } else {
+                    close_raw(fd)
+                }
+            },
+        }
+    }
+}
+
+priv fn rest(mut s: Server, at: u64, now: u64) needs { std.sys.Poll } {
+    unwatch(mut s.poll, s.doors[at].fd)
+    s.doors[at].watched = false
+    s.doors[at].resume_at = now + PAUSE_NS
+}
+
+/// Watches every listener that has rested long enough.
+priv fn reopen(mut s: Server, now: u64) needs { std.sys.Poll } {
+    for at in 0..s.doors.len() {
+        if !s.doors[at].watched && now >= s.doors[at].resume_at {
+            s.doors[at].watched = watch(mut s.poll, s.doors[at].fd, at, .Readable)
+            s.doors[at].resume_at = now + PAUSE_NS
+        }
+    }
+}
+
+/// How long the queue may sleep: until the nearest deadline, or for good.
+priv fn patience(s: Server, now: u64, stop_at: Option<u64>) -> Option<u64> {
+    let until = stop_at ?? std.u64.MAX
+    s.clients.for_each { _, c => until = std.num.min(until, c.deadline) }
+    for door in s.doors {
+        if !door.watched { until = std.num.min(until, door.resume_at) }
+    }
+    if until == std.u64.MAX { return .None }
+    // Rounded up, so a wait never ends a hair before the deadline it was for.
+    .Some(if until > now { until - now + MILLI } else { 0 })
+}
+
+priv fn overdue(s: Server, now: u64) -> Vec<u64> {
+    let late: Vec<u64> = []
+    s.clients.for_each { token, c => if now >= c.deadline { late.push(token) } }
+    late
+}
+
+/// Closes both listeners and removes their paths, so a new client fails at once instead of waiting
+/// on a program that is leaving, and lets go of clients that never finished asking.
+priv fn close_doors(mut s: Server) needs { std.sys.Poll, std.sys.Net, std.sys.Fs } {
+    for at in 0..s.doors.len() {
+        unwatch(mut s.poll, s.doors[at].fd)
+        close_raw(s.doors[at].fd)
+        remove_socket(s.doors[at].path, s.doors[at].file) ?? ()
+    }
+    s.doors.clear()
+    let quiet: Vec<u64> = []
+    s.clients.for_each { token, c => if c.phase != .Writing { quiet.push(token) } }
+    for token in quiet {
+        if s.clients.remove(token) is .Some(c) { hang_up(mut s, move c) }
+    }
+}
+
+/// Serves until TERM or INT, then finishes the responses already under way.
+priv fn serve(mut s: Server, signals: std.sys.SignalWatcher) needs { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Fs, std.sys.Signals, SqliteSys, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register(mut s.poll, fd.raw_fd(), std.sys.Token { raw: SIGNALS }, std.sys.Interest.of(.Readable))?
+    }
+    reopen(mut s, std.sys.Clock.now())
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let stop_at: Option<u64> = .None
+    loop {
+        let _ = std.sys.Poll.wait(mut s.poll, mut ready, patience(s, std.sys.Clock.now(), stop_at))?
+        for i in 0..ready.len() {
+            let token = ready[i].token.raw
+            if token < DOORS {
+                admit(mut s, token)
+            } else if token != SIGNALS {
+                advance(mut s, token)
+            } else if stop_at.is_none() && std.sys.Signals.try_recv(signals)?.is_some() {
+                stop_at = .Some(std.sys.Clock.now() + STOP_NS)
+                close_doors(mut s)
+            }
+        }
+        let now = std.sys.Clock.now()
+        for token in overdue(s, now) { expire(mut s, token, now) }
+        if stop_at is .Some(at) {
+            if s.clients.len() == 0 || now >= at { return }
+        } else {
+            reopen(mut s, now)
+        }
+    }
+}
+
+/// Linux can answer ECONNREFUSED for an ordinary file, too. Inspect the directory entry
+/// itself, including when the original listener's name was reused while Fio was running.
+priv fn socket_file(path: str) -> std.sys.FileId needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    if (st.mode & 0xF000) != 0xC000 { fail std.sys.io(.Exists, path) }
+    let .Some(file) = st.file_id() else { fail std.sys.io(.Exists, path) }
+    file
+}
+
+priv fn remove_socket(path: str, file: std.sys.FileId) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if socket_file(path)? != file { fail std.sys.io(.Exists, path) }
+    std.sys.Fs.remove(path)?
+}
+
+/// Binds `path` for this user only. Replace a stale socket only after checking its identity again.
+priv fn open_door(path: str, surface: Surface) -> Door needs { std.sys.Unix, std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? {
+        let old = socket_file(path)?
+        match try std.sys.Unix.connect(path) {
+            .Ok(fd) => {
+                std.sys.Net.close_quiet(move fd)
+                fail std.sys.io(.Exists, path)
+            },
+            .Err(e) => {
+                if !(e.kind is .Other(code) && code == std.os.ECONNREFUSED) { fail std.sys.io(.Exists, path) }
+                remove_socket(path, old)?
+            },
+        }
+    }
+    let fd = std.sys.Unix.listen_with_mode(path, BACKLOG, OWNER_ONLY)?
+    let file = socket_file(path) catch { e => { std.sys.Net.close_quiet(move fd); fail e } }
+    let ready = try std.sys.Net.set_nonblocking(fd, true)
+    let raw = std.os.into_raw(move fd)
+    if ready is .Err(e) {
+        close_raw(raw)
+        remove_socket(path, file) ?? ()
+        fail e
+    }
+    Door { fd: raw, path: path.clone(), file, surface }
+}
+
+/// Opens both listeners, says so on stdout, and serves `store` until asked to stop. Whatever ends
+/// it, the sockets are gone and the archive is closed when it returns.
+pub fn host(move store: Store, socket: str, signals: std.sys.SignalWatcher) needs { std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Fs, std.sys.Signals, SqliteSys, std.sys.Stdio } fails { std.sys.IoError } {
+    let opened = try std.sys.Poll.open()
+    let .Ok(poll) = opened else {
+        store.close()
+        fail std.sys.io(.Invalid, "poll")
+    }
+    let s = Server { store, poll, clients: Map.new(), next: FIRST_CLIENT, doors: [] }
+    let ended: Result<(), std.sys.IoError> = try {
+        s.doors.push(open_door(socket, .App)?)
+        s.doors.push(open_door("$socket.agent", .Agent)?)
+        std.sys.Stdio.write_out("fiod: ready\n") ?? ()
+        serve(mut s, signals)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    close_doors(mut s)
+    let left = s.clients.keys()
+    for token in left {
+        if s.clients.remove(token) is .Some(c) { hang_up(mut s, move c) }
+    }
+    std.sys.Poll.close(mut s.poll) ?? ()
+    let Server { store: served, .. } = s
+    served.close()
+    if ended is .Err(e) { fail e }
+}

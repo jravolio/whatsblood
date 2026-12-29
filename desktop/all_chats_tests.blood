@@ -1,0 +1,338 @@
+/// Shares its helpers with `memory_tests.blood` and `model_tests.blood`.
+namespace desktop
+
+/// On the Chats page of the settings, with replies kept and nothing left to ask.
+priv fn in_settings() -> Fio {
+    let s = home(stored(1, []))
+    done(mut s, .Changes, WireResult { ok: true })
+    done(mut s, .Chats, chats())
+    s.act(action("settings"))
+    s.act(action("chats"))
+    s.jobs.clear()
+    s
+}
+
+/// One turn, as `Stage.turn` runs it.
+priv fn pass(mut s: Fio, ms: u64) {
+    s.ms += ms
+    s.keep()
+    let _ = s.tend_sweep()
+}
+
+priv fn counted(token: str, chats: u64, messages: u64, stars: u64, drafts: u64) -> WireResult {
+    WireResult { ok: true, token: token.clone(), affected_chats: chats, affected_messages: messages, affected_stars: stars, affected_drafts: drafts }
+}
+
+/// `name` opened, counted and old enough to press.
+priv fn ready(name: str) -> Fio {
+    let s = in_settings()
+    s.act(action(name))
+    pass(mut s, 1)
+    let gen = s.sweep.gen
+    done(mut s, .CountAll { gen }, counted("t1", 14, 1234, 3, if name == "archiveAll" { 0 } else { 2 }))
+    s.jobs.clear()
+    s.ms += SWEEP_ARM_MS
+    s
+}
+
+/// The last request for `op`.
+priv fn last_of(s: Fio, op: str) -> WireRequest {
+    let found = WireRequest { op: "none" }
+    for j in s.jobs { if j.request.op == op { found = j.request.clone() } }
+    found
+}
+
+test "each page counts first and changes nothing until it is confirmed" {
+    for (name, what) in [("archiveAll", "archive"), ("clearAll", "clear"), ("deleteAll", "delete")] {
+        let s = in_settings()
+        s.act(action(name))
+        assert s.menu.name == name && s.menu.parent() == "chats" && s.sweep.step is .Settling
+        pass(mut s, 1)
+        let r = last_of(s, "previewAll")
+        assert r.action == what && r.store == STORE && r.token == "" && asked(s, "previewAll") == 1
+        pass(mut s, 500)
+        assert asked(s, "previewAll") == 1 && asked(s, "manageAll") == 0
+        // Nothing to confirm yet.
+        s.act(action("confirm"))
+        assert asked(s, "manageAll") == 0
+        s.act(action("back"))
+        assert s.menu.name == "chats"
+    }
+}
+
+test "confirming sends the token of the numbers on screen, once" {
+    for (name, what, drafts) in [("archiveAll", "archive", false), ("clearAll", "clear", true), ("deleteAll", "delete", true)] {
+        let s = ready(name)
+        s.act(action("confirm"))
+        s.act(action("confirm"))
+        let r = last_of(s, "manageAll")
+        assert asked(s, "manageAll") == 1 && r.action == what && r.token == "t1" && r.store == STORE && r.discard_drafts == drafts
+    }
+}
+
+test "a second click of a double click does not confirm numbers nobody has read" {
+    let s = in_settings()
+    s.act(action("deleteAll"))
+    pass(mut s, 1)
+    let gen = s.sweep.gen
+    done(mut s, .CountAll { gen }, counted("t1", 14, 1, 0, 0))
+    s.act(action("confirm"))
+    s.ms += SWEEP_ARM_MS - 1
+    s.act(action("confirm"))
+    assert asked(s, "manageAll") == 0
+    s.ms += 1
+    s.act(action("confirm"))
+    assert asked(s, "manageAll") == 1
+}
+
+test "while the archive works nothing closes the page or starts something else" {
+    let s = ready("deleteAll")
+    s.act(action("confirm"))
+    s.jobs.clear()
+    for name in ["close", "back", "confirm", "countAgain", "archiveAll", "open", "delete", "settings"] { s.act(.Menu { name: name.clone(), chat: 1, id: 0 }) }
+    s.act(.Escape)
+    s.act(.Open(2))
+    assert s.menu.name == "deleteAll" && s.open == 1 && s.jobs.is_empty() && s.sweep.step is .Working
+}
+
+test "when it is done the settings come back and everything is read again" {
+    let s = ready("deleteAll")
+    s.seq = 40
+    s.act(action("confirm"))
+    s.jobs.clear()
+    let gen = s.sweep.gen
+    done(mut s, .ChangeAll { gen }, WireResult { seq: 54, ..counted("", 14, 1234, 3, 2) })
+    assert s.menu.name == "chats" && s.menu.parent() == "settings" && s.sweep.step is .Idle
+    // The log is read from where this window was, so each chat's own event is seen.
+    assert asked(s, "directory") == 1 && last_of(s, "changes").after == 40
+    pass(mut s, 5000)
+    done(mut s, .Changes, WireResult { ok: true, seq: 54 })
+    pass(mut s, 5000)
+    assert asked(s, "resume") == 1
+}
+
+test "numbers that went stale are counted again and must be confirmed again" {
+    for error in ["stale", "draft"] {
+        let s = ready("clearAll")
+        s.act(action("confirm"))
+        let gen = s.sweep.gen
+        done(mut s, .ChangeAll { gen }, failed(error))
+        assert s.sweep.again && s.sweep.step is .Settling
+        s.jobs.clear()
+        pass(mut s, 1)
+        assert asked(s, "previewAll") == 1
+        let next = s.sweep.gen
+        done(mut s, .CountAll { gen: next }, counted("t2", 15, 1300, 3, 2))
+        assert s.sweep.step is .Ready && s.sweep.again && asked(s, "manageAll") == 0
+        s.ms += SWEEP_ARM_MS
+        s.act(action("confirm"))
+        assert last_of(s, "manageAll").token == "t2"
+    }
+}
+
+test "a lost answer is only looked into by hand, with the same token" {
+    for error in ["offline", "bad_response"] {
+        let s = ready("deleteAll")
+        s.act(action("confirm"))
+        s.jobs.clear()
+        let gen = s.sweep.gen
+        done(mut s, .ChangeAll { gen }, failed(error))
+        assert s.sweep.step is .Unsure
+        s.link = .Online
+        for _ in 0..20 { pass(mut s, 1000) }
+        assert asked(s, "manageAll") == 0 && asked(s, "previewAll") == 0
+        s.act(action("confirm"))
+        let r = last_of(s, "manageAll")
+        assert r.token == "t1" && r.discard_drafts && asked(s, "manageAll") == 1
+        let again = s.sweep.gen
+        done(mut s, .ChangeAll { gen: again }, counted("", 14, 1234, 3, 2))
+        assert s.menu.name == "chats"
+    }
+}
+
+test "any other refusal says that nothing changed, and trying again counts again" {
+    let s = ready("archiveAll")
+    s.act(action("confirm"))
+    let gen = s.sweep.gen
+    done(mut s, .ChangeAll { gen }, failed("busy"))
+    assert s.sweep.step is .Failed && s.sweep.why == "busy"
+    s.act(action("confirm"))
+    s.jobs.clear()
+    s.act(action("countAgain"))
+    pass(mut s, 1)
+    assert asked(s, "previewAll") == 1 && asked(s, "manageAll") == 0
+}
+
+test "with nothing to change there is nothing to confirm" {
+    let s = in_settings()
+    s.act(action("clearAll"))
+    pass(mut s, 1)
+    let gen = s.sweep.gen
+    done(mut s, .CountAll { gen }, counted("t1", 0, 0, 0, 0))
+    s.ms += SWEEP_ARM_MS
+    s.act(action("confirm"))
+    assert s.sweep.step is .Ready && asked(s, "manageAll") == 0
+}
+
+test "numbers for a page already left or reopened are not shown" {
+    let s = in_settings()
+    s.act(action("deleteAll"))
+    pass(mut s, 1)
+    let first = s.sweep.gen
+    s.act(action("back"))
+    done(mut s, .CountAll { gen: first }, counted("t1", 14, 1, 0, 0))
+    assert !(s.sweep.step is .Ready)
+    s.act(action("archiveAll"))
+    pass(mut s, 1)
+    done(mut s, .CountAll { gen: first }, counted("t1", 14, 1, 0, 0))
+    assert s.sweep.step is .Counting && s.sweep.token == ""
+}
+
+test "leaving before the count asks for nothing" {
+    let s = in_settings()
+    s.pending_change = true
+    s.act(action("deleteAll"))
+    pass(mut s, 1)
+    s.act(action("close"))
+    s.pending_change = false
+    pass(mut s, 1)
+    assert asked(s, "previewAll") == 0 && s.sweep.step is .Idle
+}
+
+test "words typed here are stored before they are counted" {
+    for name in ["clearAll", "deleteAll"] {
+        let s = home(stored(1, []))
+        done(mut s, .Changes, WireResult { ok: true })
+        s.set_draft(1, "still writing")
+        s.act(action("settings"))
+        s.act(action(name))
+        pass(mut s, 1)
+        assert asked(s, "previewAll") == 0 && s.sweep.step is .Settling
+        pass(mut s, PAUSE_MS)
+        assert asked(s, "compose") == 1 && asked(s, "previewAll") == 0
+        done(mut s, .Compose { chat: 1 }, WireResult { ok: true, revision: 1 })
+        pass(mut s, 1)
+        assert asked(s, "previewAll") == 1
+    }
+}
+
+test "words that can't be stored stop clearing and deleting, and say where they are" {
+    for (state, long) in [(Keeping.Refused, false), (Keeping.Taken, false), (Keeping.Fine, true)] {
+        let s = in_settings()
+        s.set_draft(2, if long { "a".repeat(KEEP_MAX + 1) } else { "mine" })
+        s.drafts[0].state = state
+        s.drafts[0].retry_ms = 1_000_000
+        s.act(action("deleteAll"))
+        pass(mut s, 1)
+        assert s.sweep.step is .Failed && s.sweep.why == "unsaved" && s.sweep.chat == 2 && asked(s, "previewAll") == 0
+        s.act(.Menu { name: "open", chat: 2, id: 0 })
+        assert s.open == 2 && !s.menu.up()
+    }
+}
+
+test "an unfinished poll or event stops deleting, not clearing, unless its chat is locked" {
+    for poll in [true, false] {
+        for (name, locked, stops) in [("deleteAll", false, true), ("deleteAll", true, false), ("clearAll", false, false), ("archiveAll", false, false)] {
+            let s = in_settings()
+            let form = CardForm { chat: 2, poll, lines: [ui.TextField {} for _ in 0..5] }
+            form.lines[0].set("Friday or Saturday?")
+            s.cards.forms.push(move form)
+            s.chats[1].locked = locked
+            s.act(action(name))
+            pass(mut s, 1)
+            assert asked(s, "previewAll") == if stops { 0 } else { 1 }
+            assert (s.sweep.why == "card" && s.sweep.chat == 2) == stops
+            assert s.cards.forms.len() == 1
+        }
+    }
+    let s = in_settings()
+    s.cards.forms.push(CardForm { chat: 2, poll: true, lines: [ui.TextField {}, ui.TextField {}] })
+    s.act(action("deleteAll"))
+    pass(mut s, 1)
+    assert asked(s, "previewAll") == 1
+}
+
+test "archiving leaves words alone, so it doesn't wait for them" {
+    let s = in_settings()
+    s.set_draft(2, "a".repeat(KEEP_MAX + 1))
+    s.act(action("archiveAll"))
+    pass(mut s, 1)
+    assert asked(s, "previewAll") == 1
+}
+
+test "a locked chat's words neither stop it nor are named" {
+    for locked in [true, false] {
+        let s = in_settings()
+        s.set_draft(2, "secret")
+        s.drafts[0].state = .Refused
+        s.drafts[0].retry_ms = 1_000_000
+        s.chats[1].locked = locked
+        s.chats[1].restricted = !locked
+        s.act(action("deleteAll"))
+        pass(mut s, 1)
+        assert asked(s, "previewAll") == 1 && s.sweep.chat == 0
+    }
+}
+
+test "words stored between the numbers and the press are counted before anything goes" {
+    let s = ready("deleteAll")
+    s.set_draft(1, "typed late")
+    s.act(action("confirm"))
+    assert asked(s, "manageAll") == 0 && s.sweep.again && s.sweep.step is .Settling
+}
+
+test "a change or a send that is still out is waited for, but not forever" {
+    let s = in_settings()
+    s.pending_change = true
+    s.act(action("archiveAll"))
+    pass(mut s, 1)
+    assert asked(s, "previewAll") == 0
+    s.pending_change = false
+    pass(mut s, 1)
+    assert asked(s, "previewAll") == 1
+    let t = in_settings()
+    t.media.sending = true
+    t.sweep = Sweep { gen: 1, step: .Settling, since_ms: t.ms }
+    t.menu = Panel { name: "clearAll" }
+    pass(mut t, SWEEP_WAIT_MS - 1)
+    assert t.sweep.step is .Settling
+    pass(mut t, 1)
+    assert t.sweep.step is .Failed && t.sweep.why == "busy"
+}
+
+test "without the archive it says so at once" {
+    let s = in_settings()
+    s.link = .Offline
+    s.act(action("deleteAll"))
+    pass(mut s, 1)
+    assert s.sweep.step is .Failed && s.sweep.why == "offline" && asked(s, "previewAll") == 0
+}
+
+test "numbers and buttons read as each language writes them" {
+    let s = ready("deleteAll")
+    s.pt = true
+    for (n, pt, en) in [(0u64, "0", "0"), (999, "999", "999"), (1000, "1.000", "1,000"), (1234567, "1.234.567", "1,234,567")] {
+        s.pt = true
+        assert s.say_number(n) == pt
+        s.pt = false
+        assert s.say_number(n) == en
+    }
+    s.pt = true
+    assert s.sweep_button() == "Apagar 14 conversas"
+    s.sweep.chats = 1
+    assert s.sweep_button() == "Apagar 1 conversa"
+    s.pt = false
+    assert s.sweep_button() == "Delete 1 chat"
+    s.menu.name = "archiveAll"
+    s.sweep.chats = 1200
+    assert s.sweep_button() == "Archive 1,200 chats"
+}
+
+test "an action on every chat travels with its token, and its counts are read" {
+    assert wire_encode(WireRequest { op: "manageAll", action: "delete", store: "s", token: "t", discard_drafts: true }).to_str()?.contains("\"token\":\"t\",\"discard_drafts\":true")
+    assert !wire_encode(WireRequest { op: "manageAll", action: "archive", store: "s", token: "t" }).to_str()?.contains("discard_drafts")
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("{\"ok\":true,\"token\":\"t\",\"affected_chats\":4,\"affected_messages\":3,\"affected_stars\":2,\"affected_drafts\":1}")
+    let r = wire_decode(bytes)
+    assert r.token == "t" && r.affected_chats == 4 && r.affected_messages == 3 && r.affected_stars == 2 && r.affected_drafts == 1
+}

@@ -1,0 +1,399 @@
+/// Going to a day in one conversation: a calendar in the search column, in the results' place.
+///
+/// It only asks and says where to go. The words typed and what they found wait underneath, and the
+/// reply being written is never touched. An answer counts only for the last day picked.
+namespace desktop
+
+/// 1 January 2009. No conversation is older than the app they come from.
+priv const FIRST_DAY: i64 = 14245
+priv const SEARCH_DAY: f32 = 41.0
+priv const WEEK_H: f32 = 34.0
+
+/// Which question an answer is for: the day itself, the first message after it, or when that was.
+@derive(Copy, Eq)
+pub enum DayStep { Here, Later, When }
+
+@derive(Copy, Eq)
+pub enum DayFound {
+    /// Nothing asked since the day changed.
+    Unasked
+    Asking
+    /// The conversation shows its first message.
+    Here
+    /// It has no messages. `next` is the next day that has some, once that is known.
+    Empty
+    /// Neither it nor any later day has messages.
+    Last
+    Failed
+}
+
+@derive(Copy)
+pub struct Calendar {
+    open: bool = false
+    chat: u64 = 0
+    /// The day the arrow keys are on, counted from 1970 on this Mac's calendar. Its month is the one shown.
+    at: i64 = 0
+    /// Shows the year's months instead of the month's days.
+    year: bool = false
+    found: DayFound = .Unasked
+    next: i64 = 0
+    later_id: u64 = 0
+    gen: u64 = 0
+}
+
+/// What has to happen after a press or an answer.
+pub enum DayWant {
+    Nothing
+    Ask { step: DayStep, request: WireRequest }
+    Go(u64)
+}
+
+// Days
+
+/// The first moment of `day` on this Mac's clock, which is not midnight where the clocks skip it.
+pub fn Fio.day_start(s: Fio, day: i64) -> u64 {
+    let midnight = day * 86400
+    if s.instant(midnight) is .Some(at) { return at }
+    for z in s.zone {
+        if z.from > 0 && s.local(z.from.to_u64()) > midnight && s.local(z.from.to_u64() - 1) < midnight { return z.from.to_u64() }
+    }
+    std.num.max(midnight, 0).to_u64()
+}
+
+/// The same day of another month, or that month's last.
+priv fn day_in(day: i64, month: i64) -> i64 {
+    std.num.min(first_of(month) + civil(day).day.to_i64() - 1, first_of(month + 1) - 1)
+}
+
+pub fn Fio.long_date(s: Fio, day: i64) -> str {
+    let c = civil(day)
+    let week = ((day % 7 + 7) % 7).to_u64()
+    if s.pt { return "${WEEKDAYS_PT[week]}, ${c.day} de ${MONTHS_PT[c.month - 1]} de ${c.year}" }
+    "${WEEKDAYS[week]}, ${c.day} ${MONTHS[c.month - 1]} ${c.year}"
+}
+
+pub fn Fio.short_date(s: Fio, day: i64) -> str {
+    let c = civil(day)
+    if s.pt { "${c.day} ${SHORT_MONTHS_PT[c.month - 1]} ${c.year}" } else { "${c.day} ${MONTHS[c.month - 1][0..3]} ${c.year}" }
+}
+
+// What the person does
+
+/// Opens on the day it was left at, or today.
+pub fn Calendar.show(mut c: Calendar, s: Fio, chat: u64) {
+    if c.chat != chat || c.at == 0 { c.at = s.today() }
+    c.chat = chat
+    c.open = true
+    c.year = false
+    c.forget()
+}
+
+pub fn Calendar.shut(mut c: Calendar) {
+    c.open = false
+    c.forget()
+}
+
+/// Whatever was asked no longer matters.
+priv fn Calendar.forget(mut c: Calendar) {
+    c.gen += 1
+    c.found = .Unasked
+    c.next = 0
+    c.later_id = 0
+}
+
+priv fn Calendar.move_to(mut c: Calendar, s: Fio, day: i64) {
+    let to = std.num.clamp(day, FIRST_DAY, s.today())
+    if to == c.at { return }
+    c.at = to
+    c.forget()
+}
+
+/// Shows `month`, or the nearest one there is.
+priv fn Calendar.turn_to(mut c: Calendar, s: Fio, month: i64) {
+    c.move_to(s, day_in(c.at, std.num.clamp(month, month_of(FIRST_DAY), month_of(s.today()))))
+}
+
+priv fn Calendar.pick(mut c: Calendar, s: Fio, day: i64) -> DayWant {
+    if day < FIRST_DAY || day > s.today() { return .Nothing }
+    c.at = day
+    c.year = false
+    c.forget()
+    let (start, end) = (s.day_start(day), s.day_start(day + 1))
+    if start == end {
+        c.found = .Empty
+        return c.ask(.Later, end, 0)
+    }
+    c.found = .Asking
+    c.ask(.Here, start, end)
+}
+
+priv fn Calendar.ask(c: Calendar, step: DayStep, since: u64, until: u64) -> DayWant {
+    .Ask { step, request: WireRequest { op: "search", chat: c.chat, since, until, limit: 1 } }
+}
+
+/// One press in the calendar, or one of its keys. `id` is a day, a month, or 1 to go forward.
+pub fn Calendar.press(mut c: Calendar, s: Fio, name: str, id: u64) -> DayWant {
+    if !c.open { return .Nothing }
+    let month = month_of(c.at)
+    match name {
+        "dayPick" => return c.pick(s, id.to_i64())
+        "dayToday" => return c.pick(s, s.today())
+        "dayEnter" => {
+            if c.year { c.year = false; return .Nothing }
+            return c.pick(s, c.at)
+        }
+        "dayTurn" => c.turn_to(s, month + (if c.year { 12 } else { 1 }) * (if id == 1 { 1 } else { -1 }))
+        "dayYear" => c.year = !c.year
+        "dayMonth" => { c.turn_to(s, id.to_i64()); c.year = false }
+        "dayAcross" => { let by: i64 = if id == 1 { 1 } else { -1 }; if c.year { c.turn_to(s, month + by) } else { c.move_to(s, c.at + by) } }
+        "dayDown" => { let by: i64 = if id == 1 { 1 } else { -1 }; if c.year { c.turn_to(s, month + 3 * by) } else { c.move_to(s, c.at + 7 * by) } }
+        _ => {}
+    }
+    .Nothing
+}
+
+/// What an answer to its latest question means. The caller drops older ones by their `gen`.
+pub fn Calendar.answer(mut c: Calendar, s: Fio, step: DayStep, r: WireResult) -> DayWant {
+    if !r.ok {
+        // An empty day stays known to be empty, even when what follows it isn't.
+        if step == DayStep.Here { c.found = .Failed }
+        return .Nothing
+    }
+    match step {
+        .Here => {
+            if r.first != 0 { c.found = .Here; return .Go(r.first) }
+            c.found = .Empty
+            return c.ask(.Later, s.day_start(c.at + 1), 0)
+        }
+        .Later => {
+            if r.first == 0 { c.found = .Last; return .Nothing }
+            c.later_id = r.first
+            return .Ask { step: .When, request: WireRequest { op: "messages", chat: c.chat, before: r.first + 1, limit: 1 } }
+        }
+        .When => for m in r.messages {
+            let day = day_of(s.local(m.ts))
+            if m.id == c.later_id && m.chat == c.chat && day > c.at && day <= s.today() { c.next = day }
+        }
+    }
+    .Nothing
+}
+
+// In the window
+
+/// Only the chat this search is in, and only while it can be read: a locked chat has no days to
+/// show, and the engine would say it has no messages.
+pub fn Fio.day_allowed(s: Fio) -> bool {
+    if !s.find.open || s.find.chat == 0 || s.find.chat != s.open { return false }
+    if s.chat(s.find.chat) is .Some(c) { !c.restricted && !c.locked } else { false }
+}
+
+/// A press on the calendar's button, in it, or one of its keys. False for any other name.
+pub fn Fio.day_command(mut s: Fio, name: str, id: u64) -> bool {
+    match name {
+        "days" | "dayPick" | "dayToday" | "dayEnter" | "dayTurn" | "dayYear" | "dayMonth" | "dayAcross" | "dayDown" => {}
+        _ => return false
+    }
+    let c = s.find.day
+    let want: DayWant = .Nothing
+    if !s.day_allowed() { c.shut() }
+    else if name == "days" { if c.open { c.shut() } else { c.show(s, s.find.chat) } }
+    else { want = c.press(s, name, id) }
+    s.find.day = c
+    // The keys stay in the search field, which hands the arrows to the calendar, even after a click.
+    s.acts.push(.FocusFind)
+    s.day_follow(move want)
+    true
+}
+
+priv fn Fio.day_follow(mut s: Fio, move want: DayWant) {
+    let (gen, chat) = (s.find.day.gen, s.find.day.chat)
+    match move want {
+        .Ask { step, request } => s.ask(.Day { gen, chat, step }, move request)
+        .Go(id) => {
+            if s.message(chat,id) is .Some(_) { s.jump(chat,id); return }
+            // The second request still belongs to the day. Keep the old view until it arrives.
+            s.find.day.found = .Asking
+            s.ask(.DayPage { gen, chat, target:id }, WireRequest { op:"messages", chat, before:id+1, limit:PAGE })
+        }
+        .Nothing => {}
+    }
+}
+
+/// An answer for the calendar. Only one for the day picked last, in the chat it is still showing, counts.
+pub fn Fio.day_answer(mut s: Fio, gen: u64, chat: u64, step: DayStep, r: WireResult) {
+    let c = s.find.day
+    if !c.open || gen != c.gen || chat != c.chat { return }
+    if !s.day_allowed() || s.find.chat != chat { c.shut(); s.find.day = c; return }
+    let want = c.answer(s, step, r)
+    s.find.day = c
+    s.day_follow(move want)
+}
+
+// What it shows
+
+/// A month's weeks, for any calendar here. `chosen` is filled and `ringed` outlined. Only days from
+/// `least` to `most` can be pressed, which sends `name` with the day.
+pub fn month_days(s: Fio, mut v: ui.View<Msg>, month: i64, cell: f32, chosen: i64, ringed: i64, least: i64, most: i64, name: str) {
+    let l = s.look
+    let today = s.today()
+    let first = first_of(month)
+    let days = first_of(month + 1) - first
+    // 1970 began on a Thursday, and a row here on a Sunday.
+    let skip = ((first + 4) % 7 + 7) % 7
+    v.row("week", ui.Box {}) { mut v =>
+        for k in 0..7 {
+            // The names start on a Thursday.
+            let day = if s.pt { WEEKDAYS_PT[(k + 3) % 7] } else { WEEKDAYS[(k + 3) % 7] }
+            v.row_ix(k, ui.Box { w: .Fixed { pt: cell }, justify: .Center }) { mut v => say(mut v, "d", std.text.upper(day[0..1]), small(ui.FACE_REGULAR), l.soft) }
+        }
+    }
+    v.decorative()
+    for week in 0..weeks_in(month) {
+        v.row_ix(week, ui.Box {}) { mut v =>
+            for k in 0..7 {
+                let n = (week * 7 + k).to_i64() - skip
+                if n < 0 || n >= days { v.spacer("none$k", .Fixed { pt: cell }, .Fixed { pt: 30.0 }); continue }
+                let day = first + n
+                let able = day >= least && day <= most
+                v.row_ix(k, ui.Box { w: .Fixed { pt: cell }, justify: .Center }) { mut v =>
+                    let on = day == chosen
+                    let press = if able { ui.Style { hover_bg: wash(l.ink, 0.07), pressed_bg: wash(l.ink, 0.13), corners: .Circle } } else { ui.Style {} }
+                    let st = v.style(if on { ui.Style { bg: paint(l.solid), corners: .Circle } } else if day == ringed { ui.Style { border: paint(l.accent), border_w: 1.5, ..press } } else { press })
+                    v.row("day", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+                        let face = if on || day == today { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+                        say(mut v, "n", "${n + 1}", plain(face), if on { l.on_solid } else if !able { l.faint } else if day == today { l.accent } else { l.ink })
+                    }
+                    if able {
+                        v.on_click(.Menu { name: name.clone(), chat: 0, id: day.to_u64() })
+                        v.describe_click_label(s.long_date(day))
+                        v.describe_radio(on)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn weeks_in(month: i64) -> u64 {
+    let first = first_of(month)
+    ((((first + 4) % 7 + 7) % 7 + first_of(month + 1) - first + 6) / 7).to_u64()
+}
+
+/// The button at the end of the search field.
+pub fn day_button(s: Fio, mut v: ui.View<Msg>, c: Calendar) {
+    let l = s.look
+    let label = if c.open { s.tr("Fechar o calendário", "Close the calendar") } else { s.tr("Ir para uma data", "Go to a date") }
+    let st = v.style(ui.Style { pad: ui.Insets.zero(), ..push_style(l, if c.open { .Tinted } else { .Quiet }) })
+    v.stack("days", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, style: st }) { mut v =>
+        v.system_symbol("s", "calendar", 28.0, 14.0, 1, .Color { color: ui.Color.from_rgb(if c.open { l.on_chip } else { l.soft }, 1.0) })
+    }
+    v.on_click(action("days"))
+    v.describe_click_label(label)
+}
+
+/// The keys the search field gives up while the calendar is open. Letters still search.
+pub fn day_keys(mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    v.on_key(.Left, none, .Menu { name: "dayAcross", chat: 0, id: 0 })
+    v.on_key(.Right, none, .Menu { name: "dayAcross", chat: 0, id: 1 })
+    v.on_key(.Up, none, .Menu { name: "dayDown", chat: 0, id: 0 })
+    v.on_key(.Down, none, .Menu { name: "dayDown", chat: 0, id: 1 })
+    v.on_key(.PageUp, none, .Menu { name: "dayTurn", chat: 0, id: 0 })
+    v.on_key(.PageDown, none, .Menu { name: "dayTurn", chat: 0, id: 1 })
+    v.on_key(.Enter, none, action("dayEnter"))
+}
+
+/// A step to the month or year beside this one. At the end of the calendar it stays, faded, so the
+/// other one keeps its place under the pointer.
+priv fn turn_button(mut v: ui.View<Msg>, l: Look, symbol: str, label: str, able: bool, id: u64) {
+    if able { push_symbol(mut v, l, symbol, symbol, label, 28.0, 28.0, .Menu { name: "dayTurn", chat: 0, id }); return }
+    v.stack(symbol, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        v.system_symbol("s", symbol, 28.0, 14.0, 1, .Color { color: ui.Color.from_rgb(l.idle, 0.5) })
+    }
+    v.decorative()
+}
+
+pub fn day_panel(s: Fio, mut v: ui.View<Msg>, c: Calendar) {
+    let l = s.look
+    let (month, last) = (month_of(c.at), month_of(s.today()))
+    let least = month_of(FIRST_DAY)
+    v.col("calendar", ui.Box { gap: 4.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0 } }) { mut v =>
+        v.row("month", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 4.0 }) { mut v =>
+            let title = if c.year { "${month / 12}" } else { s.say_month(month) }
+            let st = v.style(ui.Style { pad: ui.Insets.zero(), radius: 8.0, ..push_style(l, .Quiet) })
+            let font = typed(13.5, 18.0, ui.FACE_SEMIBOLD)
+            let compact = if c.year { title.clone() } else if s.pt { "${SHORT_MONTHS_PT[(month % 12).to_u64()]} ${month / 12}" }
+                else { "${MONTHS[(month % 12).to_u64()][0..3]} ${month / 12}" }
+            let shown = if v.measure_text(title,font) > 130.0 { compact } else { title.clone() }
+            v.row("name", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+                say(mut v, "t", shown, font, l.ink)
+                v.system_symbol("s", if c.year { "chevron.up" } else { "chevron.down" }, 12.0, 9.0, 1, .Color { color: ui.Color.from_rgb(l.soft, 1.0) })
+            }
+            v.on_click(action("dayYear"))
+            v.describe_click_label(if c.year { s.tr("$title, voltar aos dias", "$title, back to the days") } else { s.tr("$title, escolher o mês", "$title, choose a month") })
+            v.spacer("between", .Fill, .Fixed { pt: 1.0 })
+            push(mut v, l, "today", s.tr("Hoje", "Today"), .Quiet, action("dayToday"))
+            let (back, on) = if c.year { (month / 12 > least / 12, month / 12 < last / 12) } else { (month > least, month < last) }
+            turn_button(mut v, l, "chevron.left", if c.year { s.tr("Ano anterior", "Previous year") } else { s.tr("Mês anterior", "Previous month") }, back, 0)
+            turn_button(mut v, l, "chevron.right", if c.year { s.tr("Próximo ano", "Next year") } else { s.tr("Próximo mês", "Next month") }, on, 1)
+        }
+        if c.year { year_months(s, mut v, month, least, last) } else {
+            let shown = c.found == DayFound.Here
+            month_days(s, mut v, month, SEARCH_DAY, if shown { c.at } else { 0 }, if shown { 0 } else { c.at }, FIRST_DAY, s.today(), "dayPick")
+            // Every month is as tall as the longest, so what follows stays put.
+            let short = 6 - weeks_in(month)
+            if short > 0 { gap_h(mut v, "short", short.to_f32() * WEEK_H - 4.0) }
+        }
+        day_note(s, mut v, c)
+    }
+}
+
+priv fn year_months(s: Fio, mut v: ui.View<Msg>, month: i64, least: i64, last: i64) {
+    let l = s.look
+    let january = month / 12 * 12
+    // As tall as the weekdays and six weeks.
+    v.col("months", ui.Box { h: .Fixed { pt: 16.0 + 6.0 * WEEK_H }, justify: .SpaceBetween, pad: ui.Insets { top: 16.0, bottom: 16.0 } }) { mut v =>
+        for row in 0..4 {
+            v.row_ix(row, ui.Box { gap: 8.0 }) { mut v =>
+                for k in 0..3 {
+                    let m = january + (row * 3 + k).to_i64()
+                    let able = m >= least && m <= last
+                    let ringed = m == month
+                    let press = if able { ui.Style { hover_bg: wash(l.ink, 0.07), pressed_bg: wash(l.ink, 0.13), corners: .Capsule } } else { ui.Style {} }
+                    let st = v.style(if ringed { ui.Style { border: paint(l.accent), border_w: 1.5, ..press } } else { press })
+                    v.row_ix(k, ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+                        let name = if s.pt { SHORT_MONTHS_PT[row * 3 + k] } else { MONTHS[row * 3 + k][0..3] }
+                        say(mut v, "n", name, plain(if m == last { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), if !able { l.faint } else if m == last { l.accent } else { l.ink })
+                    }
+                    if able {
+                        v.on_click(.Menu { name: "dayMonth", chat: 0, id: m.to_u64() })
+                        v.describe_click_label(s.say_month(m))
+                        v.describe_radio(ringed)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The day in full, and what is known about it. VoiceOver reads it as the arrow keys move.
+priv fn day_note(s: Fio, mut v: ui.View<Msg>, c: Calendar) {
+    let l = s.look
+    v.col("note", ui.Box { gap: 4.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0 } }) { mut v =>
+        say_fill(mut v, "date", s.long_date(c.at), typed(12.5, 16.0, ui.FACE_MEDIUM), l.ink)
+        let words = match c.found {
+            .Empty => s.tr("Nenhuma mensagem neste dia.", "No messages on this day.")
+            .Last => s.tr("Nenhuma mensagem neste dia nem depois.", "No messages on this day or later.")
+            .Failed => s.label(.FindFailed)
+            _ => ""
+        }
+        if !words.is_empty() { say_fill(mut v, "words", words, loose(12.0, ui.FACE_REGULAR), if c.found == DayFound.Failed { alarm(l) } else { l.soft }) }
+    }
+    v.describe_live_polite()
+    if c.next != 0 {
+        v.row("on", ui.Box { pad: ui.Insets { left: 12.0, top: 4.0 } }) { mut v =>
+            let when = s.short_date(c.next)
+            push(mut v, l, "next", s.tr("Próxima mensagem: $when", "Next message: $when"), .Tinted, .Menu { name: "dayPick", chat: 0, id: c.next.to_u64() })
+        }
+    }
+}

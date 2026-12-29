@@ -1,0 +1,725 @@
+namespace fiod
+
+/// The contract's schema and a small archive: chat 1 readable, 2 a group with unread, 3 restricted,
+/// 4 with a gap and nothing in it.
+const SCHEMA: [str; 11] = [
+    "CREATE TABLE chats(id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, unread INTEGER NOT NULL, restricted INTEGER NOT NULL, has_gap INTEGER NOT NULL, revision INTEGER NOT NULL)",
+    "CREATE TABLE messages(id INTEGER PRIMARY KEY, chat INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL, ts INTEGER NOT NULL, mine INTEGER NOT NULL, duration INTEGER NOT NULL, deleted INTEGER NOT NULL)",
+    "CREATE INDEX messages_chat ON messages(chat, id)",
+    "CREATE VIRTUAL TABLE message_fts USING fts5(body, content='messages', content_rowid='id', tokenize='unicode61 remove_diacritics 2')",
+    "CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN INSERT INTO message_fts(rowid, body) VALUES(new.id, new.body); END",
+    "CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN INSERT INTO message_fts(message_fts, rowid, body) VALUES('delete', old.id, old.body); END",
+    "CREATE TRIGGER messages_au AFTER UPDATE ON messages BEGIN INSERT INTO message_fts(message_fts, rowid, body) VALUES('delete', old.id, old.body); INSERT INTO message_fts(rowid, body) VALUES(new.id, new.body); END",
+    "CREATE TABLE drafts(id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, agent TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL)",
+    "CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER NOT NULL, revision INTEGER NOT NULL)",
+    "INSERT INTO chats VALUES(1,'Marina Costa','direct',0,0,0,1),(2,'Lisbon weekend','group',3,0,0,1),(3,'Private','direct',0,1,0,1),(4,'Archive','direct',0,0,1,1)",
+    """
+    INSERT INTO messages VALUES
+        (1,1,'Marina Costa','Meet at café aurora?','text',1000,0,0,0),
+        (2,2,'Rui','The café by the river','text',1001,0,0,0),
+        (3,3,'Hidden','quietlock café','text',1002,0,0,0),
+        (4,1,'You','Yes, aurora at nine','text',1003,1,0,0),
+        (5,1,'Marina Costa','vanishedink','text',1004,0,0,1),
+        (6,1,'Marina Costa','','voice',1005,0,12,0),
+        (7,2,'Ana','Don''t forget the well-known bakery','text',1006,0,0,0)
+    """,
+]
+
+const NOW: u64 = 5000
+
+/// A fresh archive at `path`, opened the way the program opens it.
+fn tiny(path: str) -> Store needs { SqliteSys, std.sys.Fs } fails { std.sys.IoError, SqlError, std.Malformed } {
+    std.sys.Fs.write(path, [])?
+    let raw = Sqlite.open(path, 50)?
+    for sql in SCHEMA { raw.run(sql)? }
+    raw.close()
+    Store.open(path)?
+}
+
+fn ask(s: Store, surface: Surface, line: str) -> str needs { SqliteSys, std.sys.Stdio } {
+    let out = std.bytes.Bytes.into_str_lossy(respond(s, surface, line, NOW))
+    out.trim().replace(s.id, "ARCHIVE")
+}
+
+fn refused(code: str) -> str { "{\"ok\":false,\"error\":\"$code\"}" }
+
+/// The ids in a response, in order.
+fn ids(response: str, list: str) -> Vec<u64> fails { std.json.Bad } {
+    let rows = std.json.Cursor.new(response).field(list)?
+    let out: Vec<u64> = []
+    while rows.next_elem()? is .Some(row) { out.push(row.field("id")?.as_u64()?) }
+    out
+}
+
+fn number(response: str, key: str) -> u64 fails { std.json.Bad } { std.json.Cursor.new(response).field(key)?.as_u64()? }
+
+test "status counts every row, hidden ones included" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        assert ask(s, .Agent, r#"{"op":"status"}"#) == r#"{"ok":true,"messages":7,"chats":4,"seq":0,"synthetic":true,"store":"ARCHIVE"}"#
+        s.close()
+    }
+}
+
+test "editor revisions survive clears and are separate from chat revisions" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        assert ask(s, .App, r#"{"op":"resume"}"#) == r#"{"ok":true,"store":"ARCHIVE","chat":0,"composers":[]}"#
+        let set = r#"{"op":"compose","store":"ARCHIVE","chat":1,"body":"  bom dia  "}"#.replace("ARCHIVE", s.id)
+        let clear = r#"{"op":"compose","store":"ARCHIVE","chat":1,"revision":1}"#.replace("ARCHIVE", s.id)
+        assert ask(s, .Agent, set) == refused("forbidden")
+        assert ask(s, .App, set) == r#"{"ok":true,"revision":1}"#
+        assert ask(s, .App, set) == r#"{"ok":true,"revision":1}"#
+        assert ask(s, .App, r#"{"op":"remember","store":"ARCHIVE","chat":1}"#.replace("ARCHIVE", s.id)) == r#"{"ok":true}"#
+        assert ask(s, .App, r#"{"op":"resume"}"#) == r#"{"ok":true,"store":"ARCHIVE","chat":1,"composers":[{"chat":1,"body":"  bom dia  ","revision":1}]}"#
+        assert number(ask(s, .Agent, r#"{"op":"status"}"#), "seq")? == 0
+        let _ = ask(s, .App, r#"{"op":"incoming","chat":1,"body":"hi","sender":"Marina"}"#)
+        assert ask(s, .App, clear) == r#"{"ok":true,"revision":2}"#
+        assert ask(s, .App, set) == refused("stale")
+        assert ask(s, .App, r#"{"op":"remember","chat":1}"#) == refused("store_changed")
+        assert number(ask(s, .Agent, r#"{"op":"status"}"#), "seq")? == 1
+        s.close()
+    }
+}
+
+/// The saved replies as `resume` lists them.
+fn replies(s: Store) -> str needs { SqliteSys, std.sys.Stdio } {
+    let got = ask(s, .App, r#"{"op":"resume"}"#)
+    let from = got.find("[") ?? 0
+    got[from..got.len() - 1].clone()
+}
+
+test "a send marks the saved reply it used up, and nothing else does" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert own(s, r#"{"op":"compose","chat":1,"body":"one"}"#) == at(1)
+        let unmarked = r#"[{"chat":1,"body":"one","revision":1}]"#
+        // Without an archive or an editor, from an old view, and naming another edit.
+        assert ask(s, .App, r#"{"op":"send","chat":1,"revision":1,"editor_revision":1,"body":"one"}"#).contains(r#""ok":true"#)
+        assert own(s, r#"{"op":"send","chat":1,"revision":2,"body":"one"}"#) == r#"{"ok":true,"id":9,"revision":3}"#
+        assert own(s, r#"{"op":"send","chat":1,"revision":2,"editor_revision":1,"body":"one"}"#) == refused("stale")
+        assert own(s, r#"{"op":"send","chat":1,"revision":3,"editor_revision":2,"body":"one"}"#) == r#"{"ok":true,"id":10,"revision":4}"#
+        assert replies(s) == unmarked
+        // The same words, approved as a proposal.
+        assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":4,"agent":"A","body":"one"}"#) == r#"{"ok":true,"id":1}"#
+        assert ask(s, .App, r#"{"op":"approve","id":1,"revision":4}"#) == r#"{"ok":true,"id":11,"revision":5}"#
+        assert replies(s) == unmarked
+
+        // Edited, then sent with a change that was never saved.
+        assert own(s, r#"{"op":"compose","chat":1,"revision":1,"body":"two"}"#) == at(2)
+        assert own(s, r#"{"op":"send","chat":1,"revision":5,"editor_revision":2,"body":"two!"}"#) == r#"{"ok":true,"id":12,"revision":6,"editor_revision":3}"#
+        assert replies(s) == r#"[{"chat":1,"body":"","revision":3,"sent_revision":2}]"#
+        // There is nothing left to use up, and neither new words nor clearing the chat is a send.
+        assert own(s, r#"{"op":"send","chat":1,"revision":6,"editor_revision":3,"body":"more"}"#) == r#"{"ok":true,"id":13,"revision":7}"#
+        assert own(s, r#"{"op":"compose","chat":1,"revision":3,"body":"three"}"#) == at(4)
+        assert replies(s) == r#"[{"chat":1,"body":"three","revision":4,"sent_revision":2}]"#
+        assert act(s, "clear", 1, 7, ",\"editor_revision\":4") == r#"{"ok":true,"revision":8,"editor_revision":5}"#
+        assert replies(s) == r#"[{"chat":1,"body":"","revision":5,"sent_revision":2}]"#
+
+        // Only the latest is kept, for its own chat.
+        assert own(s, r#"{"op":"compose","chat":1,"revision":5,"body":"four"}"#) == at(6)
+        assert own(s, r#"{"op":"compose","chat":2,"body":"other"}"#) == at(1)
+        assert own(s, r#"{"op":"send","chat":1,"revision":8,"editor_revision":6,"body":"four"}"#).contains(r#""editor_revision":7"#)
+        let marked = r#"[{"chat":1,"body":"","revision":7,"sent_revision":6},{"chat":2,"body":"other","revision":1}]"#
+        assert replies(s) == marked
+        for line in [
+            r#"{"op":"resume"}"#, r#"{"op":"chats"}"#, r#"{"op":"chats","all":true}"#, r#"{"op":"messages","chat":1}"#,
+            r#"{"op":"changes"}"#, r#"{"op":"search","query":"four"}"#, r#"{"op":"status"}"#,
+        ] { assert !ask(s, .Agent, line).contains("sent_revision") }
+        assert ask(s, .Agent, r#"{"op":"resume"}"#) == refused("forbidden")
+        s.close()
+        let s = Store.open(path)?
+        assert replies(s) == marked
+        s.close()
+
+        // An archive from before there were marks.
+        let raw = Sqlite.open(path, 50)?
+        raw.run("DROP TABLE fiod_sent_editors")?
+        raw.close()
+        let s = Store.open(path)?
+        assert replies(s) == r#"[{"chat":1,"body":"","revision":7},{"chat":2,"body":"other","revision":1}]"#
+        s.close()
+    }
+}
+
+test "a send and its mark are saved together or not at all" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert own(s, r#"{"op":"compose","chat":1,"body":"one"}"#) == at(1)
+        let raw = Sqlite.open(path, 50)?
+        raw.run("CREATE TRIGGER no_mark BEFORE INSERT ON fiod_sent_editors BEGIN SELECT RAISE(ABORT, 'test'); END")?
+        let send = r#"{"op":"send","chat":1,"revision":1,"editor_revision":1,"body":"one"}"#
+        assert own(s, send) == refused("storage")
+        assert replies(s) == r#"[{"chat":1,"body":"one","revision":1}]"#
+        assert number(ask(s, .App, r#"{"op":"status"}"#), "messages")? == 7 && number(ask(s, .App, r#"{"op":"changes"}"#), "seq")? == 0
+        raw.run("DROP TRIGGER no_mark")?
+        raw.close()
+        assert own(s, send) == r#"{"ok":true,"id":8,"revision":2,"editor_revision":2}"#
+        assert replies(s) == r#"[{"chat":1,"body":"","revision":2,"sent_revision":1}]"#
+        s.close()
+    }
+}
+
+test "a hidden chat hides the mark of its last send" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert own(s, r#"{"op":"compose","chat":1,"body":"one"}"#) == at(1)
+        assert own(s, r#"{"op":"send","chat":1,"revision":1,"editor_revision":1,"body":"one"}"#).contains(r#""ok":true"#)
+        let marked = r#"[{"chat":1,"body":"","revision":2,"sent_revision":1}]"#
+        assert replies(s) == marked
+        assert act(s, "lock", 1, 2, "") == at(3)
+        assert replies(s) == "[]"
+        assert act(s, "unlock", 1, 3, "") == at(3)
+        assert replies(s) == marked
+        let raw = Sqlite.open(path, 50)?
+        raw.run("UPDATE chats SET restricted=1 WHERE id=1")?
+        assert replies(s) == "[]"
+        raw.run("UPDATE chats SET restricted=0 WHERE id=1")?
+        raw.close()
+        assert act(s, "delete", 1, 3, "") == at(4)
+        assert replies(s) == "[]"
+        s.close()
+    }
+}
+
+test "chats come newest first and a restricted one shows no content" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        let got = ask(s, .Agent, r#"{"op":"chats"}"#)
+        assert ids(got, "chats")? == [2, 1, 3, 4]
+        assert got.contains(r#"{"id":1,"title":"Marina Costa","kind":"direct","unread":0,"restricted":false,"has_gap":false,"revision":1,"preview":"Voice message","ts":1005,"pending":0}"#)
+        assert got.contains(r#"{"id":3,"title":"Private","kind":"direct","unread":0,"restricted":true,"has_gap":false,"revision":1,"preview":"","ts":0,"pending":0}"#)
+        assert !got.contains("quietlock")
+        assert ids(ask(s, .App, r#"{"op":"chats","limit":1}"#), "chats")? == [2]
+        s.close()
+    }
+}
+
+test "messages page backwards, oldest first, without deleted rows" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        assert ask(s, .Agent, r#"{"op":"messages","chat":1,"limit":2}"#) == r#"{"ok":true,"messages":[{"id":4,"chat":1,"sender":"You","body":"Yes, aurora at nine","kind":"text","ts":1003,"mine":true,"duration":0,"title":"Marina Costa","sent_at":"1970-01-01T00:16:43Z"},{"id":6,"chat":1,"sender":"Marina Costa","body":"","kind":"voice","ts":1005,"mine":false,"duration":12,"title":"Marina Costa","sent_at":"1970-01-01T00:16:45Z"}],"revision":1,"has_more":true,"has_gap":false}"#
+        let older = ask(s, .Agent, r#"{"op":"messages","chat":1,"before":4,"limit":2}"#)
+        assert ids(older, "messages")? == [1]
+        assert older.contains(r#""has_more":false"#)
+        assert ask(s, .Agent, r#"{"op":"messages","chat":4}"#) == r#"{"ok":true,"messages":[],"revision":1,"has_more":false,"has_gap":true}"#
+        assert ask(s, .App, r#"{"op":"messages","chat":3}"#) == refused("restricted")
+        assert ask(s, .App, r#"{"op":"messages","chat":99}"#) == refused("not_found")
+        assert ask(s, .App, r#"{"op":"messages"}"#) == refused("not_found")
+        assert ask(s, .App, r#"{"op":"messages","chat":18446744073709551615}"#) == refused("not_found")
+        s.close()
+    }
+}
+
+test "search folds accents, joins words and hides what is hidden" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        assert ids(ask(s, .Agent, r#"{"op":"search","query":"CAFE"}"#), "messages")? == [2, 1]
+        assert ids(ask(s, .Agent, r#"{"op":"search","query":"café aur"}"#), "messages")? == [1]
+        assert ids(ask(s, .Agent, r#"{"op":"search","query":"café","chat":2}"#), "messages")? == [2]
+        assert ids(ask(s, .Agent, r#"{"op":"search","query":"café","before":2}"#), "messages")? == [1]
+        assert ids(ask(s, .Agent, r#"{"op":"search","query":"\"by the river\""}"#), "messages")? == [2]
+        assert ids(ask(s, .Agent, r#"{"op":"search","query":"\"river the by\""}"#), "messages")? == []
+        assert ids(ask(s, .Agent, r#"{"op":"search","query":"don't well-known 🎉"}"#), "messages")? == [7]
+        let first = ask(s, .Agent, r#"{"op":"search","query":"cafe","limit":1}"#)
+        assert ids(first, "messages")? == [2] && first.contains(r#""has_more":true"#)
+        let none = r#"{"ok":true,"messages":[],"has_more":false}"#
+        for query in ["quietlock", "vanishedink", "!!!", "🎉", "nothinghere"] {
+            assert ask(s, .App, "{\"op\":\"search\",\"query\":\"$query\"}") == none
+        }
+        assert ask(s, .App, r#"{"op":"search","query":"cafe","chat":3}"#) == none
+        assert ask(s, .App, r#"{"op":"search","query":"cafe","chat":99}"#) == refused("not_found")
+        assert ask(s, .App, r#"{"op":"search","query":" \t "}"#) == refused("bad_query")
+        assert ask(s, .App, r#"{"op":"search"}"#) == refused("bad_query")
+        assert ask(s, .App, r#"{"op":"search","query":"\u0000"}"#) == refused("bad_query")
+        s.close()
+    }
+}
+
+test "search never runs what a query says" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        for query in ["cafe OR quietlock", "body:cafe NOT x", "NEAR(cafe aurora)", "cafe*", "^cafe", "-cafe", "(cafe", "cafe)", "'; DROP TABLE messages;--", "{body}: cafe", "a AND", "\\\"", "\\\"\\\"\\\"", "a\\u0000b", "* \\\"* "] {
+            let got = ask(s, .Agent, "{\"op\":\"search\",\"query\":\"$query\"}")
+            assert got.starts_with(r#"{"ok":true"#)
+            assert !got.contains("Hidden")
+        }
+        assert number(ask(s, .App, r#"{"op":"status"}"#), "messages")? == 7
+        s.close()
+    }
+}
+
+test "send moves the chat one revision, stales proposals and records one event" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"Research","body":"Shall we?"}"#) == r#"{"ok":true,"id":1}"#
+        assert ask(s, .App, r#"{"op":"send","chat":1,"revision":1,"body":"Olá \"você\"\n☕"}"#) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert ask(s, .App, r#"{"op":"send","chat":1,"revision":1,"body":"again"}"#) == refused("stale")
+        assert ask(s, .App, r#"{"op":"drafts","chat":1}"#) == r#"{"ok":true,"drafts":[]}"#
+        assert ask(s, .App, r#"{"op":"approve","id":1,"revision":2}"#) == refused("stale")
+        assert ask(s, .App, r#"{"op":"dismiss","id":1}"#) == refused("stale")
+        assert ask(s, .App, r#"{"op":"messages","chat":1,"limit":1}"#).contains(r#"{"id":8,"chat":1,"sender":"You","body":"Olá \"você\"\n☕","kind":"text","ts":5000,"mine":true,"duration":0,"title":"Marina Costa","sent_at":"1970-01-01T01:23:20Z"}"#)
+        assert ids(ask(s, .Agent, r#"{"op":"search","query":"voce"}"#), "messages")? == [8]
+        assert ask(s, .Agent, r#"{"op":"changes"}"#) == r#"{"ok":true,"events":[{"seq":1,"chat":1,"kind":"draft","target":1,"revision":1},{"seq":2,"chat":1,"kind":"message","target":8,"revision":2}],"seq":2,"store":"ARCHIVE"}"#
+        assert ask(s, .Agent, r#"{"op":"changes","after":2}"#) == r#"{"ok":true,"events":[],"seq":2,"store":"ARCHIVE"}"#
+        assert ask(s, .Agent, r#"{"op":"changes","after":1,"limit":1}"#).ends_with(r#""seq":2,"store":"ARCHIVE"}"#)
+        s.close()
+    }
+}
+
+test "approve sends the exact proposal once and stales its siblings" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        let _ = ask(s, .Agent, r#"{"op":"draft","chat":2,"revision":1,"agent":"A","body":"  first ☕ "}"#)
+        let _ = ask(s, .Agent, r#"{"op":"draft","chat":2,"revision":1,"agent":"B","body":"second"}"#)
+        assert ids(ask(s, .App, r#"{"op":"drafts","chat":2}"#), "drafts")? == [1, 2]
+        assert ids(ask(s, .App, r#"{"op":"drafts","chat":2,"limit":1}"#), "drafts")? == [2]
+        assert ask(s, .App, r#"{"op":"approve","id":1,"revision":7}"#) == refused("stale")
+        assert ask(s, .App, r#"{"op":"approve","id":1,"revision":1}"#) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert ask(s, .App, r#"{"op":"approve","id":1,"revision":2}"#) == refused("not_pending")
+        assert ask(s, .App, r#"{"op":"approve","id":2,"revision":2}"#) == refused("stale")
+        assert ask(s, .App, r#"{"op":"approve","id":9,"revision":2}"#) == refused("not_found")
+        assert ask(s, .App, r#"{"op":"messages","chat":2,"limit":1}"#).contains(r#""sender":"You","body":"  first ☕ ","#)
+        assert number(ask(s, .App, r#"{"op":"status"}"#), "messages")? == 8
+        assert number(ask(s, .App, r#"{"op":"changes"}"#), "seq")? == 3
+        s.close()
+    }
+}
+
+test "dismiss settles one proposal without moving the chat" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        let _ = ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"A","body":"x"}"#)
+        assert ask(s, .App, r#"{"op":"dismiss","id":1}"#) == r#"{"ok":true}"#
+        assert ask(s, .App, r#"{"op":"dismiss","id":1}"#) == refused("not_pending")
+        assert ask(s, .App, r#"{"op":"dismiss","id":2}"#) == refused("not_found")
+        assert ask(s, .App, r#"{"op":"approve","id":1,"revision":1}"#) == refused("not_pending")
+        assert ask(s, .App, r#"{"op":"changes","after":1}"#) == r#"{"ok":true,"events":[{"seq":2,"chat":1,"kind":"dismiss","target":1,"revision":1}],"seq":2,"store":"ARCHIVE"}"#
+        assert number(ask(s, .App, r#"{"op":"messages","chat":1}"#), "revision")? == 1
+        s.close()
+    }
+}
+
+test "incoming adds unread, read clears it once" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        assert ask(s, .App, r#"{"op":"incoming","chat":2,"sender":"Rui","body":"hi"}"#) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert ask(s, .App, r#"{"op":"read","chat":2,"revision":1}"#) == refused("stale")
+        assert ask(s, .App, r#"{"op":"chats"}"#).contains(r#""unread":4,"#)
+        assert ask(s, .App, r#"{"op":"read","chat":2,"revision":2}"#) == r#"{"ok":true}"#
+        assert ask(s, .App, r#"{"op":"read","chat":2}"#) == r#"{"ok":true}"#
+        assert !ask(s, .App, r#"{"op":"chats"}"#).contains(r#""unread":4,"#)
+        assert ask(s, .App, r#"{"op":"changes"}"#) == r#"{"ok":true,"events":[{"seq":1,"chat":2,"kind":"message","target":8,"revision":2},{"seq":2,"chat":2,"kind":"read","target":8,"revision":2}],"seq":2,"store":"ARCHIVE"}"#
+        s.close()
+    }
+}
+
+test "restricted and unknown chats refuse every write and leave no trace" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        for op in [r#""op":"send","revision":1,"body":"x""#, r#""op":"incoming","sender":"A","body":"x""#, r#""op":"draft","agent":"A","revision":1,"body":"x""#, r#""op":"read""#, r#""op":"drafts""#] {
+            assert ask(s, .App, "{$op,\"chat\":3}") == refused("restricted")
+            assert ask(s, .App, "{$op,\"chat\":99}") == refused("not_found")
+        }
+        assert ask(s, .App, r#"{"op":"status"}"#) == r#"{"ok":true,"messages":7,"chats":4,"seq":0,"synthetic":true,"store":"ARCHIVE"}"#
+        s.close()
+    }
+}
+
+test "agents can look and propose, and nothing else" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        let _ = ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"A","body":"x"}"#)
+        for op in [r#""op":"drafts","chat":1"#, r#""op":"dismiss","id":1"#, r#""op":"approve","id":1,"revision":1"#, r#""op":"send","chat":1,"revision":1,"body":"x""#, r#""op":"incoming","chat":1,"sender":"A","body":"x""#, r#""op":"read","chat":2"#] {
+            assert ask(s, .Agent, "{$op}") == refused("forbidden")
+            assert ask(s, .Agent, "{$op,\"surface\":\"app\",\"agent\":\"\"}") == refused("forbidden")
+        }
+        assert ask(s, .Agent, r#"{"op":"nuke"}"#) == refused("unknown_op")
+        assert number(ask(s, .App, r#"{"op":"changes"}"#), "seq")? == 1
+        s.close()
+    }
+}
+
+test "bodies and names are bounded and must say something" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        let long = std.text.repeat("é", 2000)
+        assert ask(s, .App, "{\"op\":\"send\",\"chat\":1,\"revision\":1,\"body\":\"$long\"}").starts_with(r#"{"ok":true"#)
+        assert ask(s, .App, "{\"op\":\"send\",\"chat\":1,\"revision\":2,\"body\":\"${long}x\"}") == refused("bad_body")
+        for body in ["", "  \\n\\t", "\\u00a0\\u200b", "a\\u0000b"] {
+            assert ask(s, .App, "{\"op\":\"send\",\"chat\":1,\"revision\":2,\"body\":\"$body\"}") == refused("bad_body")
+            assert ask(s, .Agent, "{\"op\":\"draft\",\"chat\":1,\"revision\":2,\"agent\":\"A\",\"body\":\"$body\"}") == refused("bad_body")
+        }
+        assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":2,"body":"x"}"#) == refused("bad_agent")
+        assert ask(s, .App, r#"{"op":"incoming","chat":1,"sender":" ","body":"x"}"#) == refused("bad_sender")
+        assert ask(s, .Agent, r#"{"op":"draft","chat":1,"agent":"A","body":"x"}"#) == refused("stale")
+        s.close()
+    }
+}
+
+test "malformed requests are refused before anything runs" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        for line in ["", "null", "[]", "{", r#"{"op":"status"} x"#, r#"{"op":"messages","chat":null}"#, r#"{"op":"messages","chat":-1}"#, r#"{"op":"messages","chat":1.5}"#, r#"{"op":"messages","chat":"1"}"#, r#"{"op":"read","chat":1,"chat":2}"#] {
+            assert ask(s, .App, line) == refused("bad_request")
+        }
+        assert std.bytes.Bytes.into_str_lossy(respond(s, .App, b"{\"op\":\"status\",\"x\":\"\xff\"}", NOW)).trim() == refused("bad_request")
+        assert ask(s, .App, "{}") == refused("unknown_op")
+        assert ask(s, .App, "{\"op\":\"changes\"}\r") == r#"{"ok":true,"events":[],"seq":0,"store":"ARCHIVE"}"#
+        s.close()
+    }
+}
+
+test "a held write lock answers busy and changes nothing" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        let other = Sqlite.open(dir.join("tiny.sqlite")?, 0)?
+        other.run("BEGIN IMMEDIATE")?
+        assert ask(s, .App, r#"{"op":"send","chat":1,"revision":1,"body":"x"}"#) == refused("busy")
+        assert ids(ask(s, .App, r#"{"op":"messages","chat":1}"#), "messages")?.len() == 3
+        other.run("COMMIT")?
+        other.close()
+        assert ask(s, .App, r#"{"op":"send","chat":1,"revision":1,"body":"x"}"#) == r#"{"ok":true,"id":8,"revision":2}"#
+        s.close()
+    }
+}
+
+test "a write that fails half way leaves nothing behind" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        let other = Sqlite.open(dir.join("tiny.sqlite")?, 0)?
+        other.run("CREATE TRIGGER refuse BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        assert ask(s, .App, r#"{"op":"send","chat":1,"revision":1,"body":"x"}"#) == refused("storage")
+        other.run("DROP TRIGGER refuse")?
+        other.close()
+        let page = ask(s, .App, r#"{"op":"messages","chat":1}"#)
+        assert ids(page, "messages")? == [1, 4, 6] && number(page, "revision")? == 1
+        assert ask(s, .App, r#"{"op":"send","chat":1,"revision":1,"body":"x"}"#) == r#"{"ok":true,"id":8,"revision":2}"#
+        s.close()
+    }
+}
+
+test "an archive with another schema does not open" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("empty.sqlite")?
+        std.sys.Fs.write(path, [])?
+        let code = try { let s = Store.open(path)?; s.close(); 0 } catch { SqlError { code } => code, std.Malformed { .. } => -1 }
+        assert code == 1
+    }
+}
+
+/// Runs a statement a test needs and the engine does not offer.
+fn poke(path: str, sql: str) needs { SqliteSys } fails { SqlError, std.Malformed } {
+    let raw = Sqlite.open(path, 50)?
+    let ran = try raw.run(sql)
+    raw.close()
+    if ran is .Err(e) { fail e }
+}
+
+test "an archive keeps its id, and an uninitialized copy gets another" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (first, second) = (dir.join("a.sqlite")?, dir.join("b.sqlite")?)
+        let a = tiny(first)?
+        let b = tiny(second)?
+        let (one, two) = (a.id.clone(), b.id.clone())
+        a.close()
+        b.close()
+        assert one.len() == 32 && one != two
+        for i in 0..32 { assert "0123456789abcdef".contains(one[i..i + 1]) }
+        let again = Store.open(first)?
+        assert again.id == one
+        assert std.bytes.Bytes.into_str_lossy(respond(again, .Agent, r#"{"op":"status"}"#, NOW)).contains("\"store\":\"$one\"")
+        assert ask(again, .Agent, "{\"op\":\"changes\",\"store\":\"$one\",\"after\":9}") == r#"{"ok":true,"events":[],"seq":9,"store":"ARCHIVE"}"#
+        assert ask(again, .Agent, "{\"op\":\"changes\",\"store\":\"$two\"}") == refused("store_changed")
+        assert ask(again, .Agent, r#"{"op":"changes","store":"x"}"#) == refused("store_changed")
+        again.close()
+    }
+}
+
+test "a keyed proposal is made once, whatever became of it" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let first = r#"{"op":"draft","chat":1,"revision":1,"agent":"A","body":"Shall we?","key":"plan-1.a_B"}"#
+        assert ask(s, .Agent, first) == r#"{"ok":true,"id":1}"#
+        assert ask(s, .Agent, first) == r#"{"ok":true,"id":1}"#
+        assert number(ask(s, .App, r#"{"op":"changes"}"#), "seq")? == 1
+        // The key belongs to the agent that chose it.
+        assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"B","body":"Shall we?","key":"plan-1.a_B"}"#) == r#"{"ok":true,"id":2}"#
+        for other in [r#""chat":2,"revision":1,"body":"Shall we?""#, r#""chat":1,"revision":2,"body":"Shall we?""#, r#""chat":1,"revision":1,"body":"Shall we? ""#] {
+            assert ask(s, .Agent, "{\"op\":\"draft\",\"agent\":\"A\",\"key\":\"plan-1.a_B\",$other}") == refused("key_conflict")
+        }
+        // Approved, then overtaken: the answer is still the first one.
+        assert ask(s, .App, r#"{"op":"approve","id":1,"revision":1}"#) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert ask(s, .Agent, first) == r#"{"ok":true,"id":1}"#
+        assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"B","body":"Shall we?","key":"plan-1.a_B"}"#) == r#"{"ok":true,"id":2}"#
+        assert ask(s, .App, r#"{"op":"drafts","chat":1}"#) == r#"{"ok":true,"drafts":[]}"#
+        assert number(ask(s, .App, r#"{"op":"changes"}"#), "seq")? == 3
+        // Without a key nothing is remembered.
+        let plain = r#"{"op":"draft","chat":1,"revision":2,"agent":"A","body":"x","key":""}"#
+        assert ask(s, .Agent, plain) == r#"{"ok":true,"id":3}"#
+        assert ask(s, .Agent, plain) == r#"{"ok":true,"id":4}"#
+        s.close()
+    }
+}
+
+test "a key is checked after access, and a refused proposal does not use it up" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let long = std.text.repeat("k", 96)
+        for key in ["a b", "é", "a/b", "a\\n", "${long}k", " "] {
+            assert ask(s, .Agent, "{\"op\":\"draft\",\"chat\":1,\"revision\":1,\"agent\":\"A\",\"body\":\"x\",\"key\":\"$key\"}") == refused("bad_key")
+            assert ask(s, .Agent, "{\"op\":\"draft\",\"chat\":3,\"revision\":1,\"agent\":\"A\",\"body\":\"x\",\"key\":\"$key\"}") == refused("restricted")
+        }
+        assert ask(s, .Agent, "{\"op\":\"draft\",\"chat\":1,\"revision\":9,\"agent\":\"A\",\"body\":\"x\",\"key\":\"$long\"}") == refused("stale")
+        assert ask(s, .Agent, "{\"op\":\"draft\",\"chat\":1,\"revision\":1,\"agent\":\"A\",\"body\":\"x\",\"key\":\"$long\"}") == r#"{"ok":true,"id":1}"#
+        // A chat locked since then stays locked, even for a replay.
+        poke(path, "UPDATE chats SET restricted=1 WHERE id=1")?
+        assert ask(s, .Agent, "{\"op\":\"draft\",\"chat\":1,\"revision\":1,\"agent\":\"A\",\"body\":\"x\",\"key\":\"$long\"}") == refused("restricted")
+        s.close()
+    }
+}
+
+test "a keyed proposal and its key are saved together or not at all" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        poke(path, "CREATE TRIGGER refuse BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        let first = r#"{"op":"draft","chat":1,"revision":1,"agent":"A","body":"x","key":"k"}"#
+        assert ask(s, .Agent, first) == refused("storage")
+        poke(path, "DROP TRIGGER refuse")?
+        assert ask(s, .App, r#"{"op":"drafts","chat":1}"#) == r#"{"ok":true,"drafts":[]}"#
+        assert ask(s, .Agent, first).starts_with(r#"{"ok":true"#)
+        assert number(ask(s, .App, r#"{"op":"changes"}"#), "seq")? == 1
+        s.close()
+    }
+}
+
+test "messages page forward from an exclusive id, oldest first" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        let first = ask(s, .Agent, r#"{"op":"messages","chat":1,"after":1,"limit":1}"#)
+        assert ids(first, "messages")? == [4]
+        assert first.ends_with(r#""revision":1,"has_more":true,"has_gap":false}"#)
+        let rest = ask(s, .Agent, r#"{"op":"messages","chat":1,"after":4,"limit":1}"#)
+        assert ids(rest, "messages")? == [6] && rest.contains(r#""has_more":false"#)
+        // A deleted id, another chat's and one never used all bound the page the same way.
+        assert ids(ask(s, .App, r#"{"op":"messages","chat":1,"after":5}"#), "messages")? == [6]
+        assert ids(ask(s, .App, r#"{"op":"messages","chat":1,"after":2}"#), "messages")? == [4, 6]
+        let end = ask(s, .App, r#"{"op":"messages","chat":4,"after":18446744073709551615}"#)
+        assert end == r#"{"ok":true,"messages":[],"revision":1,"has_more":false,"has_gap":true}"#
+        // Opening a result: up to and including it, then on from it, with nothing lost or repeated.
+        assert ids(ask(s, .App, r#"{"op":"messages","chat":1,"before":5,"after":0}"#), "messages")? == [1, 4]
+        assert ids(ask(s, .App, r#"{"op":"messages","chat":1,"before":0,"after":4}"#), "messages")? == [6]
+        assert ask(s, .App, r#"{"op":"messages","chat":1,"before":6,"after":1}"#) == refused("bad_request")
+        assert ask(s, .App, r#"{"op":"messages","chat":3,"after":1}"#) == refused("restricted")
+        assert ask(s, .App, r#"{"op":"messages","chat":99,"after":1}"#) == refused("not_found")
+        s.close()
+    }
+}
+
+test "chats count proposals still waiting, without saying whose" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        for agent in ["Research", "Planner"] {
+            let _ = ask(s, .Agent, "{\"op\":\"draft\",\"chat\":1,\"revision\":1,\"agent\":\"$agent\",\"body\":\"secretbody\"}")
+        }
+        poke(path, "INSERT INTO drafts(chat, agent, body, revision, state) VALUES(3, 'Research', 'x', 1, 'pending')")?
+        for surface in [Surface.App, Surface.Agent] {
+            let got = ask(s, surface, r#"{"op":"chats"}"#)
+            assert got.contains(r#""ts":1005,"pending":2}"#)
+            assert !got.contains("Research") && !got.contains("secretbody")
+            // The restricted chat holds one, and says nothing about it.
+            assert std.json.Cursor.new(got).field("chats")?.index(2)?.field("id")?.as_u64()? == 3
+            assert std.json.Cursor.new(got).field("chats")?.index(2)?.field("pending")?.as_u64()? == 0
+        }
+        let _ = ask(s, .App, r#"{"op":"dismiss","id":1}"#)
+        assert ask(s, .App, r#"{"op":"chats"}"#).contains(r#""ts":1005,"pending":1}"#)
+        let _ = ask(s, .App, r#"{"op":"incoming","chat":1,"sender":"Marina Costa","body":"x"}"#)
+        assert ask(s, .App, r#"{"op":"chats","query":"marina"}"#).contains(r#""pending":0}"#)
+        s.close()
+    }
+}
+
+test "chats filter by title before the limit, and keep every namesake" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        poke(path, "INSERT INTO chats VALUES(5,'Marina Costa','direct',0,0,0,1),(6,'Tomás 100%_ \"x\"','direct',0,0,0,1),(7,'ΟΔΥΣΣΕΥΣ Йога','direct',0,0,0,1)")?
+        assert ids(ask(s, .Agent, r#"{"op":"chats","query":"MARINA c"}"#), "chats")? == [1, 5]
+        assert ids(ask(s, .Agent, r#"{"op":"chats","query":"costa","limit":1}"#), "chats")? == [1]
+        assert ask(s, .Agent, r#"{"op":"chats","query":"costa","limit":1}"#).contains(r#""has_more":true"#)
+        assert ask(s, .Agent, r#"{"op":"chats","query":"costa","limit":2}"#).contains(r#""has_more":false"#)
+        assert ask(s, .Agent, r#"{"op":"chats","query":"archive","limit":1}"#).contains(r#""has_more":false"#)
+        // Only the first chat is Lisbon's: a limit applied first would have hidden the rest.
+        assert ids(ask(s, .Agent, r#"{"op":"chats","query":"archive","limit":1}"#), "chats")? == [4]
+        assert ids(ask(s, .Agent, r#"{"op":"chats","query":"priv"}"#), "chats")? == [3]
+        for query in ["tomas", "TOMÁS", "toma\u{301}s", "100%_ \\\"X"] {
+            assert ids(ask(s, .Agent, "{\"op\":\"chats\",\"query\":\"$query\"}"), "chats")? == [6]
+        }
+        for query in ["οδυσσευς", "ΟΔΥΣΣΕΥσ", "йога"] {
+            assert ids(ask(s, .Agent, "{\"op\":\"chats\",\"query\":\"$query\"}"), "chats")? == [7]
+        }
+        for query in ["%", "_", "100% x", "m*", "marina OR lisbon", "' OR 1=1 --", "иога"] {
+            let got = ids(ask(s, .Agent, "{\"op\":\"chats\",\"query\":\"$query\"}"), "chats")?
+            assert got == (if query == "%" || query == "_" { [6] } else { [] })
+        }
+        assert ids(ask(s, .Agent, r#"{"op":"chats","query":""}"#), "chats")?.len() == 7
+        assert ask(s, .Agent, r#"{"op":"chats","query":" "}"#) == refused("bad_query")
+        let long = std.text.repeat("x", 513)
+        assert ask(s, .Agent, "{\"op\":\"chats\",\"query\":\"$long\"}") == refused("bad_query")
+        s.close()
+    }
+}
+
+test "hits say where and when they were sent" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        poke(path, "INSERT INTO messages VALUES(8,2,'Ana','harbour','voice',1798440000,0,9,0)")?
+        let got = ask(s, .Agent, r#"{"op":"search","query":"harbour"}"#)
+        assert got == r#"{"ok":true,"messages":[{"id":8,"chat":2,"sender":"Ana","body":"harbour","kind":"voice","ts":1798440000,"mine":false,"duration":9,"title":"Lisbon weekend","sent_at":"2026-12-28T06:40:00Z"}],"has_more":false}"#
+        // Names are for finding a chat, not a message.
+        assert ids(ask(s, .Agent, r#"{"op":"search","query":"lisbon"}"#), "messages")? == []
+        s.close()
+    }
+}
+
+test "around shows an anchor between its neighbours" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let whole = ask(s, .Agent, r#"{"op":"messages","chat":1,"around":4}"#)
+        assert ids(whole, "messages")? == [1, 4, 6]
+        assert whole.ends_with(r#""anchor":4,"revision":1,"has_older":false,"has_newer":false,"has_more":false,"has_gap":false}"#)
+        let ends: Vec<str> = [r#"{"op":"messages","chat":1,"around":1,"limit":1}"#, r#"{"op":"messages","chat":1,"around":6,"limit":1}"#]
+        assert ids(ask(s, .Agent, ends[0]), "messages")? == [1, 4]
+        assert ask(s, .Agent, ends[0]).contains(r#""has_older":false,"has_newer":true,"has_more":true"#)
+        assert ids(ask(s, .Agent, ends[1]), "messages")? == [4, 6]
+        assert ask(s, .Agent, ends[1]).contains(r#""has_older":true,"has_newer":false,"has_more":true"#)
+        // Deleted, in another chat, never there, and past any id.
+        for id in ["5", "2", "99", "18446744073709551615"] {
+            assert ask(s, .Agent, "{\"op\":\"messages\",\"chat\":1,\"around\":$id}") == refused("not_found")
+        }
+        assert ask(s, .Agent, r#"{"op":"messages","chat":3,"around":3}"#) == refused("restricted")
+        assert ask(s, .Agent, r#"{"op":"messages","chat":99,"around":3}"#) == refused("not_found")
+        for other in [r#""before":6"#, r#""after":1"#, r#""before":6,"after":1"#] {
+            assert ask(s, .Agent, "{\"op\":\"messages\",\"chat\":1,\"around\":4,$other}") == refused("bad_request")
+        }
+        assert ids(ask(s, .Agent, r#"{"op":"messages","chat":1,"around":0,"before":6,"after":0}"#), "messages")? == [1, 4]
+        s.close()
+    }
+}
+
+test "around defaults to 5 neighbours a side and stops at 25" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        poke(path, "WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i+1 FROM n WHERE i<199) INSERT INTO messages SELECT i, 2, 'Ana', 'x', 'text', i, 0, 0, i%10=0 FROM n")?
+        let near = ids(ask(s, .Agent, r#"{"op":"messages","chat":2,"around":149}"#), "messages")?
+        assert near == [144, 145, 146, 147, 148, 149, 151, 152, 153, 154, 155]
+        for limit in ["25", "26", "100"] {
+            let wide = ids(ask(s, .Agent, "{\"op\":\"messages\",\"chat\":2,\"around\":149,\"limit\":$limit}"), "messages")?
+            assert wide.len() == 51 && wide[25] == 149 && !wide.contains(150)
+        }
+        s.close()
+    }
+}
+
+test "a keyed proposal can be read back in every state, on either port" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let read = r#"{"op":"proposal","agent":"A","key":"k"}"#
+        assert ask(s, .Agent, read) == refused("not_found")
+        assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"A","body":"Olá \"x\"","key":"k"}"#) == r#"{"ok":true,"id":1}"#
+        assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"A","body":"two","key":"k2"}"#) == r#"{"ok":true,"id":2}"#
+        assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"A","body":"three","key":"k3"}"#) == r#"{"ok":true,"id":3}"#
+        let pending = r#"{"ok":true,"id":1,"chat":1,"agent":"A","body":"Olá \"x\"","revision":1,"state":"pending"}"#
+        assert ask(s, .Agent, read) == pending && ask(s, .App, read) == pending
+        let _ = ask(s, .App, r#"{"op":"dismiss","id":2}"#)
+        let _ = ask(s, .App, r#"{"op":"approve","id":1,"revision":1}"#)
+        assert ask(s, .Agent, read).ends_with(r#""revision":1,"state":"accepted"}"#)
+        assert ask(s, .Agent, r#"{"op":"proposal","agent":"A","key":"k2"}"#).ends_with(r#""state":"dismissed"}"#)
+        assert ask(s, .Agent, r#"{"op":"proposal","agent":"A","key":"k3"}"#).ends_with(r#""state":"stale"}"#)
+        // The pair names one proposal: neither half finds it alone.
+        assert ask(s, .Agent, r#"{"op":"proposal","agent":"B","key":"k"}"#) == refused("not_found")
+        assert ask(s, .Agent, r#"{"op":"proposal","agent":"a","key":"K"}"#) == refused("not_found")
+        assert ask(s, .Agent, r#"{"op":"proposal","key":"k"}"#) == refused("bad_agent")
+        assert ask(s, .Agent, r#"{"op":"proposal","agent":" ","key":"k"}"#) == refused("bad_agent")
+        assert ask(s, .Agent, r#"{"op":"proposal","agent":"A"}"#) == refused("bad_key")
+        assert ask(s, .Agent, r#"{"op":"proposal","agent":"A","key":"a b"}"#) == refused("bad_key")
+        // Looking changes nothing, and a chat restricted since keeps its proposals to itself.
+        assert number(ask(s, .App, r#"{"op":"changes"}"#), "seq")? == 5
+        poke(path, "UPDATE chats SET restricted=1 WHERE id=1")?
+        assert ask(s, .Agent, read) == refused("restricted")
+        s.close()
+    }
+}

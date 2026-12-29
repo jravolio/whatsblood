@@ -1,0 +1,8 @@
+#!/bin/sh
+# Foreground lifetime for a window-free WhatsBlood session. Ctrl-C cleanly ends it.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+if [ "$(uname -s)" = Linux ]; then
+    exec /usr/bin/python3 -I -B "$root/scripts/linux_session.py" --headless "$@"
+fi
+exec "$root/build/WhatsBlood.app/Contents/MacOS/WhatsBlood" --headless

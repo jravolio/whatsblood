@@ -1,0 +1,414 @@
+/// What goes around a message's own words: the quote it answers, the reaction under it, the pins of a
+/// chat, and the reply or edit being written. Quotes are drawn from the message each time, so an
+/// edited or deleted original never leaves its old words on screen.
+namespace desktop
+
+/// The edit sheet writes in the native composer under this number, which no chat has.
+pub const EDITOR: u64 = std.u64.MAX
+/// How long a message can be edited after it was sent, in seconds.
+priv const EDIT_SECS: u64 = 900
+priv const DAY_SECS: u64 = 86400
+
+// Reactions
+
+/// The first six are always offered. The rest are behind the plus.
+pub fn reactions() -> Vec<str> { ["👍", "❤️", "😂", "😮", "😢", "🙏", "👎", "🔥", "🎉", "😍", "✅"] }
+priv const QUICK: u64 = 6
+priv const CELL: f32 = 31.0
+priv const CELL_H: f32 = 32.0
+/// As wide as the message menu it sits on.
+pub const REACT_W: f32 = 225.0
+priv const REACT_PAD: f32 = 4.0
+
+/// Whether this message can take a reaction, a pin or a reply.
+pub fn Fio.answerable(s: Fio, m: WireMessage) -> bool {
+    if s.chat(m.chat) is .Some(c) { !c.blocked && !c.restricted && !c.locked } else { false }
+}
+
+/// Choosing the reaction that is already there takes it off.
+pub fn Fio.react(mut s: Fio, chat: u64, id: u64, revision: u64, emoji: str) {
+    let .Some(m) = s.message(chat, id) else { return }
+    let body = if m.reaction == emoji { "" } else { emoji.clone() }
+    s.message_change("react", chat, id, revision, body, 0)
+}
+
+pub fn Fio.react_h(s: Fio) -> f32 { 2.0 * REACT_PAD + CELL_H * (if s.menu.all { 2.0 } else { 1.0 }) }
+
+/// The emoji to pick from, with the current one marked.
+pub fn react_bar(s: Fio, mut v: ui.View<Msg>, key: str, x: f32, y: f32, chat: u64, id: u64) {
+    let l = s.look
+    let now = if s.message(chat, id) is .Some(m) { m.reaction.clone() } else { "" }
+    let all = reactions()
+    let card = v.style(pop_style(l, (2.0 * REACT_PAD + CELL_H) / 2.0))
+    v.col(key, ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("bar", ui.Box { w: .Fixed { pt: REACT_W }, h: .Fixed { pt: s.react_h() }, pad: ui.Insets.all(REACT_PAD), style: card }) { mut v =>
+            v.row("quick", ui.Box { h: .Fixed { pt: CELL_H } }) { mut v =>
+                for i in 0..QUICK { react_cell(s, mut v, i, all[i], all[i] == now, chat, id) }
+                let st = v.style(ui.Style { bg: wash(l.ink, 0.0), hover_bg: paint(l.chosen), pressed_bg: paint(l.button), corners: .Capsule })
+                v.row("more", ui.Box { w: .Fixed { pt: CELL }, h: .Fixed { pt: CELL_H }, align: .Center, justify: .Center, style: st }) { mut v =>
+                    v.system_symbol("s", if s.menu.all { "chevron.up" } else { "plus" }, 22.0, 13.0, 1, .Color { color: ui.Color.from_rgb(l.soft, 1.0) })
+                }
+                v.on_click(.Menu { name: "moreReactions", chat, id })
+                v.describe_click_label(if s.menu.all { s.tr("Menos reações", "Fewer reactions") } else { s.tr("Mais reações", "More reactions") })
+            }
+            if s.menu.all {
+                v.row("rest", ui.Box { h: .Fixed { pt: CELL_H } }) { mut v =>
+                    for i in QUICK..all.len() { react_cell(s, mut v, i, all[i], all[i] == now, chat, id) }
+                }
+            }
+        }
+        v.on_click(.Nothing)
+    }
+}
+
+priv fn react_cell(s: Fio, mut v: ui.View<Msg>, i: u64, emoji: str, on: bool, chat: u64, id: u64) {
+    let l = s.look
+    let st = v.style(ui.Style { bg: if on { paint(l.chosen) } else { wash(l.ink, 0.0) }, hover_bg: paint(l.chosen), pressed_bg: paint(l.button), corners: .Capsule })
+    v.row_ix(i, ui.Box { w: .Fixed { pt: CELL }, h: .Fixed { pt: CELL_H }, align: .Center, justify: .Center, style: st }) { mut v =>
+        say(mut v, "e", emoji, typed(19.0, 24.0, ui.FACE_REGULAR), l.ink)
+    }
+    v.on_click(.Menu { name: "react:$emoji", chat, id })
+    v.describe_click_label(if on { s.tr("Remover reação $emoji", "Remove $emoji reaction") } else { s.tr("Reagir com $emoji", "React with $emoji") })
+}
+
+/// Everything in an archive on this Mac was reacted to by its owner, so there is one line to show.
+pub fn reaction_card(s: Fio, mut v: ui.View<Msg>) {
+    let l = s.look
+    let .Some(m) = s.message(s.menu.chat, s.menu.id) else { return }
+    if m.reaction.is_empty() { return }
+    let (w, h): (f32, f32) = (204.0, 56.0)
+    let x = std.num.clamp(s.menu.x, 6.0, s.w - w - 6.0)
+    let y = std.num.clamp(s.menu.y, 6.0, s.h - h - 6.0)
+    let card = v.style(pop_style(l, 12.0))
+    let row = v.style(ui.Style { bg: wash(l.ink, 0.0), hover_bg: paint(l.chosen), pressed_bg: paint(l.button), radius: 8.0 })
+    v.col("pop", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("menu", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets.all(4.0), style: card }) { mut v =>
+            v.row("off", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row }) { mut v =>
+                v.row("e", ui.Box { w: .Fixed { pt: 28.0 }, justify: .Center }) { mut v => say(mut v, "t", m.reaction, typed(21.0, 26.0, ui.FACE_REGULAR), l.ink) }
+                v.col("words", ui.Box {}) { mut v =>
+                    say(mut v, "who", s.label(.You), plain(ui.FACE_SEMIBOLD), l.ink)
+                    say(mut v, "how", s.tr("Clique para remover", "Click to remove"), small(ui.FACE_REGULAR), l.soft)
+                }
+            }
+            v.on_click(.Menu { name: "react:${m.reaction}", chat: m.chat, id: m.id })
+            v.describe_click_label(s.tr("Remover sua reação ${m.reaction}", "Remove your ${m.reaction} reaction"))
+        }
+        v.on_click(.Nothing)
+    }
+}
+
+priv const PILL: f32 = 24.0
+/// How far the reaction reaches up over the bubble.
+priv const PILL_LAP: f32 = 6.0
+
+/// The reaction hangs over the bubble's lower edge, on the side the bubble is on. `inset` is where
+/// the bubble itself starts, past the tail and any face.
+pub fn reaction_pill(s: Fio, mut v: ui.View<Msg>, m: WireMessage, inset: f32) {
+    let l = s.look
+    let edge = if l.dark { l.canvas } else { l.line }
+    let st = v.style(ui.Style { bg: paint(l.raised), hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), border_w: 1.0, border: paint(edge), corners: .Capsule })
+    v.row("reacted", ui.Box { w: .Hug, h: .Fixed { pt: PILL - PILL_LAP }, align: .End, pad: ui.Insets.xy(inset + 8.0, 0.0) }) { mut v =>
+        v.row("pill", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: PILL }, align: .Center, justify: .Center, style: st }) { mut v =>
+            say(mut v, "e", m.reaction, typed(14.0, 18.0, ui.FACE_REGULAR), l.ink)
+        }
+        v.on_click(.Menu { name: "reacted", chat: m.chat, id: m.id })
+        v.describe_click_label(s.tr("Sua reação: ${m.reaction}", "Your reaction: ${m.reaction}"))
+    }
+}
+
+/// The look of a small card that floats over everything.
+pub fn pop_style(l: Look, radius: f32) -> ui.Style {
+    ui.Style { bg: paint(if l.dark { 0x1B1B1B } else { 0xFAFAFA }), border: paint(if l.dark { 0x393939 } else { 0xD5D5D5 }), border_w: 0.8, radius, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.33 }
+}
+
+// Quotes
+
+pub struct Quote {
+    who: str = ""
+    text: str
+    symbol: str = ""
+    ink: u32
+    /// The message it came from. 0 once that was deleted.
+    source: u64 = 0
+}
+
+priv const QUOTE_EDGE: f32 = 4.0
+priv const QUOTE_X: f32 = 8.0
+priv const QUOTE_Y: f32 = 6.0
+/// What a quote takes beside its words.
+pub const QUOTE_TRIM: f32 = QUOTE_EDGE + 2.0 * QUOTE_X
+priv const QUOTE_LINES: u64 = 3
+
+/// Your own name is green. Anyone else keeps the colour they have in the chat.
+priv fn quote_ink(l: Look, who: str, mine: bool, on_mine: bool) -> u32 {
+    if !mine { name_ink(l, hue_of(who)) } else if on_mine { l.on_mine } else { l.accent }
+}
+
+/// A recording is named, not transcribed.
+priv fn Fio.said_in(s: Fio, m: WireMessage) -> (str, str) {
+    if m.kind == "voice" {
+        let name = s.tr("Mensagem de voz", "Voice message")
+        return (if m.duration > 0 { "$name (${span(m.duration * 1000)})" } else { name }, "mic.fill")
+    }
+    (one_line(m.body), if m.attachment.is_empty() { "" } else { "paperclip" })
+}
+
+/// What `m` answers, if it answers anything.
+pub fn Fio.quote_in(s: Fio, m: WireMessage) -> Option<Quote> {
+    if m.reply_to == 0 { return .None }
+    let l = s.look
+    if m.quote.is_empty() && m.quote_sender.is_empty() && !m.quote_mine {
+        return .Some(Quote { text: s.tr("Mensagem original apagada", "Original message deleted"), ink: if m.mine { l.mine_soft } else { l.faint } })
+    }
+    let (text, symbol) = if s.message(m.chat, m.reply_to) is .Some(from) && (from.kind == "voice" || !from.attachment.is_empty()) { s.said_in(from) }
+        else if !m.quote_caption.is_empty() { (one_line(m.quote_caption), "paperclip") }
+        else { (m.quote.clone(), "") }
+    let who = if m.quote_mine { s.label(.You) } else { m.quote_sender.clone() }
+    .Some(Quote { ink: quote_ink(l, m.quote_sender, m.quote_mine, m.mine), who, text, symbol, source: m.reply_to })
+}
+
+/// The message about to be answered.
+pub fn Fio.quote_of(s: Fio, m: WireMessage) -> Quote {
+    let (text, symbol) = s.said_in(m)
+    Quote { who: if m.mine { s.label(.You) } else { m.sender.clone() }, text, symbol, ink: quote_ink(s.look, m.sender, m.mine, false), source: m.id }
+}
+
+priv fn quote_name(l: Look) -> ui.Font { typed(l.body_pt - 1.0, l.body_line, ui.FACE_SEMIBOLD) }
+
+/// `text` on at most `most` lines no wider than `room`, broken at spaces. The last ends in an
+/// ellipsis when there is more.
+pub fn wrap(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let rest = one_line(text).trim().clone()
+    while out.len() + 1 < most && v.measure_text(rest, font) > room {
+        let spaces: Vec<u64> = []
+        for i in 1..rest.len() { if rest.byte(i) == 32 { spaces.push(i) } }
+        // The last space that still fits. A single long word is left for the ellipsis.
+        let (lo, hi): (u64, u64) = (0, spaces.len())
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if v.measure_text(rest[0..spaces[mid]], font) <= room { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == 0 { break }
+        let cut = spaces[lo - 1]
+        out.push(rest[0..cut].trim_end().clone())
+        rest = rest[cut..rest.len()].trim_start().clone()
+    }
+    if !rest.is_empty() { out.push(fit(mut v, rest, font, room)) }
+    out
+}
+
+/// A quote broken into lines, and how wide it wants to be.
+pub struct Quoted { q: Quote, lines: Vec<str>, wide: f32 }
+
+pub fn quoted(mut v: ui.View<Msg>, l: Look, move q: Quote, room: f32, most: u64) -> Quoted {
+    let mark: f32 = if q.symbol.is_empty() { 0.0 } else { 18.0 }
+    let lines = wrap(mut v, q.text, said_font(l), room - QUOTE_TRIM - mark, most)
+    let wide = std.num.min(v.measure_text(q.who, quote_name(l)), room - QUOTE_TRIM)
+    for t in lines { wide = std.num.max(wide, v.measure_text(t, said_font(l)) + mark) }
+    Quoted { q: move q, lines: move lines, wide: std.f32.ceil(wide) + 1.0 + QUOTE_TRIM }
+}
+
+/// A coloured edge, who said it, and the first of the words. A press goes to the original.
+pub fn quote_box(s: Fio, mut v: ui.View<Msg>, key: str, x: Quoted, chat: u64, w: f32, soft: u32) {
+    let l = s.look
+    let (name, said) = (quote_name(l), said_font(l))
+    let rows = x.lines.len().to_f32() * said.line_height + (if x.q.who.is_empty() { 0.0 } else { name.line_height })
+    let tint: f32 = if l.dark { 0.07 } else { 0.05 }
+    let live = x.q.source != 0
+    let st = v.style(ui.Style { bg: wash(l.ink, tint), hover_bg: wash(l.ink, if live { tint + 0.05 } else { tint }), pressed_bg: wash(l.ink, if live { tint + 0.09 } else { tint }), radius: 8.0, clip_children: true })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: rows + 2.0 * QUOTE_Y }, style: st }) { mut v =>
+        let edge = v.style(ui.Style { bg: paint(x.q.ink) })
+        v.rect("edge", ui.Box { w: .Fixed { pt: QUOTE_EDGE }, h: .Fill, style: edge })
+        v.col("in", ui.Box { pad: ui.Insets.xy(QUOTE_X, QUOTE_Y) }) { mut v =>
+            if !x.q.who.is_empty() { say(mut v, "who", fit(mut v, x.q.who, name, w - QUOTE_TRIM), name, x.q.ink) }
+            for i in 0..x.lines.len() {
+                v.row_ix(i, ui.Box { h: .Fixed { pt: said.line_height }, gap: 4.0, align: .Center }) { mut v =>
+                    if i == 0 && !x.q.symbol.is_empty() { v.system_symbol("s", x.q.symbol, 14.0, 11.0, 1, .Color { color: ui.Color.from_rgb(soft, 1.0) }) }
+                    say(mut v, "t", x.lines[i], said, soft)
+                }
+            }
+        }
+    }
+    if live {
+        v.on_click(.Menu { name: "goto", chat, id: x.q.source })
+        v.describe_click_label(s.tr("Ir para a mensagem respondida, de ${x.q.who}: ${x.q.text}", "Go to the message this answers, from ${x.q.who}: ${x.q.text}"))
+    }
+}
+
+/// The quote inside a bubble, if it has one, wrapped for the room the bubble has.
+pub fn Fio.quote_for(s: Fio, mut v: ui.View<Msg>, m: WireMessage) -> Option<Quoted> {
+    let q = s.quote_in(m)
+    if move q is .Some(found) { .Some(quoted(mut v, s.look, move found, s.quote_room(m), QUOTE_LINES)) } else { .None }
+}
+
+/// The message being answered, above the reply and on the same three columns: symbol, words, button.
+pub fn reply_strip(s: Fio, mut v: ui.View<Msg>, side: f32) {
+    let l = s.look
+    let .Some(m) = s.replying(s.open) else { return }
+    let w = s.main_w() - 2.0 * (side + DISC + 8.0)
+    let bar = v.style(ui.Style { bg: paint(l.bar) })
+    let x = quoted(mut v, l, s.quote_of(m), w, 1)
+    v.row("answering", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: side, right: side, top: 8.0, bottom: 4.0 }, style: bar }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed { pt: DISC }, h: .Fixed { pt: DISC }, align: .Center, justify: .Center }) { mut v =>
+            v.system_symbol("s", "arrowshape.turn.up.left", 24.0, 15.0, 1, .Color { color: ui.Color.from_rgb(l.accent, 1.0) })
+        }
+        quote_box(s, mut v, "to", x, m.chat, w, l.soft)
+        disc(mut v, l, "cancel", "xmark", s.tr("Cancelar resposta", "Cancel reply"), .Bare, DISC, .Menu { name: "cancelReply", chat: m.chat, id: m.id })
+    }
+}
+
+// Marks beside the time
+
+/// The words in a bubble's corner: whether it was edited, then the time.
+pub fn Fio.stamp_words(s: Fio, m: WireMessage) -> str {
+    if m.edited_at > 0 { "${s.tr("Editada", "Edited")} ${s.clock(m.ts)}" } else { s.clock(m.ts) }
+}
+
+priv const STAMP_MARK: f32 = 11.0
+pub const STAMP_GAP: f32 = 3.0
+
+/// The room the pin and the star take before the time.
+pub fn Fio.stamp_marks_w(s: Fio, m: WireMessage) -> f32 {
+    (if s.is_pinned(m) { STAMP_MARK + STAMP_GAP } else { 0.0 }) + (if m.starred { STAMP_MARK + STAMP_GAP } else { 0.0 })
+}
+
+pub fn stamp_marks(s: Fio, mut v: ui.View<Msg>, m: WireMessage, rgb: u32) {
+    let ink = ui.Color.from_rgb(rgb, 1.0)
+    if s.is_pinned(m) {
+        v.system_symbol("pin", "pin.fill", STAMP_MARK, 9.0, 1, .Color { color: ink })
+        v.describe_image(s.tr("Fixada", "Pinned"))
+    }
+    if m.starred {
+        v.system_symbol("star", "star.fill", STAMP_MARK, 9.0, 1, .Color { color: ink })
+        v.describe_image(s.tr("Favorita", "Starred"))
+    }
+}
+
+// Pins
+
+/// A short window keeps the room for the messages and the reply.
+priv const PIN_MIN_H: f32 = 480.0
+
+/// The pin to show: the newest, or the one after the pin just visited, so presses walk through them.
+pub fn pin_next(pins: Vec<WireMessage>, picked: u64) -> u64 {
+    for i in 0..pins.len() { if pins[i].id == picked { return (i + 1) % pins.len() } }
+    0
+}
+
+/// Under the chat's title while something is pinned: a press goes to it, and the button lists them all.
+pub fn pinned_bar(s: Fio, mut v: ui.View<Msg>, side: f32) {
+    let l = s.look
+    if s.h < PIN_MIN_H { return }
+    let pins = s.pins_of(s.open)
+    let n = pins.len()
+    if n == 0 { return }
+    let at = pin_next(pins, s.picked())
+    let .Some(m) = pins.get_view(at) else { return }
+    let bar = v.style(ui.Style { bg: paint(l.bar) })
+    let press = v.style(ui.Style { bg: wash(l.ink, 0.0), hover_bg: wash(l.ink, 0.05), pressed_bg: wash(l.ink, 0.1), radius: 8.0 })
+    v.row("pinned", ui.Box { h: .Fixed { pt: 40.0 }, gap: 4.0, align: .Center, pad: ui.Insets { left: side - 8.0, right: side - 4.0 }, style: bar }) { mut v =>
+        let (text, symbol) = s.said_in(m)
+        let who = "${if m.mine { s.label(.You) } else { m.sender.clone() }}: "
+        let of = if n > 1 { s.say_steps(at + 1, n) } else { "" }
+        let name = plain(ui.FACE_SEMIBOLD)
+        v.row("go", ui.Box { h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: press }) { mut v =>
+            if n > 1 { pin_steps(mut v, l, at, n) }
+            v.system_symbol("pin", "pin.fill", 18.0, 12.0, 1, .Color { color: ui.Color.from_rgb(l.soft, 1.0) })
+            let room = s.main_w() - 2.0 * side - 96.0 - v.measure_text(of, small(ui.FACE_REGULAR)) - (if symbol.is_empty() { 0.0 } else { 22.0 })
+            v.row("words", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                let first = fit(mut v, who, name, room * 0.4)
+                say(mut v, "who", first, name, l.ink)
+                if !symbol.is_empty() { v.system_symbol("s", symbol, 14.0, 11.0, 1, .Color { color: ui.Color.from_rgb(l.soft, 1.0) }) }
+                let rest = fit(mut v, text, plain(ui.FACE_REGULAR), room - v.measure_text(first, name))
+                say_fill(mut v, "t", rest, plain(ui.FACE_REGULAR), l.soft)
+            }
+            if !of.is_empty() { say(mut v, "of", of, small(ui.FACE_REGULAR), l.soft) }
+        }
+        v.on_click(.Menu { name: "goto", chat: m.chat, id: m.id })
+        v.describe_click_label(s.tr("Ir para a mensagem fixada. $who$text", "Go to the pinned message. $who$text"))
+        push_symbol(mut v, l, "all", "list.bullet", s.tr("Mensagens fixadas", "Pinned messages"), 32.0, 32.0, .Menu { name: "pinsHere", chat: s.open, id: 0 })
+    }
+    rule(mut v, "pinned_edge", l.line)
+}
+
+/// One short bar for each pin, the one on show in green.
+priv fn pin_steps(mut v: ui.View<Msg>, l: Look, at: u64, n: u64) {
+    v.col("steps", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 24.0 }, gap: 2.0 }) { mut v =>
+        for i in 0..n {
+            let st = v.style(ui.Style { bg: paint(if i == at { l.accent } else { l.idle }), radius: 1.5 })
+            v.col_ix(i, ui.Box { h: .Fixed { pt: (24.0 - 2.0 * (n - 1).to_f32()) / n.to_f32() }, style: st }) { _ => }
+        }
+    }
+    v.decorative()
+}
+
+/// How long a message stays pinned, for the names in the duration menu.
+pub fn pin_secs(name: str) -> u64 {
+    match name { "pin24" => DAY_SECS, "pin7" => 7 * DAY_SECS, "pin30" => 30 * DAY_SECS, _ => 0 }
+}
+
+// Editing
+
+/// Whose words the native text view holds: the message being edited or a file's caption, the open
+/// chat's reply, or nobody's while something else covers them.
+pub fn Fio.editor_for(s: Fio) -> u64 {
+    if s.menu.name == "editMessage" || s.captioning() { EDITOR } else if s.help || s.menu.up() { 0 } else { s.open }
+}
+
+priv const EDIT_ROOM: f32 = 320.0
+priv const EDIT_LINES: u64 = 3
+
+/// The message as it stands, with its own line breaks, on at most `EDIT_LINES`.
+priv fn before_edit(mut v: ui.View<Msg>, body: str, font: ui.Font) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in std.text.split(body, "\n") {
+        if out.len() == EDIT_LINES {
+            out[EDIT_LINES - 1] = fit(mut v, "${out[EDIT_LINES - 1]}…", font, EDIT_ROOM)
+            break
+        }
+        for t in wrap(mut v, part, font, EDIT_ROOM, EDIT_LINES - out.len()) { out.push(t.clone()) }
+    }
+    out
+}
+
+/// The sheet is only as tall as what is in it, and grows with the words.
+pub fn Fio.edit_h(s: Fio, mut v: ui.View<Msg>) -> f32 {
+    let l = s.look
+    let n = if s.message(s.menu.chat, s.menu.id) is .Some(m) { before_edit(mut v, m.body, body_font(l)).len() } else { 0 }
+    let tall = std.num.clamp(s.composer_h, l.body_line, l.body_line * 7.0)
+    std.num.max(248.0 + n.to_f32() * l.body_line + tall + 2.0 * l.bubble_y, 280.0)
+}
+
+/// The message as it stands, then the box its words are changed in.
+pub fn edit_message(s: Fio, mut v: ui.View<Msg>) {
+    let l = s.look
+    let .Some(m) = s.message(s.menu.chat, s.menu.id) else {
+        empty_tip(s, mut v, "pencil", s.tr("Mensagem indisponível", "Message unavailable"), s.tr("Ela não está mais nesta conversa.", "It is no longer in this chat."))
+        return
+    }
+    let font = body_font(l)
+    let wall = v.style(ui.Style { bg: paint(l.canvas), radius: 11.0 })
+    v.col("before", ui.Box { align: .End, pad: ui.Insets.all(16.0), style: wall }) { mut v =>
+        let bubble = v.style(ui.Style { bg: paint(l.mine), radius: 12.0 })
+        let lines = before_edit(mut v, m.body, font)
+        v.col("bubble", ui.Box { w: .Hug, pad: ui.Insets.xy(l.bubble_x, l.bubble_y), style: bubble }) { mut v =>
+            for i in 0..lines.len() { v.row_ix(i, ui.Box { w: .Hug }) { mut v => say(mut v, "t", lines[i], font, l.ink) } }
+        }
+    }
+    gap_h(mut v, "gap", 16.0)
+    let tall = std.num.clamp(s.composer_h, l.body_line, l.body_line * 7.0)
+    let box = v.style(ui.Style { bg: paint(l.slot), radius: 16.0, border_w: 1.0, border: paint(l.line) })
+    v.col("well", ui.Box { pad: ui.Insets.xy(14.0, 8.0), style: box }) { mut v => v.surface("text", COMPOSER_SLOT, .Fill, .Fixed { pt: tall }) }
+    let why = s.menu.detail
+    let until = s.clock(m.ts + EDIT_SECS)
+    v.col("why", ui.Box { pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        say_fill(mut v, "t", if why.is_empty() { s.tr("Você pode editar até $until.", "You can edit until $until.") } else { why }, small(ui.FACE_REGULAR), if why.is_empty() { l.soft } else { l.ink })
+        if !why.is_empty() { v.describe_live_polite() }
+    }
+    v.row("buttons", ui.Box { justify: .End, gap: 8.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        push(mut v, l, "cancel", s.tr("Cancelar", "Cancel"), .Quiet, action("close"))
+        if s.pending_change { say(mut v, "busy", s.tr("Salvando…", "Saving…"), plain(ui.FACE_REGULAR), l.soft) }
+        else { push(mut v, l, "save", s.tr("Salvar", "Save"), .Filled, action("save")) }
+    }
+}

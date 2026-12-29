@@ -1,0 +1,144 @@
+# Packaging
+
+Builds `build/WhatsBlood.app`, an ad hoc signed app that needs nothing but macOS 15 or later on Apple silicon.
+
+## Build
+
+From the WhatsBlood root, with `build/FioUI`, `build/fiod`, `build/fio`, `build/seed.sqlite` and `build/voice.wav` in place:
+
+```sh
+./packaging/bundle.sh
+```
+
+`./scripts/local bundle` builds those inputs first. The script stops, and leaves the previous app alone, when:
+
+- an input is missing, is a symlink, needs a library outside macOS or needs a newer macOS than `Info.plist` says
+- the seed has open journal files, fails SQLite's check, lacks exactly 100,000 messages, holds events or drafts, or was ever opened by an engine (`fiod_archive` exists)
+- a Blood notice is missing, or signing fails
+- WhatsBlood is running from `build/WhatsBlood.app`, or something else has that name
+
+## Portable kit
+
+Run `./scripts/local dist` to build `build/WhatsBlood-macOS-arm64.zip` and its SHA-256 file. The kit contains a signed app, the `wblood` command and a short agent guide. Keep them together after extraction. The packer unzips to a different directory, checks the signature and contents, runs the CLI, captures both appearances and checks that the fresh archive did not change.
+
+## Linux CLI kit
+
+On Linux x86_64, `./scripts/local dist-linux` builds the two release commands. [The packer](linux.sh) creates a fresh archive in its own staging directory so the package cannot pick up an existing user database. It includes only the commands, launchers, notices, reference material, synthetic database and checksums. It exercises the launcher tests in an extracted copy, then verifies file hashes again before placing the kit under `build/`.
+
+```sh
+(cd build && sha256sum -c WhatsBlood-CLI-linux-x86_64.tar.gz.sha256)
+```
+
+Use [the Linux instructions](../README-linux.md) with the extracted kit. Its archive, runtime and tests are independent of the Mac app.
+
+## Run
+
+`Contents/MacOS/WhatsBlood` is the entry point. Do not start `FioUI` directly: that skips the offline sandbox.
+
+| Command | Effect |
+|---|---|
+| `open build/WhatsBlood.app`, or `Contents/MacOS/WhatsBlood` | Starts the engine and opens the window. The engine stops when the last window closes. |
+| `Contents/MacOS/WhatsBlood --headless` | Starts the engine with no window or dialogs. Prints `ready <socket>`. TERM, INT or HUP ends it, and it exits only after the engine has stopped. |
+| `Contents/MacOS/WhatsBlood --attach` | Opens the window on an engine that is already running. Closing the window leaves the engine alone. |
+| `Contents/MacOS/WhatsBlood --once COMMAND ...` | Runs one CLI command, whether or not WhatsBlood is open. Never opens a window. See below. |
+| `Contents/Helpers/fio` | The CLI. Set `FIO_SOCKET` to the base socket path. |
+
+`FIO_SNAPSHOT`, `FIO_PROBE`, `FIO_VARIANT`, `FIO_THEME` and any other variables reach the UI unchanged. `FIO_VOICE` is always set to the bundled file. The bundle requires a separate `FIO_DATA_HOME` and `FIO_SOCKET` for screenshots and probes. Some scenes write sample messages, editor text or proposals. Use disposable folders as in [the harness](../qa/harness.py).
+
+| Variable | Default |
+|---|---|
+| `FIO_DATA_HOME` | `~/Library/Application Support/Fio Offline`. This is the data folder itself, not its parent. |
+| `FIO_SOCKET` | `/tmp/fio-demo-<uid>/ipc`. Absolute, under 96 bytes. Its folder must be private to you. |
+
+### One command
+
+```sh
+build/WhatsBlood.app/Contents/MacOS/WhatsBlood --once search 'café aurora' --limit 5
+echo 'Friday works.' | build/WhatsBlood.app/Contents/MacOS/WhatsBlood --once draft --chat 1 --revision 7 --agent Research --key dinner-1
+```
+
+- If WhatsBlood is open or running headless on this archive and socket, the command uses that session and leaves it running.
+- Otherwise it starts the engine for this command only. The engine stops just after the command ends, even if the command is killed.
+- The process becomes the CLI, so stdin, stdout, stderr, signals and exit codes are the CLI's own. No command is ever run twice.
+- Simultaneous commands with no session take turns, waiting up to 30 seconds. Opening the app during one waits up to 12 seconds for it to finish. Pipe finished text to `draft`: the archive stays in use while it waits for input.
+- `watch` needs a running session and is refused without one.
+- If WhatsBlood itself refuses, it writes one CLI-style JSON line to stderr: `busy` (75), `session_required` (69) or `launch_failed` (70). In all three cases the command did not run.
+
+### Isolated runs
+
+This opens no window:
+
+```sh
+t=$(mktemp -d /tmp/fio-qa.XXXXXX)
+export FIO_DATA_HOME=$t/data FIO_SOCKET=$t/ipc
+build/WhatsBlood.app/Contents/MacOS/WhatsBlood --headless &
+build/WhatsBlood.app/Contents/Helpers/fio status    # after "ready" appears
+kill %1; wait
+```
+
+In a windowed, snapshot, probe or `--once` run, the caller gets the program's own exit code as soon as it exits. The engine closes just after, unless another window opened from that one is still open. Wait for `<socket>.lock` to disappear before deleting the data folder. A new launch waits by itself.
+
+| Exit code | Meaning |
+|---|---|
+| 0 to 3 | From the UI (`desktop/PROBES.md`), or from the CLI with `--once` (`cli/README.md`) |
+| 64 | Wrong arguments |
+| 69 | `--attach` found no lasting engine, or `--once watch` found no session |
+| 70 | Could not start, or a headless engine failed. The reason is on stderr. |
+| 75 | This archive or socket is already in use |
+
+A launch from Finder shows the same reason in an alert. Alerts are off with `--headless`, `--once`, `FIO_SNAPSHOT`, `FIO_PROBE` or `FIO_DATA_HOME`, and when a shell starts the app.
+
+## How it works
+
+1. `WhatsBlood` (`src/launcher.c`) turns off IP networking for itself and everything it starts, checks the folders, takes two locks and copies the seed if there is no archive yet.
+2. It starts `fio-supervisor` (`src/supervisor.c`), which starts `fiod` and waits until both sockets answer from that exact process.
+3. `WhatsBlood` replaces itself with `FioUI`, or with the CLI for `--once`. The pid and app identity stay the same, so macOS sees one app.
+4. When that pid and every window opened from it have exited, for any reason, the supervisor stops `fiod` (TERM, then KILL after 5 seconds) and removes the sockets.
+
+The first `FioUI` gets one end of a pipe as its stdin, and the supervisor holds the other end. `NSTask` passes stdin on, so each window opened from another one holds the pipe too. The kernel closes it when a window quits, crashes or is force quit. `fiod` and the CLI never get it. In `desktop/`:
+
+- Do not set `standardInput` on the task that opens a window. The engine could stop while that window is in use.
+- Do set it to `NSFileHandle.fileHandleWithNullDevice` on any other task. Otherwise the engine runs until that task ends.
+
+A window opened with `--attach`, and any window opened from it, is not counted.
+
+If `fiod` crashes, it is restarted up to three times a minute. After that the window stays open in its offline state, and a headless session exits with 70.
+
+`fiod` holds the same locks as the supervisor. If the supervisor is killed, the archive stays locked until `fiod` is gone, so two engines never share it. The next launch stops such a leftover engine.
+
+## Data
+
+The data folder holds `fio.sqlite`, `fio.lock` and `fio-engine.log`. Preferences, the profile picture and the private `clips/` directory appear there as needed. An existing `fio.sqlite` is never replaced, even when it is damaged or the app is rebuilt with a new seed. To start over, quit WhatsBlood and move the folder away.
+
+The bundle includes a generated sheet of fictional contact portraits and a spoken voice sample. The app launcher and window have the audio input entitlement. The CLI, supervisor and engine do not. Recording requires an explicit action and macOS microphone permission.
+
+WhatsBlood refuses symlinks, hard-linked archives and data folders other users can open or change. An initial copy uses an exclusive, randomly named temporary file. It leaves previous partial files alone. Only remove abandoned copies after checking their ownership and contents.
+
+The launcher checks both socket names before clearing either. A live listener gets no WhatsBlood request from this check. A socket is stale only when a local connection is refused. Shutdown and restart compare the socket identities saved when the engine answered. If the engine crashed before answering, the supervisor uses the same checks as startup. Both endpoints must be absent or refuse connections. The supervisor checks the lock's identity before unlinking it. The portable [endpoint test](../qa/endpoints.c) uses actual listeners and deliberately swaps one endpoint.
+
+## Limits
+
+- Other programs running as you can reach the sockets and the archive.
+- WhatsBlood cannot start inside another macOS sandbox, such as one an agent tool applies, because it cannot add its own network rule there. If that sandbox allows the socket, `Contents/Helpers/fio` still works while WhatsBlood is running.
+- Ad hoc signing suits this Mac only. A downloaded copy would be blocked by Gatekeeper.
+- The network rule uses `sandbox_init`, which Apple has deprecated. If a macOS release removes it, WhatsBlood refuses to start instead of running with network access.
+
+## Tests
+
+```sh
+packaging/tests/run.sh
+```
+
+The tests build a throwaway app from the mock programs in `tests/` under `/tmp`. They open no window and do not use `build/`. One test waits out the 15 second startup limit.
+
+## Icon
+
+Jade has a white chat bubble with a drop cut out of it. In dark mode, a green outline surrounds a solid drop on charcoal.
+
+| Light | Dark |
+| --- | --- |
+| ![White bubble on green](../docs/icon.png) | ![Green outline on charcoal](../docs/icon-dark.png) |
+
+On macOS 26 and later, `CFBundleIconName` selects WhatsBlood from the compiled catalog in `Assets.car`. The system controls the icon style independently of the app window. On macOS 15, Finder uses `Fio.icns`. While the main window runs, the Dock switches to `FioDark.icns` for the dark theme and restores the bundle icon for the light theme. Agent commands never set the Dock icon.
+
+The repository includes the rendered files so a normal build needs only the Command Line Tools. To change the artwork, edit [the Core Graphics drawing](icon/draw_icon.c) or the [Icon Composer settings](icon/WhatsBlood.icon/icon.json). With full Xcode 26 or later selected, run `./packaging/icon/build.sh` from the repository root and rebuild the app. The script regenerates the catalog, both icon sets and the README images. It also updates the two transparent layers in `WhatsBlood.icon` for preview in Icon Composer.

@@ -1,0 +1,300 @@
+/// Brings the app to a named state with the same input a person would give it, then writes a frame.
+namespace desktop
+
+priv const WAIT_MS: u64 = 8000
+/// How long a closing window may take to save. The engine answers within two seconds or not at all.
+pub const FINISH_MS: u64 = 2500
+
+/// What the resume scenes write, for a test to look for. One has a blank line, an emoji and spaces
+/// at the end; the other is typed key by key and the window closes before the pause that saves it.
+priv const LEFT_IN_1: str = "Levo o vinho na sexta \u{1F377}\n\nte ligo às 19h  "
+priv const LEFT_IN_5: str = "Ainda não sei, te digo à noite"
+priv const TYPED_AFTER: str = "E o queijo?"
+
+/// Types into whichever of the composer and the search field has the keyboard.
+pub fn Stage.type_text(mut g: Stage, text: str) needs { Native } {
+    if Native.composer_focused() == 1 { Native.probe_type(text) } else { g.w.input(mut g.app, ui.Input.Commit { text: text.clone() }) }
+}
+
+pub fn Stage.wheel(mut g: Stage, dy: f32) {
+    if g.w.rect_of(log_id()) is .Some(r) { g.w.input(mut g.app, ui.Input.Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dy, precise: true }) }
+}
+
+pub fn snapshot(o: Options, mut g: Stage, pipes: Pipes) -> u8 needs { ui.WindowHost, Native, Clips, Disk, std.os.Libc } {
+    let _ = g.settle(pipes, WAIT_MS)
+    if o.scene != "offline" && !(g.app.link is .Online) { return 3 }
+    match o.scene {
+        "picture" | "groupPicture" | "myPicture" | "pictureZoom" => {
+            let chat: u64 = if o.scene == "myPicture" { 0 } else if o.scene == "groupPicture" { 2 } else { 1 }
+            if chat == 0 && !g.home.is_empty() { g.sync_face() }
+            g.app.act(.Menu { name:"picture", chat, id:0 })
+            let _ = g.settle(pipes,WAIT_MS)
+            if g.app.menu.name != "picture" || g.app.picture.image.is_none() { return 3 }
+            if o.scene == "pictureZoom" { g.app.act(.Picture(.Toggle)) }
+        }
+        "nav" | "list" | "settings" | "new" | "locked" | "archive" | "media" | "calls" | "communities" => g.app.act(action(o.scene))
+        "contact" | "chat" | "emoji" | "attach" => g.app.act(.Menu { name: o.scene.clone(), chat: g.app.open, id: 0 })
+        "mic" | "reviewVoice" | "holdVoice" | "noMic" => {
+            g.app.start_take(g.app.open, o.scene=="holdVoice")
+            if o.scene=="noMic" { g.app.menu.detail = g.app.media_problem("microphone") }
+            else {
+                g.app.media.elapsed = 8100
+                g.app.media.recording = o.scene!="reviewVoice"
+                g.app.media.take.levels = g.app.voice.peaks.clone()
+                if !g.app.media.recording {
+                    g.app.media.take.paused = true
+                    g.app.media.take.position = 3200
+                    g.app.media.take.peaks = g.app.voice.peaks.clone()
+                    g.app.media.clip = Clip { key:"snapshot", ms:8100 }
+                }
+            }
+        }
+        "chats" | "account" | "appearance" | "privacy" | "profile" | "notifications" | "language" | "helpPage" => {
+            g.app.act(action("settings"))
+            g.app.act(action(o.scene))
+        }
+        // The files come from FIO_DATA_HOME, which has to exist. See qa/storage.py.
+        "storage" | "storageFiles" | "storageMissing" | "storageSearch" | "storageChats" | "storageChat" => {
+            g.app.act(action("settings"))
+            g.app.act(action("storage"))
+            if !g.settle_storage(pipes, WAIT_MS) { return 3 }
+            match o.scene {
+                "storageFiles" | "storageSearch" => g.app.act(.Menu { name: "storageFiles", chat: 0, id: 1 })
+                "storageMissing" => g.app.act(.Menu { name: "storageFiles", chat: 0, id: 6 })
+                "storageChats" | "storageChat" => g.app.act(action("storageChats"))
+                _ => {}
+            }
+            if o.scene == "storageSearch" { g.app.menu.field.set("relatorio") }
+            if o.scene == "storageChat" {
+                let top = g.app.storage.report(g.app.chats).chats
+                if top.is_empty() { return 3 }
+                g.app.act(.Menu { name: "storageChat", chat: top[0].chat, id: 1 })
+            }
+        }
+        "animations" | "display" => {
+            g.app.act(action("settings"))
+            g.app.act(action(if o.scene=="display" { "chats" } else { "appearance" }))
+            g.app.act(action(o.scene))
+        }
+        "notificationsOff" => {
+            // Offscreen, changing a setting reapplies the stored theme, so store the one asked for.
+            g.app.prefs.theme = if g.app.look.dark { "dark" } else { "light" }
+            for name in ["settings", "notifications", "groupSound", "groupAlerts"] { g.app.act(action(name)) }
+        }
+        "banner" | "banners" => {
+            // Someone else writes while chat 1 is open. An unattended window waits a moment first.
+            let from: Vec<u64> = if o.scene == "banner" { [6] } else { [6, 2, 9] }
+            for chat in from {
+                let body = if g.app.pt { "Chego em dez minutos, pode ir pedindo uma mesa perto da janela?" } else { "Ten minutes away. Could you grab the table by the window?" }
+                let _ = wire_call(o.socket, WireRequest { op:"incoming", chat, sender:"Nora", body: move body })
+            }
+            let start = std.perf.now_ns()
+            while g.app.notices.shown < from.len() && std.perf.now_ns() - start < 4_000_000_000 { let _ = g.turn(pipes, 10) }
+            if g.app.notices.shown < from.len() { return 3 }
+        }
+        "muteMenu" => {
+            g.app.act(.Menu { name:"row", chat:6, id:0 })
+            let _ = g.settle(pipes,WAIT_MS)
+            g.app.act(action("muteMenu"))
+        }
+        "message" => {
+            if g.app.thread_at(g.app.open) is .Some(i) {
+                let rows = g.app.threads[i].rows
+                if rows.len() >= 3 { g.app.act(.Menu { name:"message",chat:g.app.open,id:rows[rows.len()-3].id }) }
+            }
+        }
+        "archiveAll" | "clearAll" | "deleteAll" | "sweepAgain" | "sweepUnsure" | "sweepFailed" | "sweepUnsaved" | "sweepWorking" | "sweepNothing" => {
+            g.app.act(action("settings"))
+            g.app.act(action("chats"))
+            let page = match o.scene { "sweepNothing" | "archiveAll" => "archiveAll", "clearAll" => "clearAll", _ => "deleteAll" }
+            g.app.act(action(page))
+            let _ = g.settle(pipes, WAIT_MS)
+            let _ = g.settle(pipes, WAIT_MS)
+            match o.scene {
+                "sweepAgain" => g.app.sweep.again = true
+                "sweepUnsure" => g.app.sweep.step = .Unsure
+                "sweepFailed" => { g.app.sweep.step = .Failed; g.app.sweep.why = "busy" }
+                "sweepUnsaved" => { g.app.sweep.step = .Failed; g.app.sweep.why = "unsaved"; g.app.sweep.chat = 2 }
+                "sweepWorking" => g.app.sweep.step = .Working
+                "sweepNothing" => g.app.sweep.chats = 0
+                _ => {}
+            }
+            g.dirty = true
+        }
+        "settingsSearch" => {
+            g.app.act(action("settings"))
+            g.app.menu.field.set(if g.app.pt { "aparencia" } else { "appearance" })
+        }
+        "moreSettings" => {
+            g.app.act(action("settings"))
+            // The scroll target only exists after the sheet's first frame.
+            g.dirty = true
+            let _ = g.settle(pipes, WAIT_MS)
+            let body = ui.key("root").child("sheet").child("card").child("bodysettings")
+            let .Some(r) = g.w.rect_of(body) else { return 3 }
+            g.w.input(mut g.app, .Wheel { x:r.x+120.0, y:r.y+90.0, dy:580.0, precise:true })
+            let _ = g.settle(pipes, WAIT_MS)
+            if g.w.scroll_of(body) <= 0.0 { return 3 }
+        }
+        "chatThemeHere" => g.app.act(.Menu { name: o.scene.clone(), chat: g.app.open, id: 0 }),
+        "chatTheme" | "chatBubble" | "chatWall" => {
+            for name in ["settings", "appearance", "chatTheme"] { g.app.act(action(name)) }
+            if o.scene != "chatTheme" { g.app.act(action(o.scene)) }
+        }
+        "row" => g.app.act(.Menu { name: "row", chat: 6, id: 0 }),
+        "picker" => g.app.act(.FindAnywhere),
+        "unread" => g.app.act(.Filter(.Unread)),
+        "groups" => g.app.act(.Filter(.Groups)),
+        "group" => g.app.act(.Open(2)),
+        "history" => {
+            g.app.act(.Open(2))
+            let _ = g.settle(pipes, WAIT_MS)
+            for _ in 0..12 { g.wheel(-400.0); let _ = g.settle(pipes, WAIT_MS) }
+        }
+        "search" => {
+            g.app.act(.FindAnywhere)
+            let _ = g.settle(pipes, WAIT_MS)
+            g.type_text("café aurora")
+            let _ = g.settle(pipes, WAIT_MS)
+            g.app.act(.FindStep(1))
+            g.app.act(.FindOpen)
+        }
+        "days" | "daysEmpty" | "daysYear" => {
+            // Chat 1's own search, then its calendar, by the same commands a click sends.
+            g.app.act(.Open(1))
+            let _ = g.settle(pipes, WAIT_MS)
+            g.app.act(.FindHere)
+            g.app.act(action("days"))
+            if o.scene == "daysYear" { g.app.act(action("dayYear")) } else {
+                g.app.act(.Menu { name: "dayPick", chat: 0, id: scene_day(g.app, o.scene == "daysEmpty").to_u64() })
+                let _ = g.wait_for(pipes, { s => s.find.day.found != DayFound.Asking && (s.find.day.found != DayFound.Empty || s.find.day.next != 0) })
+            }
+            let _ = g.settle(pipes, WAIT_MS)
+        }
+        "draft" => {
+            g.app.act(.Open(1))
+            let _ = g.settle(pipes, WAIT_MS)
+            if g.app.proposal() is .None {
+                let revision = if g.app.chat(1) is .Some(c) { c.revision } else { 0 }
+                let body = if g.app.pt { "Vou de táxi. Toco a campainha de baixo duas vezes, combinado!" }
+                    else { "Taxi it is. I’ll ring the bottom bell twice when I get there." }
+                let _ = wire_call(o.socket, WireRequest { op: "draft", chat: 1, revision, agent: "Opus", body: move body })
+            }
+            g.type_text(if g.app.pt { "Já peguei a mala, tô saindo do aeroporto." } else { "Just got my bag, heading out now." })
+            g.app.ask_chats()
+            g.app.ask_drafts(1)
+        }
+        "voice" => {
+            g.app.act(.Open(1))
+            let _ = g.settle(pipes, WAIT_MS)
+            g.app.act(.VoiceLatest)
+            let _ = g.turn(pipes, 5)
+            if g.app.voice.message != 0 { g.app.act(.VoiceSeek { message: g.app.voice.message, ms: 8000 }) }
+        }
+        "restricted" => g.app.act(.Open(3)),
+        "gap" => {
+            g.app.act(.Open(4))
+            for _ in 0..80 { let _ = g.settle(pipes, WAIT_MS); g.wheel(-4000.0) }
+        }
+        "help" => g.app.act(.Help),
+        "poll" | "pollWrong" | "pollFull" | "pollLong" | "cardsLong" | "event" | "eventDays" | "cards" | "pollCard" | "eventCard" | "eventCancel" | "eventCancelled" => g.card_scene(pipes, o.scene)
+        "resume-write" => {
+            g.app.act(.Open(1))
+            let _ = g.settle(pipes, WAIT_MS)
+            let _ = Native.probe_paste(LEFT_IN_1)
+            let _ = g.settle(pipes, WAIT_MS)
+            g.app.act(.Open(5))
+            let _ = g.settle(pipes, WAIT_MS)
+            for c in LEFT_IN_5.chars() {
+                let key: str = ""
+                std.text.push_char(mut key, c)
+                Native.probe_type(key)
+                let _ = g.turn(pipes, 5)
+            }
+        }
+        "resume-follow" => {
+            // Hold this editor open while a second window sends its text and keeps typing.
+            if g.app.open != 5 || composer_text(5) != LEFT_IN_5 { return 2 }
+            let start = std.perf.now_ns()
+            while composer_text(5) != TYPED_AFTER && std.perf.now_ns()-start < 5_000_000_000 {
+                let _ = g.turn(pipes,10)
+            }
+        }
+        "resume-overlap" => {
+            g.app.act(.Open(1))
+            let _ = g.settle(pipes, WAIT_MS)
+            g.type_text("Reserva para as oito.")
+            let _ = g.turn(pipes, 0)
+            let .Some(d) = g.app.draft_at(1) else { return 2 }
+            // Advance just the idle timer. Return runs before the next turn can consume the save.
+            g.app.drafts[d].edited_ms = g.app.ms.saturating_sub(PAUSE_MS)
+            let _ = g.turn(pipes, 0)
+            if !g.app.drafts[d].out { return 2 }
+            Native.probe_key(0x0D, 0)
+            let _ = g.turn(pipes, 0)
+            g.type_text("  E a sobremesa?")
+        }
+        // Sends what `resume-write` left in the open chat, with more typed before the answer. Then
+        // goes to chat 1, where Return comes with the window already closing, after the picture.
+        "resume-send" | "resume-edited" => {
+            if o.scene == "resume-edited" {
+                Native.probe_type(" depois do jantar.")
+                let _ = g.turn(pipes,0)
+            }
+            Native.probe_key(0x0D, 0)
+            let _ = g.turn(pipes, 0)
+            g.type_text(TYPED_AFTER)
+            let _ = g.settle(pipes, WAIT_MS)
+            g.app.act(.Open(1))
+        }
+        _ => {}
+    }
+    // A direct model command, unlike an input event, doesn't invalidate a previously drawn menu.
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    if !g.write_png(o.snapshot) { return 2 }
+    if !o.keeps() { return 0 }
+    if o.scene == "resume-send" || o.scene == "resume-edited" { Native.probe_key(0x0D, 0) }
+    let saved = g.finish(pipes, FINISH_MS)
+    let out = std.bytes.Bytes.with_capacity(1024)
+    out.push_str("{\"open\":${g.app.open},\"saved\":$saved,\"saves\":${g.app.memory.saves},\"composers\":[")
+    for i in 0..g.app.drafts.len() {
+        out.push_str(if i == 0 { "{\"chat\":" } else { ",{\"chat\":" })
+        out.push_u64(g.app.drafts[i].chat)
+        out.push_str(",\"body\":")
+        std.json.push_str(mut out, composer_text(g.app.drafts[i].chat))
+        out.push_str("}")
+    }
+    out.push_str("]}\n")
+    let told = try { std.os.print(std.text.from_utf8_lossy(out.view_of()))?; true } catch { std.os.Errno { .. } => false }
+    if !told { 2 } else if saved { 0 } else { 1 }
+}
+
+/// A day in the open chat for the calendar scenes: the newest message's, or the latest before it
+/// with none of the loaded ones, which the archive has none on either.
+priv fn scene_day(s: Fio, empty: bool) -> i64 {
+    let .Some(i) = s.thread_at(s.open) else { return s.today() }
+    let rows = s.threads[i].rows
+    if rows.is_empty() { return s.today() }
+    let last = day_of(s.local(rows[rows.len() - 1].ts))
+    if !empty { return last }
+    let oldest = day_of(s.local(rows[0].ts))
+    let day = last - 1
+    while day > oldest {
+        let used = false
+        for m in rows { if day_of(s.local(m.ts)) == day { used = true } }
+        if !used { return day }
+        day -= 1
+    }
+    oldest - 1
+}
+
+/// Runs the loop until `done`, for at most the usual wait.
+priv fn Stage.wait_for(mut g: Stage, pipes: Pipes, done: |Fio| -> bool) -> bool needs { ui.WindowHost, Native, Clips } {
+    let start = std.perf.now_ns()
+    loop {
+        let _ = g.turn(pipes, 5)
+        if done(g.app) { return true }
+        if std.perf.now_ns() - start > WAIT_MS * 1_000_000 { return false }
+    }
+}

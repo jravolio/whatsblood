@@ -1,0 +1,854 @@
+// AppKit and AVFoundation controls that Blood's ui package does not provide:
+// - the message composer, one NSTextView per conversation, so its text, selection, undo history
+//   and half-typed accents cannot reach another conversation
+// - a file or picture the person pastes or drops on it, kept for clips.m on a private pasteboard
+// - voice note playback
+// - writing a snapshot with the composer drawn over the scene
+// - clock facts from the user's locale
+// Everything here runs on the main thread except fio_ui_wake.
+#if !__has_feature(objc_arc)
+#error "native.m requires -fobjc-arc"
+#endif
+#import <AVFoundation/AVFoundation.h>
+#import <Cocoa/Cocoa.h>
+#import <LocalAuthentication/LocalAuthentication.h>
+#import <ImageIO/ImageIO.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <stdint.h>
+#include <errno.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
+#include <time.h>
+
+extern void *blood_mac_nswindow(uint64_t host);
+extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+
+// Outside pkg/ui's own event kinds, so routing ignores it and the poll simply returns.
+#define FIO_WAKE_KIND 0x4002u
+#define CHORD_CAP 64
+#define QUEUE_CAP 64
+
+enum { MOD_CMD = 1, MOD_SHIFT = 2, MOD_OPT = 4, MOD_CTRL = 8 };
+enum { CMD_SEND = 1, CMD_ESCAPE = 2, CMD_TEXT = 3, CMD_FOCUS = 4, CMD_AUTH_YES = 5, CMD_AUTH_NO = 6, CMD_OFFER = 7, CMD_CHORD = 100 };
+// paste.blood names these.
+enum { OFFER_NOTHING, OFFER_FILE, OFFER_PICTURE, OFFER_MANY, OFFER_TOO_LARGE, OFFER_UNREADABLE };
+
+typedef struct { uint32_t key; uint32_t mods; } Chord;
+
+static uint64_t g_host;
+static NSWindow *g_window;
+static BOOL g_offscreen;
+static NSView *g_holder;
+static NSMutableDictionary<NSNumber *, NSScrollView *> *g_composers;
+static uint64_t g_shown;
+static Chord g_chords[CHORD_CAP];
+static uint64_t g_chord_count;
+static uint64_t g_queue[QUEUE_CAP];
+static uint64_t g_queue_len;
+static AVAudioPlayer *g_player;
+static float g_volume = 1.0f;
+
+static CGFloat g_size = 14.0, g_line = 20.0;
+static NSColor *g_ink, *g_faint, *g_accent;
+static BOOL g_dark;
+static BOOL g_spell = YES;
+
+static NSString *text_of(const uint8_t *bytes, size_t len) {
+    NSString *s = len ? [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding] : @"";
+    return s ?: @"";
+}
+
+static NSColor *color_of(uint32_t rgb) {
+    return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0 green:((rgb >> 8) & 255) / 255.0
+                                blue:(rgb & 255) / 255.0 alpha:1.0];
+}
+
+void fio_ui_wake(uint64_t host) { (void)blood_ui_post_event(host, FIO_WAKE_KIND, 0, 0, 0); }
+
+static void enqueue(uint64_t command) {
+    if (g_queue_len > 0 && g_queue[g_queue_len - 1] == command && command < CMD_CHORD && command != CMD_SEND) return;
+    if (g_queue_len < QUEUE_CAP) g_queue[g_queue_len++] = command;
+    if (!g_offscreen) fio_ui_wake(g_host);
+}
+
+uint64_t fio_ui_take_command(void) {
+    if (g_queue_len == 0) return 0;
+    uint64_t first = g_queue[0];
+    memmove(g_queue, g_queue + 1, (--g_queue_len) * sizeof(uint64_t));
+    return first;
+}
+
+static uint32_t mods_of(NSEventModifierFlags f) {
+    return ((f & NSEventModifierFlagCommand) ? MOD_CMD : 0) | ((f & NSEventModifierFlagShift) ? MOD_SHIFT : 0) |
+           ((f & NSEventModifierFlagOption) ? MOD_OPT : 0) | ((f & NSEventModifierFlagControl) ? MOD_CTRL : 0);
+}
+
+// The scene owns the shortcut table. The text view only needs to know which keys to give up.
+static BOOL take_chord(NSEvent *e, BOOL empty) {
+    NSString *chars = [e charactersIgnoringModifiers].lowercaseString;
+    if (chars.length == 0) return NO;
+    uint32_t key = [chars characterAtIndex:0], mods = mods_of(e.modifierFlags);
+    // Plain arrows move the caret, until there is no text for it to move in.
+    if (mods == 0 && !empty && (key == NSUpArrowFunctionKey || key == NSDownArrowFunctionKey)) return NO;
+    for (uint64_t i = 0; i < g_chord_count; i++) {
+        if (g_chords[i].key == key && g_chords[i].mods == mods) {
+            enqueue(CMD_CHORD + i);
+            return YES;
+        }
+    }
+    return NO;
+}
+
+void fio_ui_add_chord(uint32_t key, uint32_t mods) {
+    if (g_chord_count < CHORD_CAP) g_chords[g_chord_count++] = (Chord){ key, mods };
+}
+
+// MARK: Files offered to a composer
+
+// The last paste or drop that held a file or picture: whose composer, what, and a private copy.
+static uint64_t g_offer_chat, g_offer_kind;
+static NSPasteboard *g_offer_board;
+static const NSUInteger kOfferMaxBytes = 256 << 20; // clips.m keeps nothing larger.
+
+// Only files the source marked as files. Words that look like a path or a file address stay words.
+static NSArray<NSURL *> *offered_files(NSPasteboard *pb) {
+    if (![pb availableTypeFromArray:@[ NSPasteboardTypeFileURL ]]) return @[];
+    return [pb readObjectsForClasses:@[ NSURL.class ] options:@{ NSPasteboardURLReadingFileURLsOnlyKey : @YES }] ?: @[];
+}
+
+// The form of a picture to keep, most compact first. Nil without one, and when there are words too:
+// copied text with a picture in it is still a paste of words.
+static NSPasteboardType offered_picture(NSPasteboard *pb) {
+    if ([pb availableTypeFromArray:@[ NSPasteboardTypeString, NSPasteboardTypeRTF, NSPasteboardTypeRTFD, NSPasteboardTypeHTML ]]) return nil;
+    return [pb availableTypeFromArray:@[ NSPasteboardTypePNG, UTTypeJPEG.identifier, UTTypeHEIC.identifier, UTTypeGIF.identifier, NSPasteboardTypeTIFF ]];
+}
+
+// Look at types on the drag pasteboard only while a drag is in progress.
+static BOOL offers_attachment(NSPasteboard *pb) {
+    return [pb availableTypeFromArray:@[ NSPasteboardTypeFileURL ]] != nil || offered_picture(pb) != nil;
+}
+
+static void forget_offer(void) {
+    [g_offer_board releaseGlobally];
+    g_offer_board = nil;
+    g_offer_chat = g_offer_kind = 0;
+}
+
+// Takes a paste or drop on `chat`'s composer that holds files or a picture, while the person's own
+// action is under way, and copies the one file or picture to a pasteboard of this window's own. The
+// scene decides on its next turn whether it may become an attachment. NO leaves it to the text view.
+static BOOL offer_from(uint64_t chat, NSPasteboard *pb) {
+    NSArray<NSURL *> *urls = offered_files(pb);
+    NSPasteboardType picture = urls.count ? nil : offered_picture(pb);
+    if (!urls.count && !picture) return NO;
+    forget_offer();
+    g_offer_chat = chat;
+    if (urls.count > 1 || pb.pasteboardItems.count > 1) g_offer_kind = OFFER_MANY;
+    else {
+        NSData *data = picture ? [pb dataForType:picture] : nil;
+        NSURL *file = urls.firstObject.filePathURL;
+        if (picture && data.length > kOfferMaxBytes) g_offer_kind = OFFER_TOO_LARGE;
+        else if ((picture && !data.length) || (!picture && !file)) g_offer_kind = OFFER_UNREADABLE;
+        else {
+            NSPasteboard *own = [NSPasteboard pasteboardWithUniqueName];
+            [own clearContents];
+            BOOL kept = picture ? [own setData:data forType:picture] : [own writeObjects:@[ file ]];
+            if (kept) {
+                g_offer_board = own;
+                g_offer_kind = picture ? OFFER_PICTURE : OFFER_FILE;
+            } else {
+                [own releaseGlobally];
+                g_offer_kind = OFFER_UNREADABLE;
+            }
+        }
+    }
+    // A full command queue must not strand a private pasteboard.
+    if (g_queue_len == QUEUE_CAP && g_queue[g_queue_len-1] != CMD_OFFER) forget_offer();
+    else enqueue(CMD_OFFER);
+    return YES;
+}
+
+// The last offer: what it is, with [chat, name length] in `info` and the private pasteboard's name in
+// `name`. OFFER_NOTHING when there is none. The pasteboard stays until fio_ui_offer_release.
+uint64_t fio_ui_offer_take(uint64_t *info, size_t info_cap, uint8_t *name, size_t cap) {
+    @autoreleasepool {
+        if (info_cap < 2 || !g_offer_chat) return OFFER_NOTHING;
+        const char *board = g_offer_board.name.UTF8String ?: "";
+        size_t n = strlen(board);
+        if (n > cap) n = 0;
+        memcpy(name, board, n);
+        info[0] = g_offer_chat;
+        info[1] = n;
+        uint64_t kind = g_offer_kind;
+        g_offer_chat = g_offer_kind = 0;
+        return kind;
+    }
+}
+
+void fio_ui_offer_release(void) { forget_offer(); }
+
+@interface FioTextView : NSTextView
+@property(nonatomic, strong) NSUndoManager *ownUndo;
+@property(nonatomic) uint64_t chat;
+@property(nonatomic) BOOL droppingFile;
+@end
+
+@implementation FioTextView
+- (NSUndoManager *)undoManager { return self.ownUndo; }
+
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+    if (self.window.firstResponder == self && !self.hasMarkedText && take_chord(e, self.string.length == 0)) return YES;
+    // ⌘V reaches here before the Edit menu, which a plain text view leaves off for a picture alone.
+    if (self.window.firstResponder == self && mods_of(e.modifierFlags) == MOD_CMD && [e.charactersIgnoringModifiers.lowercaseString isEqualToString:@"v"] &&
+        [self takesFiles] && offer_from(self.chat, NSPasteboard.generalPasteboard)) return YES;
+    return [super performKeyEquivalent:e];
+}
+
+- (void)keyDown:(NSEvent *)e {
+    if (!self.hasMarkedText && take_chord(e, self.string.length == 0)) return;
+    [super keyDown:e];
+}
+
+- (void)insertNewline:(id)sender {
+    BOOL plain = !([NSApp.currentEvent modifierFlags] & (NSEventModifierFlagShift | NSEventModifierFlagOption));
+    if (plain && !self.hasMarkedText) enqueue(CMD_SEND);
+    else [self insertNewlineIgnoringFieldEditor:sender];
+}
+
+- (void)cancelOperation:(id)sender { enqueue(CMD_ESCAPE); }
+
+// Only a conversation's own composer in a window someone uses takes files, and never in the middle of
+// a half-typed accent.
+- (BOOL)takesFiles {
+    return !g_offscreen && self.chat && self.chat == g_shown && self.chat != UINT64_MAX && self.isEditable && !self.hasMarkedText;
+}
+
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+    // Let the explicit Paste action find out what is available. Opening a menu
+    // must not inspect the contents or formats on the general pasteboard.
+    if (item.action == @selector(paste:) && [self takesFiles]) return YES;
+    return [super validateUserInterfaceItem:item];
+}
+
+// The person chose Paste. Their clipboard is read here and nowhere else.
+- (void)paste:(id)sender {
+    if ([self takesFiles] && offer_from(self.chat, NSPasteboard.generalPasteboard)) return;
+    [super paste:sender];
+}
+
+- (NSArray<NSPasteboardType> *)acceptableDragTypes {
+    NSMutableArray<NSPasteboardType> *types = [[super acceptableDragTypes] mutableCopy] ?: [NSMutableArray array];
+    for (NSPasteboardType t in @[ NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF, UTTypeJPEG.identifier, UTTypeHEIC.identifier, UTTypeGIF.identifier ])
+        if (![types containsObject:t]) [types addObject:t];
+    return types;
+}
+
+- (void)updateDragTypeRegistration {
+    [super updateDragTypeRegistration];
+    if (self.isEditable) [self registerForDraggedTypes:self.acceptableDragTypes];
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
+    self.droppingFile = info.draggingSource != self && [self takesFiles] && offers_attachment(info.draggingPasteboard);
+    return self.droppingFile ? info.draggingSourceOperationMask & NSDragOperationCopy : [super draggingEntered:info];
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
+    return self.droppingFile ? info.draggingSourceOperationMask & NSDragOperationCopy : [super draggingUpdated:info];
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)info {
+    if (!self.droppingFile) [super draggingExited:info];
+    self.droppingFile = NO;
+}
+
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)info {
+    return self.droppingFile ? [self takesFiles] && (info.draggingSourceOperationMask & NSDragOperationCopy) : [super prepareForDragOperation:info];
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    if (self.droppingFile) return [self takesFiles] && (info.draggingSourceOperationMask & NSDragOperationCopy) && offer_from(self.chat, info.draggingPasteboard);
+    return [super performDragOperation:info];
+}
+
+- (void)concludeDragOperation:(id<NSDraggingInfo>)info {
+    if (!self.droppingFile) [super concludeDragOperation:info];
+    self.droppingFile = NO;
+}
+
+- (void)didChangeText {
+    [super didChangeText];
+    self.needsDisplay = YES;
+    enqueue(CMD_TEXT);
+}
+
+- (BOOL)becomeFirstResponder {
+    BOOL ok = [super becomeFirstResponder];
+    if (ok) enqueue(CMD_FOCUS);
+    return ok;
+}
+
+- (BOOL)resignFirstResponder {
+    BOOL ok = [super resignFirstResponder];
+    if (ok) enqueue(CMD_FOCUS);
+    return ok;
+}
+
+@end
+
+static void restyle(FioTextView *tv) {
+    NSMutableParagraphStyle *p = [[NSMutableParagraphStyle alloc] init];
+    p.minimumLineHeight = p.maximumLineHeight = g_line;
+    NSFont *font = [NSFont systemFontOfSize:g_size];
+    // A fixed line height hangs all its extra space above the glyphs. Lift the baseline to centre them.
+    CGFloat lift = (g_line - (font.ascender - font.descender)) / 2.0;
+    tv.typingAttributes = @{ NSFontAttributeName : font, NSForegroundColorAttributeName : g_ink,
+                             NSParagraphStyleAttributeName : p, NSBaselineOffsetAttributeName : @(lift) };
+    tv.insertionPointColor = g_accent;
+    tv.appearance = [NSAppearance appearanceNamed:g_dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    if (tv.string.length > 0)
+        [tv.textStorage setAttributes:tv.typingAttributes range:NSMakeRange(0, tv.textStorage.length)];
+}
+
+static NSScrollView *composer_for(uint64_t chat) {
+    NSScrollView *box = g_composers[@(chat)];
+    if (box || !g_holder) return box;
+    box = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 400, 20)];
+    box.drawsBackground = NO;
+    box.hasVerticalScroller = YES;
+    box.autohidesScrollers = YES;
+    box.scrollerStyle = NSScrollerStyleOverlay;
+    box.hidden = YES;
+    FioTextView *tv = [[FioTextView alloc] initWithFrame:box.bounds];
+    tv.ownUndo = [[NSUndoManager alloc] init];
+    tv.chat = chat;
+    tv.drawsBackground = NO;
+    tv.richText = NO;
+    tv.importsGraphics = NO;
+    tv.allowsUndo = YES;
+    tv.continuousSpellCheckingEnabled = YES;
+    tv.automaticTextReplacementEnabled = YES;
+    tv.continuousSpellCheckingEnabled = g_spell;
+    tv.verticallyResizable = YES;
+    tv.horizontallyResizable = NO;
+    tv.minSize = NSMakeSize(0, 0);
+    tv.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+    tv.autoresizingMask = NSViewWidthSizable;
+    tv.textContainerInset = NSZeroSize;
+    tv.textContainer.lineFragmentPadding = 0;
+    tv.textContainer.widthTracksTextView = YES;
+    restyle(tv);
+    box.documentView = tv;
+    [g_holder addSubview:box];
+    [tv updateDragTypeRegistration];
+    g_composers[@(chat)] = box;
+    return box;
+}
+
+static FioTextView *view_for(uint64_t chat) { return (FioTextView *)composer_for(chat).documentView; }
+
+// `host` is a live pkg/ui window, or a headless one with `offscreen` set. Offscreen, the composer
+// lives in a window that is never ordered in, and the app never activates or shows a Dock icon. That
+// window has the scene's size, so a frame means the same place in both.
+uint64_t fio_ui_init(uint64_t host, uint64_t offscreen, double w, double h) {
+    @autoreleasepool {
+        g_host = host;
+        g_offscreen = offscreen != 0;
+        g_composers = [NSMutableDictionary dictionary];
+        g_ink = NSColor.textColor; g_faint = NSColor.secondaryLabelColor; g_accent = NSColor.controlAccentColor;
+        if (g_offscreen) {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+            g_window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, w, h)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered defer:YES];
+            g_window.releasedWhenClosed = NO;
+        } else {
+            g_window = (__bridge NSWindow *)blood_mac_nswindow(host);
+        }
+        g_holder = g_window.contentView;
+        return g_holder != nil;
+    }
+}
+
+void fio_ui_composer_style(double size, double line, uint64_t dark, uint32_t ink, uint32_t faint, uint32_t accent) {
+    @autoreleasepool {
+        g_size = size; g_line = line; g_dark = dark != 0;
+        g_ink = color_of(ink); g_faint = color_of(faint); g_accent = color_of(accent);
+        for (NSScrollView *box in g_composers.allValues) restyle((FioTextView *)box.documentView);
+    }
+}
+
+// Shows `chat`'s composer at a top-left origin rect in the scene's points and hides the others.
+// Chat 0 hides them all.
+void fio_ui_composer_place(uint64_t chat, double x, double y, double w, double h, const uint8_t *hint, size_t hint_len) {
+    @autoreleasepool {
+        NSScrollView *box = chat ? composer_for(chat) : nil;
+        if (g_shown != chat && g_shown) {
+            NSScrollView *old = g_composers[@(g_shown)];
+            BOOL had_focus = g_window.firstResponder == old.documentView;
+            old.hidden = YES;
+            if (had_focus && box) { box.hidden = NO; [g_window makeFirstResponder:box.documentView]; }
+        }
+        g_shown = chat;
+        if (!box) return;
+        NSString *next = text_of(hint, hint_len);
+        ((FioTextView *)box.documentView).accessibilityLabel = next;
+        CGFloat top = g_holder.isFlipped ? y : g_holder.bounds.size.height - y - h;
+        NSRect frame = NSMakeRect(x, top, w, h);
+        if (!NSEqualRects(box.frame, frame)) box.frame = frame;
+        box.hidden = NO;
+    }
+}
+
+double fio_ui_composer_height(uint64_t chat, double width) {
+    @autoreleasepool {
+        FioTextView *tv = view_for(chat);
+        if (!tv) return 0;
+        if (tv.frame.size.width != width) [tv setFrameSize:NSMakeSize(width, tv.frame.size.height)];
+        [tv.layoutManager ensureLayoutForTextContainer:tv.textContainer];
+        CGFloat h = [tv.layoutManager usedRectForTextContainer:tv.textContainer].size.height;
+        return MAX(h, g_line);
+    }
+}
+
+// Copies up to `cap` bytes of UTF-8 and returns the full length.
+size_t fio_ui_composer_text(uint64_t chat, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        FioTextView *tv = view_for(chat);
+        const char *s = tv ? tv.string.UTF8String : "";
+        size_t n = s ? strlen(s) : 0;
+        if (n && n <= cap) memcpy(out, s, n);
+        return n;
+    }
+}
+
+// Adds text at the insertion point as one undoable edit. Never removes what is there.
+uint64_t fio_ui_composer_insert(uint64_t chat, const uint8_t *bytes, size_t len, uint64_t mode) {
+    @autoreleasepool {
+        FioTextView *tv = view_for(chat);
+        if (!tv || tv.hasMarkedText) return 0;
+        NSRange at = NSMakeRange(mode == 2 ? tv.string.length : NSMaxRange(tv.selectedRange), 0);
+        NSString *add = text_of(bytes, len);
+        if (mode != 1 && at.location > 0) {
+            unichar before = [tv.string characterAtIndex:at.location - 1];
+            NSCharacterSet *breaks = mode == 2 ? NSCharacterSet.newlineCharacterSet : NSCharacterSet.whitespaceAndNewlineCharacterSet;
+            if (![breaks characterIsMember:before]) add = [@"\n" stringByAppendingString:add];
+        }
+        [tv breakUndoCoalescing];
+        if (![tv shouldChangeTextInRange:at replacementString:add]) return 0;
+        [tv.textStorage replaceCharactersInRange:at
+                            withAttributedString:[[NSAttributedString alloc] initWithString:add attributes:tv.typingAttributes]];
+        [tv didChangeText];
+        [tv breakUndoCoalescing];
+        tv.selectedRange = NSMakeRange(at.location + add.length, 0);
+        [tv scrollRangeToVisible:tv.selectedRange];
+        return 1;
+    }
+}
+
+// Replaces everything, without undo. For restoring saved text and clearing after a send.
+void fio_ui_composer_set(uint64_t chat, const uint8_t *bytes, size_t len) {
+    @autoreleasepool {
+        FioTextView *tv = view_for(chat);
+        if (!tv) return;
+        [tv unmarkText];
+        [tv.textStorage setAttributedString:[[NSAttributedString alloc] initWithString:text_of(bytes, len)
+                                                                            attributes:tv.typingAttributes]];
+        tv.selectedRange = NSMakeRange(tv.string.length, 0);
+        [tv.ownUndo removeAllActions];
+        tv.needsDisplay = YES;
+    }
+}
+
+void fio_ui_focus_composer(uint64_t chat) {
+    NSScrollView *box = composer_for(chat);
+    if (box) [g_window makeFirstResponder:box.documentView];
+}
+
+// Gives the keyboard back to the scene: its Metal view is the only NSTextInputClient beside ours.
+void fio_ui_focus_scene(void) {
+    if (g_offscreen) { [g_window makeFirstResponder:nil]; return; }
+    for (NSView *v in g_holder.subviews)
+        if (v.acceptsFirstResponder && [v conformsToProtocol:@protocol(NSTextInputClient)]) {
+            [g_window makeFirstResponder:v];
+            return;
+        }
+}
+
+uint64_t fio_ui_composer_focused(void) {
+    return [g_window.firstResponder isKindOfClass:[FioTextView class]] ? 1 : 0;
+}
+
+uint64_t fio_ui_window_active(void) { return g_offscreen || (g_window.isKeyWindow && g_window.isVisible) ? 1 : 0; }
+
+uint64_t fio_ui_system_dark(void) {
+    @autoreleasepool {
+        return [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"] ? 1 : 0;
+    }
+}
+
+uint64_t fio_ui_pt_br(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"pt"] ? 1 : 0; }
+uint64_t fio_ui_reduce_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0; }
+
+int64_t fio_ui_utc_offset(int64_t unix_seconds) {
+    time_t t = (time_t)unix_seconds;
+    struct tm out;
+    return localtime_r(&t, &out) ? out.tm_gmtoff : 0;
+}
+
+uint64_t fio_ui_clock_24h(void) {
+    @autoreleasepool {
+        NSString *f = [NSDateFormatter dateFormatFromTemplate:@"j" options:0 locale:NSLocale.currentLocale];
+        return [f containsString:@"a"] ? 0 : 1;
+    }
+}
+
+int64_t fio_ui_now(void) { return (int64_t)time(NULL); }
+
+/// Processor time this process has used, on all its threads.
+uint64_t fio_ui_cpu_us(void) { return clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) / 1000; }
+
+void fio_ui_copy(const uint8_t *bytes, size_t len) {
+    @autoreleasepool {
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:text_of(bytes, len) forType:NSPasteboardTypeString];
+    }
+}
+
+// Returns the length in milliseconds, or 0 when the file cannot be played.
+uint64_t fio_ui_voice_open(const uint8_t *path, size_t len) {
+    @autoreleasepool {
+        NSString *p = text_of(path, len);
+        g_player = p.length ? [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:p] error:NULL] : nil;
+        g_player.volume = g_volume;
+        g_player.enableRate = YES;
+        return [g_player prepareToPlay] ? (uint64_t)(g_player.duration * 1000.0) : 0;
+    }
+}
+
+void fio_ui_voice_volume(double volume) { g_volume = (float)volume; g_player.volume = g_volume; }
+void fio_ui_voice_speed(uint64_t percent) {
+    g_player.rate = percent == 150 ? 1.5f : percent == 200 ? 2.0f : 1.0f;
+}
+uint64_t fio_ui_voice_play(void) { return [g_player play] ? 1 : 0; }
+void fio_ui_voice_pause(void) { [g_player pause]; }
+void fio_ui_voice_seek(uint64_t ms) { g_player.currentTime = MIN(ms / 1000.0, g_player.duration); }
+uint64_t fio_ui_voice_playing(void) { return g_player.isPlaying ? 1 : 0; }
+uint64_t fio_ui_voice_position(void) { return g_player ? (uint64_t)(g_player.currentTime * 1000.0) : 0; }
+
+// Where `text` breaks into lines no wider than `width`, in the face the scene draws with. pkg/ui
+// draws wrapped text at the font's own line height on the Mac, so the scene places each line itself.
+// Writes the widest line in 64ths of a point, then each line's end as a byte offset. Returns how
+// many numbers there are, which may be more than `cap`.
+uint64_t fio_ui_break_lines(const uint8_t *bytes, size_t len, double size, double width, uint32_t *out, size_t cap) {
+    @autoreleasepool {
+        CTFontRef font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, NULL);
+        NSString *text = text_of(bytes, len);
+        NSAttributedString *styled = [[NSAttributedString alloc] initWithString:text
+                                                                     attributes:@{ (id)kCTFontAttributeName : (__bridge id)font }];
+        CFRelease(font);
+        CTTypesetterRef setter = CTTypesetterCreateWithAttributedString((__bridge CFAttributedStringRef)styled);
+        uint64_t n = 1;
+        double widest = 0;
+        size_t at_byte = 0;
+        for (CFIndex at = 0; setter && at < (CFIndex)text.length;) {
+            CFIndex count = MAX(CTTypesetterSuggestLineBreak(setter, at, width), 1);
+            CTLineRef line = CTTypesetterCreateLine(setter, CFRangeMake(at, count));
+            widest = MAX(widest, CTLineGetTypographicBounds(line, NULL, NULL, NULL) - CTLineGetTrailingWhitespaceWidth(line));
+            CFRelease(line);
+            at_byte += [[text substringWithRange:NSMakeRange((NSUInteger)at, (NSUInteger)count)] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+            if (n < cap) out[n] = (uint32_t)at_byte;
+            n++;
+            at += count;
+        }
+        if (setter) CFRelease(setter);
+        if (cap) out[0] = (uint32_t)ceil(widest * 64.0);
+        return n;
+    }
+}
+
+// Writes BGRA8 sRGB scene pixels as a PNG with the visible composer drawn at its own frame.
+uint64_t fio_ui_write_png(const uint8_t *px, size_t len, uint64_t w, uint64_t h, double scale, const uint8_t *path,
+                          size_t path_len) {
+    @autoreleasepool {
+        if (w == 0 || h == 0 || len < w * h * 4) return 0;
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, space,
+                                                 (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGColorSpaceRelease(space);
+        if (!ctx) return 0;
+        memcpy(CGBitmapContextGetData(ctx), px, w * h * 4);
+        NSScrollView *box = g_shown ? g_composers[@(g_shown)] : nil;
+        if (box && !box.hidden) {
+            NSRect f = box.frame;
+            NSRect visible = box.contentView.bounds;
+            CGContextSaveGState(ctx);
+            CGContextScaleCTM(ctx, scale, scale);
+            CGContextTranslateCTM(ctx, f.origin.x, f.origin.y + f.size.height);
+            CGContextScaleCTM(ctx, 1, -1);
+            CGContextClipToRect(ctx, CGRectMake(0, 0, f.size.width, f.size.height));
+            CGContextTranslateCTM(ctx, 0, -visible.origin.y);
+            NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES];
+            [box.documentView displayRectIgnoringOpacity:visible inContext:gc];
+            CGContextRestoreGState(ctx);
+        }
+        CGImageRef img = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        if (!img) return 0;
+        NSURL *url = [NSURL fileURLWithPath:text_of(path, path_len)];
+        CGImageDestinationRef out = CGImageDestinationCreateWithURL((__bridge CFURLRef)url, (__bridge CFStringRef)UTTypePNG.identifier, 1, NULL);
+        BOOL ok = NO;
+        if (out) {
+            CGImageDestinationAddImage(out, img, (__bridge CFDictionaryRef)@{ (id)kCGImagePropertyDPIWidth : @(72 * scale),
+                                                                             (id)kCGImagePropertyDPIHeight : @(72 * scale) });
+            ok = CGImageDestinationFinalize(out);
+            CFRelease(out);
+        }
+        CGImageRelease(img);
+        return ok ? 1 : 0;
+    }
+}
+
+// Probe only. These call the same NSTextView entry points AppKit's input system calls. Each ends with
+// one pass of the run loop, as a real event does: that is what closes an undo step.
+static void end_event(void) { [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:NSDate.distantPast]; }
+
+void fio_ui_probe_type(const uint8_t *bytes, size_t len) {
+    @autoreleasepool {
+        [view_for(g_shown) insertText:text_of(bytes, len) replacementRange:NSMakeRange(NSNotFound, 0)];
+        end_event();
+    }
+}
+
+void fio_ui_probe_mark(const uint8_t *bytes, size_t len) {
+    @autoreleasepool {
+        NSString *s = text_of(bytes, len);
+        [view_for(g_shown) setMarkedText:s selectedRange:NSMakeRange(s.length, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+        end_event();
+    }
+}
+
+uint64_t fio_ui_probe_undo(uint64_t redo) {
+    @autoreleasepool {
+        FioTextView *tv = view_for(g_shown);
+        [tv breakUndoCoalescing];
+        if (redo ? !tv.ownUndo.canRedo : !tv.ownUndo.canUndo) return 0;
+        redo ? [tv.ownUndo redo] : [tv.ownUndo undo];
+        end_event();
+        return 1;
+    }
+}
+
+// Pastes from a private pasteboard, so the user's clipboard is never read or written.
+uint64_t fio_ui_probe_paste(const uint8_t *bytes, size_t len) {
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+        [pb declareTypes:@[ NSPasteboardTypeString ] owner:nil];
+        [pb setString:text_of(bytes, len) forType:NSPasteboardTypeString];
+        BOOL ok = [view_for(g_shown) readSelectionFromPasteboard:pb type:NSPasteboardTypeString];
+        [pb releaseGlobally];
+        end_event();
+        return ok ? 1 : 0;
+    }
+}
+
+// Hands a synthesized key event straight to the composer. It never enters the system event stream.
+void fio_ui_probe_key(uint32_t key, uint32_t mods) {
+    @autoreleasepool {
+        unichar c = (unichar)key;
+        NSString *s = [NSString stringWithCharacters:&c length:1];
+        NSEventModifierFlags f = ((mods & MOD_CMD) ? NSEventModifierFlagCommand : 0) | ((mods & MOD_SHIFT) ? NSEventModifierFlagShift : 0) |
+                                 ((mods & MOD_OPT) ? NSEventModifierFlagOption : 0) | ((mods & MOD_CTRL) ? NSEventModifierFlagControl : 0);
+        NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:f timestamp:0
+                                  windowNumber:g_window.windowNumber context:nil characters:s
+                   charactersIgnoringModifiers:s isARepeat:NO keyCode:key == '\r' ? 36 : 0];
+        FioTextView *tv = view_for(g_shown);
+        if (!((mods & MOD_CMD) && [tv performKeyEquivalent:e])) {
+            if (key == '\r') [tv doCommandBySelector:@selector(insertNewline:)];
+            else [tv keyDown:e];
+        }
+        end_event();
+    }
+}
+
+static CGImageRef copy_portrait_sheet(void) {
+    @autoreleasepool {
+        NSURL *url = [NSBundle.mainBundle URLForResource:@"Contacts" withExtension:@"png"];
+        if (!url && ![NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"app"]) {
+            NSURL *root = NSBundle.mainBundle.executableURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+            url = [root URLByAppendingPathComponent:@"packaging/art/Contacts.png"];
+        }
+        if (!url) return NULL;
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+        if (!src) return NULL;
+        CGImageRef sheet = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+        CFRelease(src);
+        return sheet;
+    }
+}
+
+// Two pixels inside each boundary keep a sample face from picking up its neighbour.
+static CGImageRef copy_portrait(CGImageRef sheet, size_t i) {
+    CGFloat w = CGImageGetWidth(sheet) / 4.0, h = CGImageGetHeight(sheet) / 4.0;
+    if (MIN(w, h) <= 5 || i >= 16) return NULL;
+    return CGImageCreateWithImageInRect(sheet, CGRectMake((i % 4) * w+2, (i / 4) * h+2, w-4, h-4));
+}
+
+// The expanded view uses the full square in the atlas. It is never made from the round icon.
+uint64_t fio_ui_portrait(uint64_t index, uint8_t *out, size_t capacity) {
+    if (index >= 16) return 0;
+    CGImageRef sheet = copy_portrait_sheet();
+    if (!sheet) return 0;
+    CGImageRef cell = copy_portrait(sheet, index);
+    CGImageRelease(sheet);
+    if (!cell) return 0;
+    size_t edge = MIN(CGImageGetWidth(cell), CGImageGetHeight(cell));
+    if (edge < 1 || edge > 512 || capacity < edge * edge * 4) { CGImageRelease(cell); return 0; }
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(out, edge, edge, 8, 4 * edge, space,
+                                            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (ctx) {
+        CGContextDrawImage(ctx, CGRectMake(0, 0, edge, edge), cell);
+        CGContextRelease(ctx);
+    }
+    CGImageRelease(cell);
+    return ctx ? edge : 0;
+}
+
+uint64_t fio_ui_photos(uint8_t *tiles, size_t capacity) {
+    enum { edge = 128, bytes = 4 * edge * edge, count = 16 };
+    if (capacity < bytes * count) return 0;
+    @autoreleasepool {
+        CGImageRef sheet = copy_portrait_sheet();
+        if (!sheet) return 0;
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        int i = 0;
+        for (; i < count; ++i) {
+            CGImageRef cell = copy_portrait(sheet, i);
+            if (!cell) break;
+            CGContextRef ctx = CGBitmapContextCreate(tiles + i * bytes, edge, edge, 8, 4 * edge, space,
+                                                      kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+            if (!ctx) { CGImageRelease(cell); break; }
+            CGRect rect = CGRectMake(0, 0, edge, edge);
+            CGContextClearRect(ctx, rect);
+            CGContextAddEllipseInRect(ctx, rect);
+            CGContextClip(ctx);
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextDrawImage(ctx, rect, cell);
+            CGContextRelease(ctx);
+            CGImageRelease(cell);
+        }
+        CGColorSpaceRelease(space);
+        CGImageRelease(sheet);
+        return (uint64_t)i;
+    }
+}
+
+// Settings stay beside the selected local archive. Hidden tests only use an explicitly isolated
+// directory. Never ask NSUserDefaults for a global setting or write the sample user's defaults.
+static NSURL *fio_private_home(void) {
+    NSString *dir = NSProcessInfo.processInfo.environment[@"FIO_DATA_HOME"];
+    if (!dir.length) {
+        if (g_offscreen) return nil;
+        dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Fio Offline"];
+    }
+    return [NSURL fileURLWithPath:dir isDirectory:YES];
+}
+
+int fio_ui_settings_folder(void) {
+    @autoreleasepool {
+        const char *path = fio_private_home().fileSystemRepresentation;
+        return path ? open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW) : -1;
+    }
+}
+
+void fio_ui_spelling(uint64_t enabled) {
+    g_spell = enabled != 0;
+    for (NSScrollView *box in g_composers.allValues)
+        ((FioTextView *)box.documentView).continuousSpellCheckingEnabled = g_spell;
+}
+
+static void legacy_dock_icon(BOOL dark, NSBundle *bundle) {
+    static BOOL showingDark;
+    if (dark == showingDark) return;
+    NSImage *image = nil;
+    if (dark) {
+        NSURL *file = [bundle URLForResource:@"FioDark" withExtension:@"icns"];
+        if (!file) return;
+        image = [[NSImage alloc] initWithContentsOfURL:file];
+        if (!image.valid) return;
+    }
+    NSApp.applicationIconImage = image; // nil restores the original bundle icon.
+    showingDark = dark;
+}
+
+void fio_ui_dock_icon(uint64_t dark) {
+    if (g_offscreen) return;
+    // Newer Macs choose icon style separately from the appearance of windows.
+    if (@available(macOS 26.0, *)) return;
+    @autoreleasepool { legacy_dock_icon(dark != 0, NSBundle.mainBundle); }
+}
+
+void fio_ui_badge(uint64_t n, uint64_t sound) {
+    if (g_offscreen) return;
+    @autoreleasepool {
+        NSApp.dockTile.badgeLabel = n ? @(n).stringValue : nil;
+        if (sound) NSBeep();
+    }
+}
+
+uint64_t fio_ui_new_window(uint64_t chat) {
+    if (g_offscreen || !chat) return 0;
+    @autoreleasepool {
+        // Spawn the exact same UI binary. It inherits the offline sandbox, voice and socket
+        // paths and shares the existing engine. Leave standardInput unset so the last
+        // window keeps the session alive via stdin (see packaging/README.md).
+        NSURL *program = [NSURL fileURLWithPath:NSProcessInfo.processInfo.arguments.firstObject];
+        if (![program.lastPathComponent isEqualToString:@"FioUI"]) return 0;
+        NSTask *child = [NSTask new];
+        child.executableURL = program;
+        NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
+        environment[@"FIO_OPEN_CHAT"] = @(chat).stringValue;
+        child.environment = environment;
+        return [child launchAndReturnError:nil] ? 1 : 0;
+    }
+}
+
+uint64_t fio_ui_export(const uint8_t *title, size_t title_len, const uint8_t *data, size_t n) {
+    if (g_offscreen) return 0;
+    @autoreleasepool {
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        panel.allowedContentTypes = @[UTTypePlainText];
+        NSString *safe = [text_of(title, title_len) stringByReplacingOccurrencesOfString:@"/" withString:@"-"];
+        panel.nameFieldStringValue = [safe stringByAppendingString:@".txt"];
+        panel.canCreateDirectories = YES;
+        if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
+        return [[NSData dataWithBytes:data length:n] writeToURL:panel.URL options:NSDataWritingAtomic error:nil] ? 1 : 2;
+    }
+}
+
+uint64_t fio_ui_can_unlock(void) {
+    if (g_offscreen) return 0;
+    return [[LAContext new] canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:nil] ? 1 : 0;
+}
+
+static LAContext *g_auth;
+uint64_t fio_ui_authenticate(const uint8_t *reason, size_t len) {
+    if (g_offscreen || g_auth || !fio_ui_can_unlock()) return 0;
+    LAContext *context = [LAContext new];
+    g_auth = context;
+    [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:text_of(reason,len)
+                      reply:^(BOOL success, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (context != g_auth) return;
+            g_auth = nil;
+            enqueue(success ? CMD_AUTH_YES : CMD_AUTH_NO);
+        });
+    }];
+    return 1;
+}

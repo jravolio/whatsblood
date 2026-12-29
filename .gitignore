@@ -1,4 +1,5 @@
 .tools/
+/engine/.deps/
 .build/
 build/
 target/

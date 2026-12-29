@@ -1,0 +1,31 @@
+/// One transparent repeat at Retina resolution. Only the renderer holds the bitmap.
+namespace desktop
+
+pub extern service PaperInk {
+    fn tile(mut pixels: [u8]) -> u64 = "fio_ui_paper_tile";
+}
+
+priv const REPEAT: u64 = 512
+
+pub fn upload_paper(mut sh: ui.Window) -> ui.ImageId needs { ui.WindowHost, PaperInk } {
+    let edge = REPEAT * 2
+    let rgba: Vec<u8> = Vec.filled(edge * edge * 4, 0)
+    if PaperInk.tile(mut rgba) != 1 { return ui.ImageId.none() }
+    sh.upload_image(rgba, edge, edge)
+}
+
+pub fn draw_paper(mut v: ui.View<Msg>, tile: ui.ImageId, w: f32, h: f32) {
+    if tile.is_none() || w <= 0.0 || h <= 0.0 { return }
+    let nx = 1 + w.to_u64() / REPEAT
+    let ny = 1 + h.to_u64() / REPEAT
+    let edge = REPEAT.to_f32()
+    v.col("paper", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        for y in 0..ny {
+            v.row_ix(y, ui.Box { w: .Fixed { pt: nx.to_f32() * edge }, h: .Fixed { pt: edge } }) { mut v =>
+                for x in 0..nx {
+                    v.image("tile$x", ui.Size { w: edge, h: edge }, tile)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,247 @@
+/// Bindings for `clips.m`: files, voice recordings and the profile photo a person adds on this Mac.
+/// Call these from the main thread. `home` is the archive's folder, or empty for the default one.
+/// A failure is one of the words in `clip_error`, or `cancelled` when the person closed a panel.
+namespace desktop
+
+pub extern service Clips {
+    fn pick(home: [u8], photos: u64, mut key: [u8], mut title: [u8]) -> u64 = "fio_ui_clip_pick";
+    fn paste(home: [u8], board: [u8], name: [u8], mut key: [u8], mut title: [u8]) -> u64 = "fio_ui_clip_paste";
+    fn save_copy(home: [u8], key: [u8], title: [u8]) -> u64 = "fio_ui_clip_export";
+    fn path(home: [u8], key: [u8], mut out: [u8]) -> u64 = "fio_ui_clip_path";
+    fn discard(home: [u8], key: [u8]) -> u64 = "fio_ui_clip_discard";
+    fn show(home: [u8], key: [u8], title: [u8]) -> u64 = "fio_ui_clip_show";
+    fn hide() = "fio_ui_clip_hide";
+    fn mic_access() -> u64 = "fio_ui_mic_access";
+    fn mic_ask() = "fio_ui_mic_ask";
+    fn voice_start(home: [u8]) -> u64 = "fio_ui_voice_start";
+    fn voice_take(mut out: [u64]) = "fio_ui_voice_take";
+    fn voice_stop(mut key: [u8], mut title: [u8], mut ms: [u64]) -> u64 = "fio_ui_voice_stop";
+    fn voice_cancel() = "fio_ui_voice_cancel";
+    fn take_pause(mut key: [u8], mut title: [u8], mut ms: [u64]) -> u64 = "fio_ui_take_pause";
+    fn take_resume() -> u64 = "fio_ui_take_resume";
+    fn wave_request(home: [u8], key: [u8]) = "fio_ui_wave_request";
+    fn wave_take(mut out: [f32]) -> u64 = "fio_ui_wave_take";
+    fn face_pick(home: [u8]) -> u64 = "fio_ui_face_pick";
+    fn face_load(home: [u8], mut rgba: [u8]) -> u64 = "fio_ui_face_load";
+    fn face_open(home: [u8], mut out: [u64]) -> u64 = "fio_ui_face_open";
+    fn face_read(mut rgba: [u8]) -> u64 = "fio_ui_face_read";
+    fn face_stamp(home: [u8]) -> u64 = "fio_ui_face_stamp";
+    fn face_clear(home: [u8]) -> u64 = "fio_ui_face_clear";
+    fn fresh_key(mut key: [u8]) = "fio_ui_fresh_key";
+    fn thumb_request(home: [u8], key: [u8], edge: u64) -> u64 = "fio_ui_thumb_request";
+    fn thumb_take(mut key: [u8], mut info: [u64], mut rgba: [u8]) -> u64 = "fio_ui_thumb_take";
+    fn thumb_ready() -> u64 = "fio_ui_thumb_ready";
+    fn thumb_forget() = "fio_ui_thumb_forget";
+}
+
+/// A new random token, 32 lowercase hex digits, for something the archive must save only once.
+pub fn fresh_key() -> str needs { Clips } {
+    let key: Vec<u8> = Vec.filled(CLIP_KEY, 0)
+    Clips.fresh_key(mut key)
+    std.text.from_utf8_lossy(key)
+}
+
+/// A stored file. `key` is 32 lowercase hex digits, and `title` is what a message shows, such as
+/// `📎 report.pdf`. Both are empty after a failure, and `error` is too when the person cancelled.
+pub struct Clip {
+    pub key: str = ""
+    pub title: str = ""
+    pub error: str = ""
+    /// The length of a recording.
+    pub ms: u64 = 0
+}
+
+/// The recording in progress. `ms` is all of it, also while it is paused, and `level` is its loudness
+/// from 0 to 1000. One that is neither recording nor paused reached the limit or lost its microphone:
+/// `pause_voice` and `stop_voice` still have all of it.
+@derive(Copy)
+pub struct VoiceTake {
+    pub recording: bool = false
+    pub ms: u64 = 0
+    pub level: u64 = 0
+    pub paused: bool = false
+}
+
+/// The whole profile photo as straight-alpha sRGB RGBA pixels for `upload_image`, top row first, or
+/// empty when there is none.
+/// `legacy` is a photo chosen in Fio 0.2, which kept only the round 128 by 128 one that is here.
+pub struct FacePixels {
+    pub rgba: Vec<u8> = []
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub legacy: bool = false
+}
+
+priv const CLIP_KEY: u64 = 32
+priv const CLIP_TITLE: u64 = 512
+priv const WAVE_BARS: u64 = 52
+priv const FACE_RGBA: u64 = 65_536
+
+priv fn clip_error(code: u64) -> str {
+    match code {
+        0 => ""
+        1 => "cancelled"
+        2 => "microphone"
+        3 => "too_large"
+        4 => "not_a_file"
+        5 => "unsupported"
+        6 => "missing"
+        7 => "short"
+        8 => "busy"
+        9 => "storage"
+        11 => "full"
+        12 => "many"
+        _ => "unavailable"
+    }
+}
+
+priv fn clip_of(code: u64, key: Vec<u8>, title: Vec<u8>, ms: u64) -> Clip {
+    if code == 1 { return Clip {} }
+    if code != 0 { return Clip { error: clip_error(code) } }
+    let end = std.bytes.find_byte(title, 0, title.len(), 0)
+    Clip { key: std.text.from_utf8_lossy(key), title: std.text.from_utf8_lossy(title.view_of()[0..end]), ms }
+}
+
+/// Lets the person choose one file, or only a photo or video, and keeps a private copy of it.
+pub fn pick_clip(home: str, photos: bool) -> Clip needs { Clips } {
+    let key: Vec<u8> = Vec.filled(CLIP_KEY, 0)
+    let title: Vec<u8> = Vec.filled(CLIP_TITLE, 0)
+    let code = Clips.pick(home, if photos { 1 } else { 0 }, mut key, mut title)
+    clip_of(code, key, title, 0)
+}
+
+/// Keeps a private copy of the one file, or else the one picture, on the private pasteboard `board`
+/// that `native.m` filled from a paste or a drop. A picture is called `name` with its format's extension.
+/// Never reads any other pasteboard.
+pub fn paste_clip(home: str, board: str, name: str) -> Clip needs { Clips } {
+    let key: Vec<u8> = Vec.filled(CLIP_KEY, 0)
+    let title: Vec<u8> = Vec.filled(CLIP_TITLE, 0)
+    let code = Clips.paste(home, board, name, mut key, mut title)
+    clip_of(code, key, title, 0)
+}
+
+/// 0 not asked yet, 1 allowed, 2 refused, 3 not possible in this run. Never asks.
+pub fn mic_access() -> u64 needs { Clips } { Clips.mic_access() }
+
+/// Has macOS ask for the microphone, once. Read the answer from `mic_access` on later turns.
+pub fn ask_mic() needs { Clips } { Clips.mic_ask() }
+
+/// Starts recording, which ends by itself after 15 minutes. Needs `mic_access` to be 1.
+pub fn start_voice(home: str) -> str needs { Clips } { clip_error(Clips.voice_start(home)) }
+
+pub fn voice_take() -> VoiceTake needs { Clips } {
+    let out: Vec<u64> = [0, 0, 0, 0]
+    Clips.voice_take(mut out)
+    VoiceTake { recording: out[0] == 1, ms: out[1], level: out[2], paused: out[3] == 1 }
+}
+
+/// Pauses the recording and hands over all of it so far, to play, measure and show like any clip. Only
+/// this window can open it, and no message may hold it before `stop_voice` hands it over.
+/// `busy` is still putting it together: ask again on a later turn. The draft before it plays until then.
+/// `short` has no sound yet, and `storage` can be tried again. Whatever it returns, the recording stays,
+/// paused. Asked again it returns the same draft.
+pub fn pause_voice() -> Clip needs { Clips } {
+    let key: Vec<u8> = Vec.filled(CLIP_KEY, 0)
+    let title: Vec<u8> = Vec.filled(CLIP_TITLE, 0)
+    let ms: Vec<u64> = [0]
+    let code = Clips.take_pause(mut key, mut title, mut ms)
+    clip_of(code, key, title, ms[0])
+}
+
+/// Goes on recording after what is there. After an error it is still paused and its draft is as it was.
+/// `full` is the 15 minutes used up, `busy` already recording and `missing` nothing to go on with. Stop
+/// playing the draft first, or the microphone hears it.
+pub fn resume_voice() -> str needs { Clips } { clip_error(Clips.take_resume()) }
+
+/// Ends the recording and stores it. One under a second is deleted and is `short`.
+/// One that was ever paused is never deleted here: after `short`, `storage` or `busy`, which is as for
+/// `pause_voice`, it is still there and paused. Right after a pause it stores the draft just heard,
+/// under the same key.
+pub fn stop_voice() -> Clip needs { Clips } {
+    let key: Vec<u8> = Vec.filled(CLIP_KEY, 0)
+    let title: Vec<u8> = Vec.filled(CLIP_TITLE, 0)
+    let ms: Vec<u64> = [0]
+    let code = Clips.voice_stop(mut key, mut title, mut ms)
+    clip_of(code, key, title, ms[0])
+}
+
+/// Ends the recording, if there is one, paused or not, and deletes it with its draft.
+pub fn cancel_voice() needs { Clips } { Clips.voice_cancel() }
+
+/// Where the clip is, for `Native.voice_open`. Empty when there is none.
+pub fn clip_file(home: str, key: str) -> str needs { Clips } {
+    let out: Vec<u8> = Vec.filled(1024, 0)
+    let n = Clips.path(home, key, mut out)
+    std.text.from_utf8_lossy(out.view_of()[0..n])
+}
+
+/// Measures a recording in the background, for `take_wave`. The newest request replaces the one before
+/// it and its result. An empty `key` only drops them.
+pub fn request_wave(home: str, key: str) needs { Clips } { Clips.wave_request(home, key) }
+
+/// The loudness (RMS) of 52 equal stretches of the requested recording, from 0 to 1 for the loudest.
+/// Hands it over once, and is empty before, after and when the clip cannot be read.
+pub fn take_wave() -> Vec<f32> needs { Clips } {
+    let bars: Vec<f32> = Vec.filled(WAVE_BARS, 0.0)
+    if Clips.wave_take(mut bars) == WAVE_BARS { bars } else { [] }
+}
+
+/// Shows a photo, PDF, plain text, sound or video in a window of this app. Anything else is
+/// `unsupported`, and can still be exported.
+pub fn show_clip(home: str, key: str, title: str) -> str needs { Clips } { clip_error(Clips.show(home, key, title)) }
+
+pub fn hide_clip() needs { Clips } { Clips.hide() }
+
+/// Has a small picture of the stored clip made in the background, at most `edge` pixels on a side, for
+/// `take_thumb`. False while every slot is taken: ask again after taking one.
+pub fn request_thumb(home: str, key: str, edge: u64) -> bool needs { Clips } { Clips.thumb_request(home, key, edge) == 1 }
+
+/// A finished thumbnail, once each, or `.None` while there is none. The pixels are straight-alpha sRGB
+/// RGBA for `upload_image`, top row first, and empty when there is no picture to show.
+pub fn take_thumb() -> Option<ThumbPixels> needs { Clips } {
+    if Clips.thumb_ready() == 0 { return .None }
+    let key: Vec<u8> = Vec.filled(CLIP_KEY, 0)
+    let info: Vec<u64> = [0, 0, 0, 0, 0, 0]
+    let rgba: Vec<u8> = Vec.filled(THUMB_EDGE * THUMB_EDGE * 4, 0)
+    let n = Clips.thumb_take(mut key, mut info, mut rgba)
+    if n == std.u64.MAX { return .None }
+    rgba.truncate(n)
+    .Some(ThumbPixels { key: std.text.from_utf8_lossy(key), status: info[0], kind: info[1], w: info[2], h: info[3], ms: info[4], pages: info[5], rgba })
+}
+
+/// Drops every thumbnail asked for and not yet taken.
+pub fn forget_thumbs() needs { Clips } { Clips.thumb_forget() }
+
+/// Lets the person save a copy somewhere else.
+pub fn export_clip(home: str, key: str, title: str) -> str needs { Clips } { clip_error(Clips.save_copy(home, key, title)) }
+
+/// Deletes the stored clip. Only for one that no message holds. For the draft of a paused recording it is
+/// `cancel_voice`.
+pub fn discard_clip(home: str, key: str) -> bool needs { Clips } { Clips.discard(home, key) == 1 }
+
+/// Lets the person choose a profile photo and keeps its pixels, whole and as a small round copy. The
+/// photo there was stays unless this returns an empty string.
+pub fn pick_face(home: str) -> str needs { Clips } { clip_error(Clips.face_pick(home)) }
+
+/// The profile photo as 128 by 128 RGBA pixels for `upload_image`, or empty when there is none.
+pub fn load_face(home: str) -> Vec<u8> needs { Clips } {
+    let rgba: Vec<u8> = Vec.filled(FACE_RGBA, 0)
+    if Clips.face_load(home, mut rgba) == FACE_RGBA { rgba } else { [] }
+}
+
+/// The profile photo without the round crop, upright and at most 2048 pixels on its longest side. Each
+/// call reads up to 16 MB, so keep the uploaded image and not these pixels.
+pub fn full_face(home: str) -> FacePixels needs { Clips } {
+    let size: [u64; 3] = [0, 0, 0]
+    let len = Clips.face_open(home, mut size)
+    if len == 0 { return FacePixels {} }
+    let rgba: Vec<u8> = Vec.filled(len, 0)
+    if Clips.face_read(mut rgba) != len { return FacePixels {} }
+    FacePixels { rgba, width: size[0], height: size[1], legacy: size[2] == 1 }
+}
+
+/// Changes whenever the profile photo does, in any window, and is 0 when there is none. It reads no
+/// pixels. Take it before loading, so a change in between shows up on the next look.
+pub fn face_stamp(home: str) -> u64 needs { Clips } { Clips.face_stamp(home) }
+
+pub fn clear_face(home: str) -> bool needs { Clips } { Clips.face_clear(home) == 1 }

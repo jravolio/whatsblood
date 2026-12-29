@@ -1,0 +1,259 @@
+namespace desktop
+
+priv fn linear(c: u32) -> f64 {
+    let x = c.to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn bright(rgb: u32) -> f64 { 0.2126 * linear((rgb >> 16) & 255) + 0.7152 * linear((rgb >> 8) & 255) + 0.0722 * linear(rgb & 255) }
+
+priv fn contrast(a: u32, b: u32) -> f64 {
+    let (x, y) = (bright(a), bright(b))
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+priv fn room(id: u64, title: str, restricted: bool) -> WireChat {
+    WireChat { id, title: title.clone(), kind: "direct", preview: "", ts: 0, unread: 0, restricted, has_gap: false, revision: 1 }
+}
+
+priv fn themed() -> Fio {
+    let s = Fio.new(look_of(1, false))
+    s.archive_id = "aa11"
+    s.chats = [room(1, "Marina Costa", false), room(2, "Lisbon weekend", false), room(3, "Dr. Ingrid Solberg", true)]
+    s.open = 1
+    s
+}
+
+priv fn saved(s: Fio) -> str {
+    if s.acts.is_empty() { return "" }
+    match s.acts[s.acts.len() - 1] { .Preferences(f) => f.clone(), _ => "" }
+}
+
+priv fn page(mut s: Fio, name: str, chat: u64) {
+    s.act(action("close"))
+    s.act(.Menu { name: name.clone(), chat, id: 0 })
+}
+
+test "green keeps the colours the window had before themes" {
+    for dark in [false, true] {
+        for variant in 1..5 {
+            let s = Fio.new(look_of(variant, dark))
+            let was = look_of(variant, dark)
+            s.dress()
+            assert s.look.canvas == was.canvas && s.look.mine == was.mine && s.look.mine_soft == was.mine_soft
+            assert s.look.on_mine == was.on_chip && s.look.played == was.accent
+            assert s.look.paper == was.paper && s.look.paper_ink == was.paper_ink
+        }
+    }
+}
+
+test "every bubble can be read on every wallpaper, in light and in dark" {
+    for dark in [false, true] {
+        let l = look_of(1, dark)
+        for t in tints() {
+            let p = palette(t, dark)
+            assert contrast(l.ink, p.mine) >= 7.0
+            assert contrast(p.mine_soft, p.mine) >= 4.5
+            assert contrast(p.on_mine, p.mine) >= 4.5
+            assert contrast(p.played, p.mine) >= 3.0
+            assert contrast(l.faint, p.canvas) >= 4.5
+            for hue in 0..8 { assert contrast(name_ink(l, hue), p.mine) >= 4.5 }
+        }
+    }
+}
+
+test "themes are told apart by more than one colour" {
+    for dark in [false, true] {
+        let all = tints()
+        for i in 0..all.len() {
+            for j in 0..i {
+                let (a, b) = (palette(all[i], dark), palette(all[j], dark))
+                assert a.mine != b.mine && a.canvas != b.canvas && a.on_mine != b.on_mine
+            }
+        }
+    }
+}
+
+test "every theme has its own name in both languages" {
+    let s = themed()
+    for pt in [false, true] {
+        s.pt = pt
+        let names: Vec<str> = []
+        for t in tints() {
+            let name = s.tint_name(t)
+            for n in names { assert n != name }
+            names.push(move name)
+        }
+    }
+}
+
+test "a chat's theme changes that chat and nothing else in the window" {
+    let s = themed()
+    let before = look_of(1, false)
+    page(mut s, "chatThemeHere", 1)
+    s.act(action("look:rose"))
+    assert saved(s) == "room:look:aa11:1"
+    s.dress()
+    assert s.look.mine == palette("rose", false).mine && s.look.canvas == palette("rose", false).canvas
+    assert s.look.accent == before.accent && s.look.solid == before.solid && s.look.badge == before.badge && s.look.panel == before.panel
+    s.open = 2
+    s.dress()
+    assert s.look.mine == before.mine && s.look.canvas == before.canvas
+    s.open = 1
+    s.look = look_of(1, true)
+    s.dress()
+    assert s.look.mine == palette("rose", true).mine
+}
+
+test "bubble and wallpaper are chosen apart, for all chats and for one" {
+    let s = themed()
+    page(mut s, "chatBubble", 0)
+    s.act(action("tint:blue"))
+    assert saved(s) == "tint" && s.prefs.tint == "blue" && s.prefs.wall == "green"
+    page(mut s, "chatWall", 0)
+    s.act(action("wall:amber"))
+    assert saved(s) == "wall" && s.prefs.tint == "blue" && s.prefs.wall == "amber"
+    s.act(action("paper:off"))
+    assert saved(s) == "paper" && !s.prefs.paper
+    page(mut s, "chatWallHere", 1)
+    s.act(action("wall:purple"))
+    assert saved(s) == "room:wall:aa11:1"
+    let one = s.worn(1)
+    assert one.tint == "blue" && one.wall == "purple" && !one.paper && one.own
+    s.act(action("paper:on"))
+    assert saved(s) == "room:paper:aa11:1" && s.worn(1).paper && !s.worn(2).paper && !s.prefs.paper
+    s.dress()
+    assert s.look.canvas == palette("purple", false).canvas && s.look.mine == palette("blue", false).mine && s.look.paper
+    s.look = look_of(2, false)
+    s.dress()
+    assert !s.look.paper
+}
+
+test "the theme for all chats leaves chats with their own alone" {
+    let s = themed()
+    page(mut s, "chatThemeHere", 1)
+    s.act(action("look:rose"))
+    page(mut s, "chatTheme", 0)
+    s.act(action("look:blue"))
+    assert saved(s) == "look" && s.prefs.tint == "blue" && s.prefs.wall == "blue"
+    assert s.worn(1).tint == "rose" && s.worn(1).own
+    assert s.worn(2).tint == "blue" && !s.worn(2).own
+    page(mut s, "chatThemeHere", 1)
+    s.act(action("styleReset"))
+    assert saved(s) == "room:all:aa11:1"
+    assert s.worn(1).tint == "blue" && !s.worn(1).own && s.prefs.rooms.is_empty()
+}
+
+test "the pages lead from Appearance and from a chat, and back" {
+    let s = themed()
+    s.act(action("settings"))
+    s.act(action("appearance"))
+    s.act(action("chatTheme"))
+    s.act(action("chatBubble"))
+    assert s.menu.modal() && s.menu.trail.len() == 3
+    s.act(action("back"))
+    assert s.menu.name == "chatTheme"
+    s.act(action("back"))
+    assert s.menu.name == "appearance"
+    s.act(action("close"))
+    s.act(.Menu { name: "chat", chat: 2, id: 0 })
+    let offered = false
+    for c in s.choices() { if c.key == "chatThemeHere" { offered = true } }
+    assert offered
+    s.act(action("chatThemeHere"))
+    s.act(action("chatWallHere"))
+    s.act(action("wall:blue"))
+    assert saved(s) == "room:wall:aa11:2"
+    s.act(action("back"))
+    assert s.menu.name == "chatThemeHere" && s.menu.chat == 2
+    assert s.worn(2).wall == "blue" && !s.worn(1).own
+}
+
+test "the same chat number in another archive has no theme" {
+    let s = themed()
+    page(mut s, "chatThemeHere", 1)
+    s.act(action("look:amber"))
+    s.archive_id = "bb22"
+    assert s.worn(1).tint == "green" && !s.worn(1).own && s.prefs.styled_chats("bb22") == 0
+    s.act(action("look:blue"))
+    assert s.worn(1).tint == "blue"
+    s.archive_id = "aa11"
+    assert s.worn(1).tint == "amber"
+    s.archive_id = ""
+    assert !s.worn(1).own
+}
+
+test "a protected or unknown chat takes no theme" {
+    let s = themed()
+    for chat in [3u64, 99] {
+        page(mut s, "chatThemeHere", chat)
+        s.acts.clear()
+        s.act(action("look:blue"))
+        assert s.prefs.rooms.is_empty() && saved(s).is_empty()
+    }
+    page(mut s, "chatThemeHere", 1)
+    s.archive_id = ""
+    s.act(action("look:blue"))
+    assert s.prefs.rooms.is_empty() && saved(s).is_empty()
+}
+
+test "a colour nobody offers is refused, and one on disk falls back to green" {
+    let s = themed()
+    page(mut s, "chatTheme", 0)
+    s.act(action("look:neon"))
+    assert s.prefs.tint == "green" && saved(s).is_empty() && s.menu.name == "chatTheme"
+    s.prefs.tint = "neon"
+    s.prefs.set_chat_style("aa11", ChatStyle { id: 2, tint: "loud", wall: "loud", paper: "maybe" })
+    assert s.worn(1).tint == "green" && s.worn(2).tint == "green" && s.worn(2).wall == "green" && s.worn(2).paper
+    s.dress()
+    assert s.look.mine == look_of(1, false).mine
+}
+
+test "choosing a colour outside the theme page does nothing" {
+    let s = themed()
+    s.act(action("look:blue"))
+    s.act(action("styleReset"))
+    assert s.prefs.tint == "green" && s.acts.is_empty() && !s.menu.up()
+}
+
+test "two windows keep each other's themes" {
+    let disk = Preferences { tint: "blue", wall: "blue" }
+    let one = Preferences {}
+    let two = Preferences {}
+    one.set_chat_style("aa11", ChatStyle { id: 1, tint: "rose" })
+    two.set_chat_style("aa11", ChatStyle { id: 1, paper: "off" })
+    two.set_chat_style("aa11", ChatStyle { id: 2, tint: "amber" })
+    disk.update_field(style_field("tint", "aa11", 1), one)
+    disk.update_field(style_field("paper", "aa11", 1), two)
+    disk.update_field(style_field("tint", "aa11", 2), two)
+    let both = disk.chat_style("aa11", 1)
+    assert both.tint == "rose" && both.paper == "off"
+    assert disk.chat_style("aa11", 2).tint == "amber" && disk.tint == "blue"
+    let late = Preferences { paper: false, wall: "rose" }
+    disk.update_field("paper", late)
+    assert !disk.paper && disk.styled_chats("aa11") == 2 && disk.tint == "blue" && disk.wall == "blue"
+    disk.update_field("wall", late)
+    assert disk.wall == "rose" && disk.tint == "blue"
+    disk.update_field(style_field("all", "aa11", 1), late)
+    assert disk.styled_chats("aa11") == 1 && disk.chat_style("aa11", 2).tint == "amber"
+    for bad in ["room:tint:aa11", "room:tint::1", "room:tint:aa11:x", "nonsense"] { disk.update_field(bad, one) }
+    assert disk.styled_chats("aa11") == 1
+}
+
+test "settings saved before themes still open, and themes survive a save" {
+    let old = std.json.decode<Preferences>("{\"name\":\"Alex\",\"paper\":false,\"theme\":\"dark\"}")?
+    assert old.tint == "green" && old.wall == "green" && old.rooms.is_empty() && !old.paper
+    old.set_chat_style("aa11", ChatStyle { id: 7, tint: "purple", paper: "on" })
+    old.set_chat_style("bb22", ChatStyle { id: 7, paper: "off" })
+    let back = std.json.decode<Preferences>(std.json.encode(old))?
+    assert back.chat_style("aa11", 7).tint == "purple" && back.chat_style("aa11", 7).paper == "on"
+    assert back.chat_style("bb22", 7).tint.is_empty() && back.chat_style("bb22", 7).paper == "off"
+}
+
+test "every chat of a full archive with its own theme takes under 40 KB" {
+    let p = Preferences { name: "Alex" }
+    for n in 1..501 { p.set_chat_style("0123456789abcdef0123456789abcdef", ChatStyle { id: n, tint: "graphite", wall: "graphite", paper: "off" }) }
+    let size = std.json.encode(p).len()
+    assert p.styled_chats("0123456789abcdef0123456789abcdef") == 500
+    assert size > 8192 && size < 40000
+}

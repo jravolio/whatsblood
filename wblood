@@ -1,0 +1,33 @@
+#!/bin/sh
+# A shell client must not start a desktop window, even when disconnected.
+set -eu
+root=$(cd "$(dirname "$0")" && pwd)
+export FIO_SOCKET="${FIO_SOCKET:-/tmp/fio-demo-$(id -u)/ipc}"
+if [ -r /proc/sys/kernel/ostype ] && [ "$(uname -s)" = Linux ]; then
+    if [ "${1:-}" = "--once" ]; then
+        exec /usr/bin/python3 -I -B "$root/scripts/linux_session.py" "$@"
+    fi
+    if [ "${1:-}" = "--help" ]; then
+        printf '%s\n\n' 'Use wblood --once COMMAND without a running session. For watch or concurrent agents, run ./scripts/headless.'
+    fi
+    exec "$root/build/fio" "$@"
+fi
+contents="$root/build/WhatsBlood.app/Contents"
+if [ -x "$root/WhatsBlood.app/Contents/MacOS/WhatsBlood" ]; then
+    contents="$root/WhatsBlood.app/Contents"
+fi
+if [ "${1:-}" = "--once" ]; then
+    app="$contents/MacOS/WhatsBlood"
+    if [ ! -x "$app" ]; then
+        printf '%s\n' '{"ok":false,"error":"not_built","detail":"Keep wblood beside WhatsBlood.app or run ./scripts/local bundle from source."}' >&2
+        exit 3
+    fi
+    exec "$app" "$@"
+fi
+if [ -x "$contents/Helpers/fio" ]; then
+    if [ "${1:-}" = "--help" ]; then
+        printf '%s\n\n' 'Use wblood --once COMMAND to run even when WhatsBlood is closed. No window opens. A watch needs a running session.'
+    fi
+    exec "$contents/Helpers/fio" "$@"
+fi
+exec "$root/build/fio" "$@"

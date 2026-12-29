@@ -1,0 +1,154 @@
+/// Portuguese (Brazil) and English. Choose the UI language once for the window. Names, draft
+/// bodies, transcripts and other user content are always passed through unchanged.
+namespace desktop
+
+@derive(Copy)
+pub enum Label {
+    Chats, Search, All, Unread, Groups, Drafts, Draft,
+    Hidden, OpenChat, SearchAll, ShowAll, Sample, SampleOff, Waiting,
+    FieldAll, FieldHere, Everywhere, ThisChat, CloseSearch, FindFailed, FindEmpty,
+    FindNone, FindNoMessages, Group, You, SearchHere, NextHint, Keys,
+    Gap, Start, FirstUnread, Latest, Locked, LockedWhy, Offline,
+    OfflineWhy, OfflineRead, Play, Pause, Transcript, NoTranscript, Send,
+    Add, Added, SendAsIs, Dismiss, Old, Previous, Next,
+    Shortcuts, Close, KeySend, KeyLine, KeyNextChat, KeyPreviousChat, KeyNextUnread,
+    KeyFind, KeyFindHere, KeyFirstUnread, KeyLatest, KeyPick, KeyAdd, KeyNextHint,
+    KeyDismiss, KeyVoice, KeyHelp, CheckingSend, ChatChanged, FailedSend, RetrySend,
+    NoStore, OldSuggestion, UnknownSuggestion, FailedSuggestion,
+    UnsavedDraft, OtherDraft, LongDraft
+}
+
+pub fn Fio.label(s: Fio, key: Label) -> str {
+    match key {
+        .Chats => if s.pt { "Conversas" } else { "Chats" }
+        .Search => if s.pt { "Pesquisar" } else { "Search" }
+        .All => if s.pt { "Todas" } else { "All" }
+        .Unread => if s.pt { "Não lidas" } else { "Unread" }
+        .Groups => if s.pt { "Grupos" } else { "Groups" }
+        .Drafts => if s.pt { "Rascunhos" } else { "Drafts" }
+        .Draft => if s.pt { "Rascunho:" } else { "Draft:" }
+        .Hidden => if s.pt { "Oculta" } else { "Hidden" }
+        .OpenChat => if s.pt { "Abrir conversa" } else { "Open a chat" }
+        .SearchAll => if s.pt { "Pesquisar mensagens e pessoas" } else { "Search messages and people" }
+        .ShowAll => if s.pt { "Mostrar todas" } else { "Show all chats" }
+        .Sample => if s.pt { "Dados de exemplo" } else { "Local sample" }
+        .SampleOff => if s.pt { "Sem conexão local" } else { "Local sample, not connected" }
+        .Waiting => if s.pt { "Sugestão disponível" } else { "Suggestion waiting" }
+        .FieldAll => if s.pt { "Mensagens e pessoas" } else { "Messages and people" }
+        .FieldHere => if s.pt { "Nesta conversa" } else { "In this chat" }
+        .Everywhere => if s.pt { "Em todas" } else { "Everywhere" }
+        .ThisChat => if s.pt { "Nesta conversa" } else { "This chat" }
+        .CloseSearch => if s.pt { "Fechar pesquisa" } else { "Close search" }
+        .FindFailed => if s.pt { "A busca local não respondeu." } else { "Search needs the local store, and it is not answering." }
+        .FindEmpty => if s.pt { "Digite uma palavra ou um nome." } else { "Type a word from a message, or a name." }
+        .FindNone => if s.pt { "Nada encontrado. As trancadas ficam de fora." } else { "Nothing found. Locked chats are not searched." }
+        .FindNoMessages => if s.pt { "Nenhuma mensagem encontrada." } else { "No messages found." }
+        .Group => if s.pt { "Grupo" } else { "Group" }
+        .You => if s.pt { "Você" } else { "You" }
+        .SearchHere => if s.pt { "Pesquisar nesta conversa" } else { "Search this chat" }
+        .NextHint => if s.pt { "Abrir a próxima conversa com sugestão" } else { "Open the next chat with a suggestion" }
+        .Keys => if s.pt { "Atalhos do teclado" } else { "Show shortcuts" }
+        .Gap => if s.pt { "Faltam mensagens antigas neste Mac" } else { "Older messages are missing from this Mac" }
+        .Start => if s.pt { "Início da conversa" } else { "Start of this chat" }
+        .FirstUnread => if s.pt { "Primeira não lida" } else { "First unread" }
+        .Latest => if s.pt { "Última mensagem" } else { "Latest message" }
+        .Locked => if s.pt { "Conversa trancada" } else { "This chat is locked" }
+        .LockedWhy => if s.pt { "As mensagens ficam ocultas aqui, na busca e para os agentes." } else { "Its messages stay hidden here, in search, and from agents." }
+        .Offline => if s.pt { "WhatsBlood está desconectado" } else { "The local store is not running" }
+        .OfflineWhy => if s.pt { "Quando a conexão local voltar, as conversas vão aparecer aqui." } else { "WhatsBlood is waiting for it. Your sample chats appear here once it starts." }
+        .OfflineRead => if s.pt { "Sem conexão. As mensagens abertas continuam aqui." } else { "Offline. You can read the open conversation." }
+        .Play => if s.pt { "Reproduzir áudio" } else { "Play voice note" }
+        .Pause => if s.pt { "Pausar áudio" } else { "Pause voice note" }
+        .Transcript => if s.pt { "Ver transcrição" } else { "Show transcript" }
+        .NoTranscript => if s.pt { "Ocultar transcrição" } else { "Hide transcript" }
+        .Send => if s.pt { "Enviar" } else { "Send" }
+        .Add => if s.pt { "Inserir" } else { "Add to reply" }
+        .Added => if s.pt { "Inserida na resposta" } else { "Added to your reply" }
+        .SendAsIs => if s.pt { "Enviar como está" } else { "Send as is" }
+        .Dismiss => if s.pt { "Descartar" } else { "Dismiss" }
+        .Old => if s.pt { "A sugestão é anterior à última mensagem." } else { "Written before the latest message." }
+        .Previous => if s.pt { "Sugestão anterior" } else { "Previous suggestion" }
+        .Next => if s.pt { "Próxima sugestão" } else { "Next suggestion" }
+        .Shortcuts => if s.pt { "Atalhos do teclado" } else { "Keyboard shortcuts" }
+        .Close => if s.pt { "Fechar" } else { "Close" }
+        .KeySend => if s.pt { "Enviar resposta" } else { "Send your reply" }
+        .KeyLine => if s.pt { "Quebrar linha" } else { "Start a new line" }
+        .KeyNextChat => if s.pt { "Próxima conversa" } else { "Next chat" }
+        .KeyPreviousChat => if s.pt { "Conversa anterior" } else { "Previous chat" }
+        .KeyNextUnread => if s.pt { "Próxima conversa não lida" } else { "Next unread chat" }
+        .KeyFind => if s.pt { "Pesquisar em todas as conversas" } else { "Search everywhere" }
+        .KeyFindHere => if s.pt { "Pesquisar nesta conversa" } else { "Search this chat" }
+        .KeyFirstUnread => if s.pt { "Primeira mensagem não lida" } else { "First unread message" }
+        .KeyLatest => if s.pt { "Última mensagem" } else { "Latest message" }
+        .KeyPick => if s.pt { "Selecionar mensagem com o campo vazio" } else { "Select messages, when the reply is empty" }
+        .KeyAdd => if s.pt { "Inserir sugestão na resposta" } else { "Add the suggestion to your reply" }
+        .KeyNextHint => if s.pt { "Próxima conversa com sugestão" } else { "Next chat with a suggestion" }
+        .KeyDismiss => if s.pt { "Descartar sugestão" } else { "Dismiss the suggestion" }
+        .KeyVoice => if s.pt { "Reproduzir ou pausar áudio" } else { "Play or pause a voice note" }
+        .KeyHelp => if s.pt { "Mostrar atalhos" } else { "Show shortcuts" }
+        .CheckingSend => if s.pt { "Conferindo se a mensagem foi enviada…" } else { "Checking whether your message was sent…" }
+        .ChatChanged => if s.pt { "Nova mensagem. Leia antes de apertar Return de novo." } else { "New message. Read it before pressing Return again." }
+        .FailedSend => if s.pt { "Mensagem não enviada. Seu texto continua aqui." } else { "Not sent. Your text is still here." }
+        .RetrySend => if s.pt { "Falha ao enviar. Pressione Return para tentar de novo." } else { "Not sent. Press Return to try again." }
+        .NoStore => if s.pt { "Sem conexão local. Seu texto continua aqui." } else { "Offline. Your text is still here." }
+        .OldSuggestion => if s.pt { "A conversa mudou. A sugestão não foi enviada." } else { "The chat changed. Suggestion not sent." }
+        .UnknownSuggestion => if s.pt { "Envio sem confirmação. Confira a conversa primeiro." } else { "Send unconfirmed. Check the conversation first." }
+        .FailedSuggestion => if s.pt { "A sugestão não foi enviada." } else { "The suggestion was not sent." }
+        .UnsavedDraft => if s.pt { "Rascunho não salvo. Ele fica aqui enquanto o WhatsBlood estiver aberto." } else { "Draft not saved. It stays here while WhatsBlood is open." }
+        .OtherDraft => if s.pt { "Outra janela salvou um rascunho diferente aqui. Este não está salvo." } else { "Another window saved a different draft here. This one is not saved." }
+        .LongDraft => if s.pt { "Rascunho não salvo. Passou de 8.000 bytes." } else { "Draft not saved. It is over 8,000 bytes." }
+    }
+}
+
+pub fn Fio.say_none(s: Fio, f: InboxFilter) -> str {
+    match f {
+        .All => if s.pt { "Nenhuma conversa" } else { "No chats" }
+        .Unread => if s.pt { "Todas as conversas foram lidas" } else { "No unread chats" }
+        .Groups => if s.pt { "Nenhum grupo" } else { "No groups" }
+        .Drafts => if s.pt { "Nenhum rascunho" } else { "No unsent drafts" }
+    }
+}
+
+pub fn Fio.say_row(s: Fio, c: WireChat) -> str {
+    if c.restricted { return if s.pt { "${c.title}, trancada" } else { "${c.title}, locked" } }
+    if c.unread == 0 { return c.title.clone() }
+    if s.pt { "${c.title}, ${s.say_fresh(c.unread)}" } else { "${c.title}, ${c.unread} unread" }
+}
+
+pub fn Fio.say_found(s: Fio, n: u64, more: bool) -> str {
+    if n == 1 && !more { return if s.pt { "1 mensagem" } else { "1 message" } }
+    if s.pt { return if more { "$n ou mais mensagens, mais recentes primeiro" } else { "$n mensagens, mais recentes primeiro" } }
+    if more { "$n or more messages, newest first" } else { "$n messages, newest first" }
+}
+
+pub fn Fio.say_twin(s: Fio, id: u64, twins: u64) -> str {
+    if s.pt { "#$id · $twins conversas com este nome" } else { "#$id · $twins chats with this name" }
+}
+
+pub fn Fio.say_below(s: Fio, n: u64) -> str {
+    if s.pt { return if n == 1 { "Última mensagem, 1 nova" } else { "Última mensagem, $n novas" } }
+    if n == 1 { "Latest message, 1 new" } else { "Latest message, $n new" }
+}
+
+pub fn Fio.say_fresh(s: Fio, n: u64) -> str {
+    if s.pt { return if n == 1 { "1 mensagem não lida" } else { "$n mensagens não lidas" } }
+    if n == 1 { "1 unread message" } else { "$n unread messages" }
+}
+
+pub fn Fio.say_no_recording(s: Fio, length: str) -> str {
+    if s.pt { "Áudio de $length indisponível neste Mac." } else { "Voice note, $length. The recording is not on this Mac." }
+}
+
+pub fn Fio.say_played(s: Fio, at: str, length: str) -> str { if s.pt { "$at de $length" } else { "$at of $length" } }
+pub fn Fio.say_message(s: Fio, name: str) -> str { if s.pt { "Mensagem para $name" } else { "Message $name" } }
+pub fn Fio.say_suggests(s: Fio, agent: str) -> str { if s.pt { "Sugestão de $agent" } else { "$agent suggests" } }
+pub fn Fio.say_steps(s: Fio, at: u64, n: u64) -> str { if s.pt { "$at de $n" } else { "$at of $n" } }
+
+pub fn Fio.say_more_lines(s: Fio, n: u64) -> str {
+    if s.pt { return if n == 1 { "Mais 1 linha. Insira na resposta para ler tudo." } else { "Mais $n linhas. Insira na resposta para ler tudo." } }
+    if n == 1 { "1 more line. Add it to your reply to read it all." } else { "$n more lines. Add it to your reply to read it all." }
+}
+
+pub fn Fio.say_too_long(s: Fio, bytes: u64) -> str {
+    if s.pt { "A mensagem tem ${bytes} bytes. O limite é 4.000." } else { "Too long. ${bytes} bytes out of 4,000." }
+}

@@ -1,0 +1,606 @@
+/// One window and everything it talks to. `Stage.turn` is the only loop body: the live window,
+/// snapshots and the probe all run it, and differ in where input comes from and where a frame goes.
+namespace desktop
+
+pub struct Options {
+    socket: str = ""
+    open_chat: u64 = 0
+    home: str = ""
+    voice: str = ""
+    snapshot: str = ""
+    probe: str = ""
+    scene: str = "inbox"
+    variant: u64 = 1
+    /// `.None` follows the system.
+    dark: Option<bool> = .None
+    /// `.None` follows the system in a live window and is English offscreen.
+    pt: Option<bool> = .None
+    w: f32 = 1180.0
+    h: f32 = 760.0
+}
+
+pub fn Options.offscreen(o: Options) -> bool { !o.snapshot.is_empty() || !o.probe.is_empty() }
+
+/// This run keeps unsent replies and the open chat for the next one: a real window, or a snapshot
+/// scene that tests exactly that. Any other snapshot, and the probe, starts and leaves without them.
+pub fn Options.keeps(o: Options) -> bool { !o.offscreen() || o.probe.is_empty() && std.text.starts_with(o.scene, "resume-") }
+
+/// How long a proposal, message or read made elsewhere takes to show, at most: while someone is
+/// looking, and otherwise.
+priv const POLL_NS: u64 = 150_000_000
+priv const POLL_AWAY_NS: u64 = 500_000_000
+
+pub struct Stage {
+    home: str = ""
+    sample_voice: str = ""
+    pub sh: ui.Window
+    pub w: ui.Scene<Msg>
+    pub app: Fio
+    offscreen: bool
+    /// Someone is reading. The probe and the resume scenes stand in for a person. Any other snapshot
+    /// is nobody, so it marks nothing as read.
+    attended: bool
+    variant: u64
+    follow_system: bool
+    theme_override: str = ""
+    language_override: str = ""
+    prefs_stamp: u64 = 0
+    saved_prefs: PreferenceCache = PreferenceCache {}
+    /// Only the settings probes use a real preferences file in an offscreen run.
+    prefs_probe: bool = false
+    face_token: u64 = 0
+    keys: Vec<Shortcut>
+    ev: Vec<ui.engine.HostEvent>
+    pub in_flight: u64 = 0
+    asked_ns: u64 = 0
+    dirty: bool = true
+    /// Frames handed to the GPU.
+    pub frames: u64 = 0
+    /// The chat whose composer is on screen, and the message picked, when focus was last settled.
+    placed: u64 = 0
+    picked: u64 = 0
+    badge: u64 = 0
+}
+
+pub struct Pipes { jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done> }
+
+/// Runs requests one at a time, in order, so a slow store never holds up typing or scrolling.
+pub fn serve(socket: str, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, host: u64, live: bool) needs { std.os.Libc, Native } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let result = wire_call(socket, job.request)
+        if done.send(Done { ticket: job.ticket, result: move result }) is .Err(_) { return }
+        if live { Native.wake(host) }
+    }
+}
+
+pub fn Stage.open(o: Options) -> Option<Stage> needs { ui.WindowHost, Native, Clips, PaperInk, std.sys.Fs } {
+    let offscreen = o.offscreen()
+    let dark = o.dark ?? (!offscreen && Native.system_dark() == 1)
+    let mode = if offscreen { ui.SurfaceMode.Headless {} } else { ui.SurfaceMode.Standard { unified_toolbar: true, min_w_pt: 820.0, min_h_pt: 520.0 } }
+    let sh = ui.Window.open(o.w, o.h, "WhatsBlood", if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, mode)
+    if !sh.is_open() { return .None }
+    if Native.init(sh.host_handle(), if offscreen { 1 } else { 0 }, o.w.to_f64(), o.h.to_f64()) == 0 { sh.close(); return .None }
+    let app = Fio.new(look_of(o.variant, dark))
+    app.launch_chat = o.open_chat
+    app.secondary = o.open_chat != 0
+    app.w = o.w
+    app.h = o.h
+    app.paper = upload_paper(mut sh)
+    app.photos = load_faces(mut sh)
+    app.pt = o.pt ?? (!offscreen && Native.pt_br() == 1)
+    app.now = Native.now()
+    app.clock24 = Native.clock_24h() == 1
+    app.zone = zone_steps(app.now)
+    // Offscreen runs never make a sound.
+    Native.voice_volume(if offscreen { 0.0 } else { 1.0 })
+    app.voice.length_ms = if o.voice.is_empty() { 0 } else { Native.voice_open(o.voice) }
+    if app.voice.length_ms > 0 {
+        app.voice.peaks = read_waveform(o.voice, BARS)
+    }
+    let keys = app.shortcuts()
+    for k in keys { Native.add_chord(key_code(k.key), mod_bits(k.mods)) }
+    let scene = ui.Scene.new<Msg>(o.w, o.h)
+    if Native.reduce_motion() == 1 { scene.prefer(.Reduced) }
+    let g = Stage {
+        sample_voice: o.voice.clone()
+        home:o.home.clone()
+        sh: move sh, w: move scene, app: move app, offscreen, attended: !o.probe.is_empty() || o.keeps(), variant: o.variant, follow_system: o.dark is .None && !offscreen
+        keys: move keys, ev: Vec.filled(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    }
+    g.style_window()
+    g.prefs_probe = !o.probe.is_empty() && !o.home.is_empty() &&
+        (o.scene=="prefs-read" || o.scene=="prefs-write" || o.scene=="prefs-corrupt" || o.scene=="prefs-busy")
+    // Saving an unrelated switch also recomputes appearance. Keep an offscreen
+    // run independent of the host unless it is exercising the real preferences.
+    if offscreen && !g.prefs_probe {
+        g.theme_override = if dark { "dark" } else { "light" }
+        g.language_override = if g.app.pt { "pt" } else { "en" }
+    }
+    if g.prefs_probe { g.refresh_preferences(true) }
+    if !offscreen {
+        g.sync_face()
+        if o.dark is .Some(_) { g.theme_override = if dark { "dark" } else { "light" } }
+        if o.pt is .Some(_) { g.language_override = if g.app.pt { "pt" } else { "en" } }
+        g.refresh_preferences(true)
+    }
+    g.app.memory.on = o.keeps()
+    g.app.start()
+    .Some(move g)
+}
+
+priv fn Stage.style_window(g: Stage) needs { Native } {
+    let l = g.app.look
+    let dark: u64 = if l.dark { 1 } else { 0 }
+    Native.composer_style(l.body_pt.to_f64(), l.body_line.to_f64(), dark, l.ink, l.faint, l.accent)
+    if !g.offscreen && !g.app.secondary { Native.dock_icon(dark) }
+}
+
+/// The code AppKit gives a key, which the composer compares against.
+priv fn key_code(k: ui.KeyIn) -> u32 {
+    match k {
+        .Up => 0xF700
+        .Down => 0xF701
+        .PageUp => 0xF72C
+        .PageDown => 0xF72D
+        .Backspace => 0x7F
+        .Char { ch } => ch
+        _ => 0
+    }
+}
+
+priv fn mod_bits(m: ui.Mods) -> u32 {
+    (if m.cmd { 1 } else { 0 }) | (if m.shift { 2 } else { 0 }) | (if m.opt { 4 } else { 0 }) | (if m.ctrl { 8 } else { 0 })
+}
+
+/// Some daylight saving periods are shorter than a month. Find each change to the
+/// second so a transition across midnight never puts messages on yesterday's date.
+priv fn zone_steps(now: i64) -> Vec<ZoneStep> needs { Native } {
+    let week: i64 = 7 * 86400
+    let at = FIRST_DAY * 86400 - week
+    let offset = Native.utc_offset(at)
+    let out: Vec<ZoneStep> = [ZoneStep { from: std.i64.MIN, offset }]
+    while at < now + 780 * 86400 {
+        let next = Native.utc_offset(at + week)
+        if next != offset {
+            let (lo, hi) = (at, at + week)
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2
+                if Native.utc_offset(mid) == offset { lo = mid } else { hi = mid }
+            }
+            out.push(ZoneStep { from: hi, offset: next })
+            offset = next
+        }
+        at += week
+    }
+    out
+}
+
+/// One pass: take input, take replies, carry out commands, draw, and place the composer. False when
+/// the window has closed.
+///
+/// The composer is read before replies are, so a second Return pressed while a send is out meets that
+/// send, and the reply sees the text as it is now. Playback starts before the player is asked about it.
+pub fn Stage.turn(mut g: Stage, pipes: Pipes, wait_ms: u64) -> bool needs { ui.WindowHost, Native, Clips } {
+    if !g.offscreen && !g.sh.poll_inputs(wait_ms, mut g.ev, mut g.w, mut g.app, ui.OutlineText {}) { return false }
+    g.app.ms = std.perf.now_ns() / 1_000_000
+    if g.app.cards.spare.is_empty() { g.app.cards.spare = fresh_key() }
+    g.commands()
+    if g.offscreen && g.in_flight > 0 {
+        if pipes.done.recv_timeout(wait_ms * 1_000_000) is .Ok(d) { g.take(move d) }
+    }
+    loop {
+        if pipes.done.try_recv() is .Ok(d) { g.take(move d) } else { break }
+    }
+    let active_before = g.app.active
+    g.app.active = if g.offscreen { g.attended } else { Native.window_active() == 1 }
+    if !g.offscreen { g.track_media() }
+    g.acts()
+    g.track_review()
+    if !g.offscreen && !active_before && g.app.active {
+        g.refresh_preferences(false)
+        g.sync_face()
+    }
+    if g.app.voice.playing {
+        g.app.hear(Native.voice_playing() == 1, Native.voice_position())
+        g.dirty = true
+    }
+    if g.app.menu.name != "mic" && !g.app.voice.clip.is_empty() && g.app.voice.recorded_peaks.is_empty() {
+        let peaks = take_wave()
+        if !peaks.is_empty() { g.app.voice.recorded_peaks = move peaks; g.dirty = true }
+    }
+    let now = std.perf.now_ns()
+    if now - g.asked_ns > (if g.app.active { POLL_NS } else { POLL_AWAY_NS }) {
+        g.asked_ns = now
+        g.app.now = Native.now()
+        g.app.ask_changes()
+        if !g.offscreen {
+            g.refresh_preferences(false)
+            if face_stamp(g.home) != g.face_token { g.sync_face() }
+        }
+        if g.follow_system { g.match_system() }
+    }
+    g.acts()
+    g.refresh_picture()
+    g.track_thumbs()
+    let notices = std.mem.replace(mut g.app.notices, Notices {})
+    if notices.tend(g.app, g.app.prefs.alerts, g.w.hovered()) { g.dirty = true }
+    g.app.notices = move notices
+    g.draw()
+    g.app.tend()
+    g.acts()
+    g.place()
+    if !g.offscreen { g.update_badge() }
+    g.app.keep()
+    if g.app.tend_sweep() { g.dirty = true }
+    g.hand_over(pipes)
+    true
+}
+
+priv fn Stage.hand_over(mut g: Stage, pipes: Pipes) needs { Clips } {
+    let jobs = std.mem.take(mut g.app.jobs)
+    for job in move jobs {
+        // A cached preview can outlive the file. A retry after a lost answer must still
+        // reach the engine so it can report an already committed attachment.
+        if job.ticket is .Attach { .. } && job.request.duration == 0 && !g.app.media.unsure && clip_file(g.home, job.request.key).is_empty() {
+            g.app.media.sending = false
+            g.app.menu.detail = g.app.media_problem("missing")
+            g.app.thumbs.drop(job.request.key)
+            g.dirty = true
+            continue
+        }
+        g.in_flight += 1
+        let _ = pipes.jobs.send(move job)
+    }
+}
+
+/// Reads storage while its page is up. Runs after each turn of a loop that can show
+/// it, so only those loops need the disk.
+pub fn Stage.tend_storage(mut g: Stage, pipes: Pipes) needs { Disk, Clips } {
+    let open = g.app.menu.storage()
+    if !open && !g.app.storage.on && !g.app.storage.ready && g.app.storage.error.is_empty() { return }
+    let ms = g.app.ms
+    let was = g.app.storage.face(ms)
+    if g.app.storage.turn(open, g.home, ms) is .Some(r) { g.app.ask(.Sizes { gen: g.app.storage.gen }, r) }
+    if g.app.storage.face(ms) != was { g.dirty = true }
+    g.hand_over(pipes)
+}
+
+/// Saves what the person wrote before the window goes, and lets a send that is out be answered.
+/// Nothing new is drawn. False when something is still not saved after `limit_ms`.
+pub fn Stage.finish(mut g: Stage, pipes: Pipes, limit_ms: u64) -> bool needs { ui.WindowHost, Native, Clips } {
+    if !g.app.memory.on { return true }
+    let start = std.perf.now_ns()
+    g.app.ms = start / 1_000_000
+    // The last keys may not have been read yet.
+    g.commands()
+    g.acts()
+    g.read_composer()
+    g.app.leave()
+    loop {
+        g.app.ms = std.perf.now_ns() / 1_000_000
+        g.app.keep()
+        g.hand_over(pipes)
+        // Nothing asked and nothing out means there is nothing left to try.
+        if g.in_flight == 0 { return g.app.all_kept() }
+        if std.perf.now_ns() - start > limit_ms * 1_000_000 { return false }
+        if pipes.done.recv_timeout(20_000_000) is .Ok(d) { g.take(move d) }
+        g.acts()
+    }
+}
+
+priv fn Stage.take(mut g: Stage, move d: Done) {
+    g.in_flight -= 1
+    // A poll that found nothing changes nothing, and neither does a save, so they draw no frames.
+    let calm = d.ticket == Ticket.Changes && d.result.events.is_empty() || d.ticket is .Compose { .. } || d.ticket == Ticket.Remember
+    let quiet = calm && d.result.ok && g.app.link is .Online
+    let trouble = g.app.trouble()
+    g.app.apply(move d)
+    if !quiet || g.app.trouble() != trouble { g.dirty = true }
+}
+
+/// What the composer reported: a send, a shortcut, a change of text.
+priv fn Stage.commands(mut g: Stage) needs { Native, Clips } {
+    loop {
+        let c = Native.take_command()
+        if c == 0 { break }
+        g.dirty = true
+        if c >= 100 {
+            if g.keys.get_view(c - 100) is .Some(k) { g.app.act(k.msg.clone()) }
+            continue
+        }
+        match c {
+            1 => { g.read_composer(); g.app.act(if g.placed == EDITOR { action("save") } else { Msg.Send }) }
+            2 => g.app.act(.Escape)
+            3 => g.read_composer()
+            // A file or picture pasted or dropped on a composer.
+            7 => g.take_offer()
+            5 | 6 => {
+                let chat = g.app.authorized_chat
+                g.app.authorized_chat = 0
+                if c == 5 && chat != 0 { g.app.manage("unlock", chat, 0, g.app.authorized_revision, 0) }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn Stage.read_composer(mut g: Stage) needs { Native } {
+    if g.placed == EDITOR { g.app.menu.words = composer_text(EDITOR) }
+    else if g.placed != 0 { g.app.set_draft(g.placed, composer_text(g.placed)) }
+}
+
+priv fn Stage.acts(mut g: Stage) needs { ui.WindowHost, Native, Clips } {
+    let acts = std.mem.take(mut g.app.acts)
+    if !acts.is_empty() { g.dirty = true }
+    for a in move acts {
+        match move a {
+            .Media(name) => if !g.offscreen || name == "playTake" || name == "seekTake" || name == "stopReview" { g.media_action(name) }
+            .Preferences(field) => g.save_preference(field)
+            .AnotherWindow(chat) => {
+                if !g.offscreen && Native.new_window(chat) == 0 { g.app.failure("window") }
+            }
+            .Export { title, data } => {
+                if !g.offscreen && Native.export_file(title, data) == 2 { g.app.failure("storage") }
+            }
+            .Authenticate { chat, revision, lock } => {
+                if lock {
+                    if !g.offscreen && Native.can_unlock() == 1 { g.app.manage("lock", chat, 0, revision, 0) }
+                    else { g.app.failure("auth") }
+                } else if !g.offscreen && Native.authenticate(g.app.tr("Destrancar esta conversa no WhatsBlood", "Unlock this chat in WhatsBlood")) == 1 {
+                    g.app.authorized_chat = chat
+                    g.app.authorized_revision = revision
+                } else { g.app.failure("auth") }
+            }
+            .Insert { chat, text, mode } => {
+                let kind: u64 = match mode { .Paragraph => 0, .Inline => 1, .Append => 2 }
+                if Native.composer_insert(chat, text, kind) == 1 { g.app.set_draft(chat, composer_text(chat)) }
+            }
+            .Write { chat, text } => Native.composer_set(chat, text)
+            .FocusComposer => { if !g.app.find.open { Native.focus_composer(g.app.open) } }
+            .FocusFind => {
+                g.draw()
+                Native.focus_scene()
+                // Changing a name starts in its field.
+                let name = ui.key("root").child("sheet").child("card").child("bodyrename").child("page").child("input").child("field")
+                g.w.input(mut g.app, ui.Input.Focus { id: if g.app.menu.name == "rename" { name } else { find_field_id() } })
+            }
+            .FocusCard(line) => {
+                g.draw()
+                if g.reveal_card(line) { g.dirty = true; g.draw() }
+                Native.focus_scene()
+                g.focus_card(line)
+            }
+            .Copy { text } => { if !g.offscreen { Native.copy(text) } }
+            .Play { from_ms } => {
+                if !g.prepare_voice() { continue }
+                Native.voice_speed(g.app.voice.speed)
+                Native.voice_seek(from_ms)
+                if Native.voice_play() == 0 { g.app.voice.playing = false }
+            }
+            .Pause => {
+                Native.voice_pause()
+                if g.app.voice.message == 0 && !g.app.voice.clip.is_empty() { g.restore_player() }
+            }
+            .Seek { ms } => if g.prepare_voice() { Native.voice_seek(ms) }
+            .Speed(percent) => Native.voice_speed(percent)
+        }
+    }
+    // The keyboard always has somewhere to go: a chosen message, the search field or the composer.
+    let picked = g.app.picked()
+    if picked != 0 && picked != g.picked && Native.composer_focused() == 1 { Native.focus_scene() }
+    let writer = g.app.editor_for()
+    if writer == EDITOR { if Native.composer_focused() == 0 { Native.focus_composer(EDITOR) } }
+    else if writer == 0 { if Native.composer_focused() == 1 { Native.focus_scene() } }
+    else if picked == 0 && !g.app.find.open && Native.composer_focused() == 0 { Native.focus_composer(g.app.open) }
+    g.picked = picked
+}
+
+priv fn Stage.match_system(mut g: Stage) needs { ui.WindowHost, Native } {
+    let dark = Native.system_dark() == 1
+    if dark == g.app.look.dark { return }
+    g.app.look = look_of(g.variant, dark)
+    g.app.look.paper = g.app.look.paper && g.app.prefs.paper
+    let _ = g.sh.set_theme(if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
+    g.style_window()
+    g.dirty = true
+}
+
+/// Finds line breaks for the text about to be drawn, once for each width.
+priv fn Fio.break_shown(mut s: Fio) needs { Native } {
+    let l = s.look
+    if s.main_w() != s.breaks_w || s.breaks.len() > 4000 { s.breaks.clear(); s.breaks_w = s.main_w() }
+    let key: u64 = 0
+    let note = Lines {}
+    if s.proposal() is .Some(p) {
+        if !s.breaks.contains(note_key(p.id)) {
+            key = note_key(p.id)
+            note = break_lines(p.body, note_font().size_pt, s.note_room())
+        }
+    }
+    if key != 0 { s.breaks.insert(key, move note) }
+    let .Some(i) = s.thread_at(s.open) else { return }
+    let at = s.threads[i].list.shown()
+    for row in at.first..std.num.min(at.end, s.threads[i].rows.len()) {
+        let id = s.threads[i].rows[row].id
+        if s.breaks.contains(id) { continue }
+        let voice = s.threads[i].rows[row].kind == "voice"
+        let found = break_lines(s.threads[i].rows[row].body, if voice { said_font(l).size_pt } else { l.body_pt }, s.line_room(s.threads[i].rows[row]))
+        s.breaks.insert(id, move found)
+        if s.shows_file(s.threads[i].rows[row]) && !s.threads[i].rows[row].caption.is_empty() {
+            let words = break_lines(s.threads[i].rows[row].caption, l.body_pt, s.caption_room(s.threads[i].rows[row]))
+            s.breaks.insert(caption_key(id), move words)
+        }
+    }
+}
+
+/// Lays out until row heights settle, then shows one frame.
+priv fn Stage.draw(mut g: Stage) needs { ui.WindowHost, Native } {
+    g.locate_menu()
+    if g.dirty { g.w.invalidate() }
+    g.dirty = false
+    let last: ui.engine.FrameKind = .Idle
+    for _ in 0..6 {
+        g.app.fit_side()
+        g.app.dress()
+        g.app.break_shown()
+        let kind = g.w.step_host(g.app, mut g.sh)
+        if !(kind is .Idle) { last = kind }
+        if !g.fit_lists() { break }
+        g.w.invalidate()
+    }
+    let moving = g.w.wants_frame()
+    if last is .Idle { return }
+    g.frames += 1
+    let _ = if g.offscreen { g.sh.present_offscreen(mut g.w, last, moving) } else { g.sh.present(mut g.w, last, moving) }
+}
+
+/// Gives each list its real viewport and row heights. True when anything moved.
+priv fn Stage.fit_lists(mut g: Stage) -> bool needs { Native } {
+    let moved = false
+    let (vw, vh) = (g.w.slab.v.vw, g.w.slab.v.vh)
+    if vw != g.app.w || vh != g.app.h { g.app.w = vw; g.app.h = vh; moved = true }
+    if fit_list(g.w, mut g.app.side, chats_id()) { moved = true }
+    if fit_list(g.w, mut g.app.find.list, hits_id()) { moved = true }
+    if g.app.menu.modal() && g.fit_indicator() { moved = true }
+    if g.app.thread_at(g.app.open) is .Some(i) {
+        if fit_list(g.w, mut g.app.threads[i].list, log_id()) { g.app.threads[i].settle(); moved = true }
+    }
+    if g.w.surface(COMPOSER_SLOT) is .Some(p) {
+        let writer = g.app.editor_for()
+        let tall = Native.composer_height(if writer == EDITOR { writer } else { g.app.open }, p.rect.w.to_f64()).to_f32()
+        if tall != g.app.composer_h { g.app.composer_h = tall; moved = true }
+    }
+    moved
+}
+
+priv fn fit_list(w: ui.Scene<Msg>, mut list: ui.VList, id: ui.Id) -> bool {
+    let .Some(node) = w.slab.v.decl.find(id) else { return false }
+    let moved = false
+    if w.rect_of(id) is .Some(r) {
+        let view = ui.engine.units(r.h)
+        if view != list.view { list.view = view; moved = true }
+    }
+    if list.measured(w.slab.v.decl, w.slab.laid, node) { moved = true }
+    moved
+}
+
+priv fn Stage.place(mut g: Stage) needs { Native } {
+    let chat = g.app.editor_for()
+    let hint = if chat == EDITOR && g.app.menu.name == "file" { g.app.tr("Adicionar legenda", "Add a caption") }
+        else if chat == EDITOR { g.app.tr("Editar mensagem", "Edit message") } else { g.app.hint() }
+    // Words that were being edited don't outlive the sheet.
+    if g.placed == EDITOR && chat != EDITOR { Native.composer_set(EDITOR, "") }
+    if g.w.surface(COMPOSER_SLOT) is .Some(p) {
+        Native.composer_place(chat, p.rect.x.to_f64(), p.rect.y.to_f64(), p.rect.w.to_f64(), p.rect.h.to_f64(), hint)
+        if g.placed == 0 && chat != 0 && g.picked == 0 && !g.app.find.open && Native.composer_focused() == 0 {
+            Native.focus_composer(chat)
+        }
+        g.placed = chat
+    } else {
+        Native.composer_place(0, 0.0, 0.0, 0.0, 0.0, "")
+        g.placed = 0
+    }
+}
+
+/// How long to wait for input: a frame while something moves, otherwise until the next poll.
+pub fn Stage.pace(g: Stage) -> u64 {
+    if g.app.voice.playing || g.app.media.recording || g.app.media.take.playing || !g.app.media.take.joining.is_empty() || g.app.storage.waiting(g.app.ms) || g.app.thumbs.waiting > 0 { 33 }
+    else if g.dirty || g.w.wants_frame_now() { 0 }
+    else if g.app.active { 150 } else { 500 }
+}
+
+/// Runs turns until every request is answered and nothing is left to draw. False after `limit_ms`.
+pub fn Stage.settle(mut g: Stage, pipes: Pipes, limit_ms: u64) -> bool needs { ui.WindowHost, Native, Clips } {
+    let start = std.perf.now_ns()
+    let calm: u64 = 0
+    while calm < 2 {
+        if std.perf.now_ns() - start > limit_ms * 1_000_000 { return false }
+        let _ = g.turn(pipes, 5)
+        if g.in_flight == 0 && g.app.jobs.is_empty() && !g.dirty && g.app.thumbs.waiting == 0 { calm += 1 } else { calm = 0 }
+    }
+    true
+}
+
+/// Runs turns, reading storage as the live window does, until its page has its figures, says why not
+/// or is gone. False after `limit_ms`.
+pub fn Stage.settle_storage(mut g: Stage, pipes: Pipes, limit_ms: u64) -> bool needs { ui.WindowHost, Native, Clips, Disk } {
+    let start = std.perf.now_ns()
+    loop {
+        let _ = g.turn(pipes, 5)
+        g.tend_storage(pipes)
+        let known = !g.app.menu.storage() || g.app.storage.ready || !g.app.storage.error.is_empty()
+        if known && !g.app.storage.busy() && g.in_flight == 0 && g.app.jobs.is_empty() && !g.dirty { return true }
+        if std.perf.now_ns() - start > limit_ms * 1_000_000 { return false }
+    }
+}
+
+pub fn Stage.write_png(g: Stage, path: str) -> bool needs { ui.WindowHost, Native } {
+    let size = g.sh.pixel_size()
+    if size.w == 0 { return false }
+    let px: Vec<u8> = Vec.filled(size.w.to_u64() * size.h.to_u64() * 4, 0)
+    let n = g.sh.read_pixels(mut px)
+    if n != px.len() { return false }
+    Native.write_png(px, size.w.to_u64(), size.h.to_u64(), (size.w.to_f32() / g.app.w).to_f64(), path) == 1
+}
+
+priv fn read_preferences() -> Option<Preferences> needs { Native } {
+    if Native.settings_stamp()==0 { return .Some(Preferences {}) }
+    let buf: Vec<u8> = Vec.filled(65536, 0)
+    let n = Native.settings_load(mut buf)
+    if n == 0 || n > buf.len() { return .None }
+    decode_preferences(buf[0..n])
+}
+
+priv fn Stage.refresh_preferences(mut g: Stage, force: bool) needs { Native, ui.WindowHost } {
+    let stamp = Native.settings_stamp()
+    if !force && stamp == g.prefs_stamp { return }
+    g.prefs_stamp = stamp
+    g.app.prefs = g.saved_prefs.accept(read_preferences())
+    g.appearance()
+}
+
+priv fn Stage.save_preference(mut g: Stage, field: str) needs { Native, ui.WindowHost } {
+    if g.offscreen && !g.prefs_probe { g.appearance(); return }
+    if Native.settings_lock() != 1 { g.refresh_preferences(true); g.app.failure("busy"); return }
+    let .Some(latest) = read_preferences() else {
+        Native.settings_unlock()
+        g.app.prefs = g.saved_prefs.accept(.None)
+        g.appearance()
+        g.app.failure("preferences")
+        return
+    }
+    latest.update_field(field,g.app.prefs)
+    let saved = Native.settings_save(std.json.encode(latest)) == 1
+    Native.settings_unlock()
+    if !saved { g.refresh_preferences(true); g.app.failure("storage"); return }
+    if field.starts_with("theme") { g.theme_override = "" }
+    if field.starts_with("language") { g.language_override = "" }
+    g.refresh_preferences(true)
+}
+
+priv fn Stage.appearance(mut g: Stage) needs { Native, ui.WindowHost } {
+    if !g.theme_override.is_empty() { g.app.prefs.theme = g.theme_override.clone() }
+    if !g.language_override.is_empty() { g.app.prefs.language = g.language_override.clone() }
+    let p = g.app.prefs.clone()
+    g.follow_system = p.theme == "system" && !g.offscreen
+    let dark = p.theme == "dark" || p.theme == "system" && Native.system_dark() == 1
+    g.app.pt = p.language == "pt" || p.language == "system" && Native.pt_br() == 1
+    g.app.look = look_of(g.variant, dark)
+    g.app.look.paper = g.app.look.paper && p.paper
+    let _ = g.sh.set_theme(if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
+    Native.spelling(if p.spell { 1 } else { 0 })
+    Native.media_options(if p.downloads { 1 } else { 0 },if p.gifs { 1 } else { 0 })
+    g.style_window()
+    g.dirty = true
+}
+
+priv fn Stage.update_badge(mut g: Stage) needs { Native } {
+    if g.app.secondary { return }
+    let count = if g.app.prefs.badges { g.app.dock_count(g.app.prefs.alerts) } else { 0 }
+    let sound = g.app.notices.take_ring(g.app.ms)
+    if sound || g.badge != count {
+        g.badge = count
+        Native.badge(count, if sound { 1 } else { 0 })
+    }
+}

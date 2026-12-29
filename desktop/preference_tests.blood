@@ -1,0 +1,81 @@
+namespace desktop
+
+priv fn found_pref(s: Fio, term: str, where: str) -> bool {
+    for row in s.settings_matches(term) { if row.key==where { return true } }
+    false
+}
+
+test "settings can find nested pages without performing the action it found" {
+    let s = Fio.new(look_of(1,false))
+    s.pt = true
+    s.act(action("settings"))
+    assert found_pref(s,"AGENTES","privacy")
+    assert found_pref(s,"  APARÊNCIA ","appearance")
+    assert found_pref(s,"baixar","chats")
+    assert found_pref(s,"animacoes","animations")
+    assert found_pref(s,"Parede","chatWall")
+    assert found_pref(s,"balão","chatBubble")
+    assert found_pref(s,"bloqueados","blocked")
+    assert found_pref(s,"salvar em downloads","chats")
+    assert found_pref(s,"apagar todas","chats")
+    assert found_pref(s,"escura","display")
+    assert found_pref(s,"som","notifications")
+    assert !found_pref(s,"apagar todas","deleteAll")
+    assert !found_pref(s,"apagar todas","clearAll")
+    s.pt=false
+    assert found_pref(s,"DARK","display")
+    assert found_pref(s,"Save to Downloads","chats")
+    assert found_pref(s,"delete all","chats")
+    assert found_pref(s,"wallpaper","chatWall")
+    assert found_pref(s,"sound","notifications")
+    assert found_pref(s,"GIF","animations")
+    assert s.menu.name=="settings" && s.jobs.is_empty()
+}
+
+test "downloads and GIF controls change only the requested preference across windows" {
+    let s = Fio.new(look_of(1,false))
+    s.act(action("settings"))
+    s.act(action("chats"))
+    s.acts.clear()
+    assert !s.prefs.downloads && s.prefs.gifs
+    s.act(action("downloads"))
+    assert s.menu.name=="chats" && s.prefs.downloads
+    assert s.acts.len()==1 && s.acts[0] is .Preferences(first) && first=="downloads"
+    let current = Preferences { theme:"light", language:"pt" }
+    current.update_field("downloads",s.prefs)
+    current.downloads=false
+    for name in ["back","appearance","animations"] { s.act(action(name)) }
+    s.acts.clear()
+    s.act(action("gifs"))
+    assert s.menu.name=="animations" && !s.prefs.gifs
+    assert s.acts.len()==1 && s.acts[0] is .Preferences(next) && next=="gifs"
+    current.update_field("gifs",s.prefs)
+    let json = std.json.encode(current)
+    let saved = std.json.decode_bytes<Preferences>(std.bytes.of_str(json)) ?? Preferences {}
+    assert !saved.gifs && !saved.downloads && saved.theme=="light" && saved.language=="pt"
+    let old = std.json.decode_bytes<Preferences>(std.bytes.of_str("{\"theme\":\"dark\"}")) ?? Preferences {}
+    assert old.gifs && !old.downloads && old.theme=="dark"
+}
+
+test "a damaged document cannot turn read receipts or previews back on" {
+    let saved = PreferenceCache {}
+    let initial = saved.accept(.None)
+    assert !initial.read && !initial.previews && !initial.badges && !initial.spell
+    assert !initial.alerts.direct && !initial.alerts.group
+    let normal = saved.accept(.Some(Preferences {}))
+    assert normal.read && normal.previews && normal.alerts.direct
+    let edited = saved.accept(.Some(Preferences { name:"Alice", read:false, previews:false, downloads:false }))
+    edited.downloads = true
+    edited.read = true
+    assert edited.read && edited.downloads
+    let restored = saved.accept(.None)
+    assert restored.name == "Alice" && !restored.read && !restored.previews && !restored.downloads
+}
+
+test "an unreadable preferences document is distinct from a new archive" {
+    for doc in ["", "null", "[]", "{", "{\"read\":\"no\"}", "{\"language\":\"broken\"}", "{\"theme\":\"unknown\"}"] {
+        assert decode_preferences(std.bytes.of_str(doc)) is .None
+    }
+    let old = decode_preferences(std.bytes.of_str("{\"spell\":false,\"theme\":\"dark\"}"))
+    assert old is .Some(p) && !p.spell && p.theme == "dark" && p.language == "system"
+}

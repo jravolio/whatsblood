@@ -1,0 +1,451 @@
+/// Reactions, edits, pins and replies, as this window and others make them. Shares its helpers with
+/// `model_tests.blood` and `history_tests.blood`.
+namespace desktop
+
+priv const NOW: i64 = 1_798_440_100
+
+/// `mid_history` with a clock and an archive to write to. Message 150 is the person's own, and 160
+/// answers 120.
+priv fn talking() -> Fio {
+    let s = mid_history()
+    s.now = NOW
+    s.link = .Online
+    s.threads[0].rows[140] = row(150, 1, "see you at eight", true)
+    s.threads[0].rows[150] = quoting(160, 120, "m120")
+    s
+}
+
+priv fn quoting(id: u64, target: u64, quote: str) -> WireMessage {
+    WireMessage { reply_to: target, quote: quote.clone(), quote_sender: if quote.is_empty() { "" } else { "Marina Costa" }, ..row(id, 1, "m$id", false) }
+}
+
+/// What the archive holds after `edit` ran over the rows this window started with.
+priv fn archive(edit: |mut WireMessage| -> ()) -> Vec<WireMessage> {
+    let out = talking().threads[0].rows.clone()
+    for i in 0..out.len() { edit(mut out[i]) }
+    out
+}
+
+/// The last change asked of the archive.
+priv fn last_change(s: Fio) -> WireRequest {
+    let found = WireRequest { op: "none" }
+    for j in s.jobs { if j.request.op == "manage" { found = j.request.clone() } }
+    found
+}
+
+priv fn changed_as(mut s: Fio, id: u64, edit: Change, move r: WireResult) { answer(mut s, .Manage { chat: 1, message: id, edit }, move r) }
+
+test "each change to a message goes out once, for its own message" {
+    for (command, id, body, until, edit) in [
+        ("react", 120u64, "👍", 0u64, Change.Mark), ("react", 120, "", 0, Change.Mark), ("edit", 150, "at nine", 0, Change.Edit),
+        ("pinMessage", 120, "", 1_798_526_500, Change.Mark), ("unpinMessage", 120, "", 0, Change.Mark), ("rename", 0, "Marina", 0, Change.Rename),
+    ] {
+        let s = talking()
+        s.message_change(command, 1, id, 5, body, until)
+        let r = last_change(s)
+        assert r.action == command && r.chat == 1 && r.id == id && r.revision == 5 && r.body == body && r.until == until && r.store == "archive"
+        assert s.jobs[0].ticket == Ticket.Manage { chat: 1, message: id, edit } && s.pending_change
+    }
+}
+
+test "only the named changes pass, and never while another is out or nothing is connected" {
+    let s = talking()
+    for command in ["delete", "clear", "lock", "send", ""] { s.message_change(command, 1, 120, 5, "", 0) }
+    assert s.jobs.is_empty() && !s.menu.up()
+    s.message_change("react", 1, 120, 5, "👍", 0)
+    s.message_change("react", 1, 121, 5, "👍", 0)
+    assert asked(s, "manage") == 1 && s.menu.name == "info"
+    let t = talking()
+    t.link = .Offline
+    t.message_change("react", 1, 120, 5, "👍", 0)
+    assert asked(t, "manage") == 0 && t.menu.name == "info"
+}
+
+test "an arrival since the menu opened does not refuse a change" {
+    let s = talking()
+    s.chats[0].revision = 9
+    s.message_change("react", 1, 120, 5, "👍", 0)
+    assert last_change(s).revision == 9
+}
+
+test "an edit goes without the space around it" {
+    let s = talking()
+    s.message_change("edit", 1, 150, 5, "  at nine\n", 0)
+    assert last_change(s).body == "at nine"
+}
+
+test "a reaction or a pin reads one message again and moves nothing" {
+    let s = talking()
+    let top = at(s, 100)
+    s.message_change("react", 1, 120, 5, "👍", 0)
+    s.jobs.clear()
+    changed_as(mut s, 120, .Mark, WireResult { revision: 5, ..good() })
+    assert serve_pages(mut s, archive({ mut m => if m.id == 120 { m.reaction = "👍" } }), 5) == 1
+    assert s.threads[0].rows[110].reaction == "👍" && s.threads[0].rows[111].reaction == ""
+    assert s.threads[0].rows.len() == 200 && at(s, 100) == top && !s.threads[0].stick
+}
+
+test "an edit reads the message and those that quote it, and forgets where its lines broke" {
+    let s = talking()
+    let top = at(s, 100)
+    for id in [120u64, 121, 160] { s.breaks.insert(id, Lines { wide: 10.0, ends: [4] }) }
+    s.threads[0].proposals = [proposed(7, 5)]
+    changed_as(mut s, 120, .Edit, WireResult { revision: 6, ..good() })
+    let left = archive({ mut m =>
+        if m.id == 120 { m.body = "é"; m.edited_at = 77 }
+        if m.id == 160 { m.quote = "é" }
+    })
+    assert serve_pages(mut s, left, 6) == 2
+    let t = s.threads[0].rows.clone()
+    assert t[110].body == "é" && t[110].edited_at == 77 && t[150].quote == "é"
+    assert !s.breaks.contains(120) && s.breaks.contains(121) && s.breaks.contains(160)
+    assert at(s, 100) == top && s.threads[0].proposals.is_empty()
+    // The person has seen the chat as it now stands, so a reply can go.
+    assert s.threads[0].revision == 6
+}
+
+test "rows read afresh never keep the breaks of their old words" {
+    for ticket in [Ticket.Latest { chat: 1 }, Ticket.Around { chat: 1, target: 120 }] {
+        let s = talking()
+        s.breaks.insert(120, Lines { wide: 10.0, ends: [4] })
+        answer(mut s, ticket, WireResult { messages: [row(120, 1, "é", false)], revision: 6, ..good() })
+        assert !s.breaks.contains(120)
+    }
+}
+
+test "this window's own edit or deletion is not compared again when the log tells of it" {
+    for edit in [Change.Edit, Change.Drop] {
+        let s = talking()
+        s.message_change("edit", 1, 150, 5, "at nine", 0)
+        changed_as(mut s, 150, edit, WireResult { revision: 6, ..good() })
+        s.find.open = true
+        s.jobs.clear()
+        answer(mut s, .Changes, erased(1, 6))
+        assert asked(s, "messages") == 0 && s.find.open
+        // The next one is someone else's.
+        answer(mut s, .Changes, erased(2, 7))
+        assert asked(s, "messages") == 1 && !s.find.open
+    }
+}
+
+test "an edit that changed nothing does not hide another window's deletion" {
+    let s = talking()
+    s.chats[0].revision = 6
+    s.message_change("edit", 1, 150, 6, "see you at eight", 0)
+    changed_as(mut s, 150, .Edit, WireResult { revision: 6, ..good() })
+    s.jobs.clear()
+    answer(mut s, .Changes, erased(1, 6))
+    assert asked(s, "messages") == 1
+}
+
+test "another window's reactions, edits, pins and quotes appear without moving the view" {
+    let s = talking()
+    let top = at(s, 100)
+    s.breaks.insert(130, Lines { wide: 10.0, ends: [4] })
+    answer(mut s, .Changes, erased(1, 6))
+    let _ = serve_pages(mut s, archive({ mut m =>
+        if m.id == 15 { m.reaction = "🎉" }
+        if m.id == 120 { m.pinned_until = 1_798_526_500 }
+        if m.id == 130 { m.body = "new words"; m.edited_at = 9 }
+        if m.id == 160 { m.quote = ""; m.quote_sender = "" }
+    }), 6)
+    let t = s.threads[0].rows.clone()
+    assert t[5].reaction == "🎉" && t[110].pinned_until == 1_798_526_500 && t[120].body == "new words" && t[120].edited_at == 9
+    assert t[150].reply_to == 120 && t[150].quote == "" && t[150].quote_sender == ""
+    assert !s.breaks.contains(130) && t.len() == 200 && at(s, 100) == top
+}
+
+test "a change of looks in another window leaves search, menus and suggestions alone" {
+    let s = talking()
+    answer(mut s, .Changes, erased(1, 5))
+    let _ = serve_pages(mut s, archive({ _ => }), 5)
+    s.find.open = true
+    s.menu = Panel { name: "messageInfo", chat: 1, id: 120 }
+    s.threads[0].proposals = [proposed(7, 5)]
+    answer(mut s, .Changes, erased(2, 5))
+    assert s.find.open && s.menu.up() && s.threads[0].proposals.len() == 1 && asked(s, "messages") == 1
+    answer(mut s, .Changes, erased(3, 6))
+    assert !s.find.open && !s.menu.up() && s.threads[0].proposals.is_empty()
+}
+
+test "the first change ever logged in a chat is judged by the list this window started from" {
+    for (revision, closes) in [(1u64, false), (2, true)] {
+        let s = at_home()
+        s.find.open = true
+        answer(mut s, .Changes, erased(1, revision))
+        assert s.find.open != closes
+    }
+}
+
+test "a burst of changes is compared once, and again only for what came during it" {
+    let s = talking()
+    answer(mut s, .Changes, WireResult { seq: 3, store: "archive", events: [WireEvent { seq, chat: 1, kind: "read", target: ERASED, revision: 5 } for seq in 1u64..4], ..good() })
+    assert asked(s, "messages") == 1
+    answer(mut s, .Changes, erased(4, 5))
+    assert asked(s, "messages") == 1
+    let _ = serve_pages(mut s, archive({ _ => }), 5)
+    answer(mut s, .Changes, WireResult { seq: 4, store: "archive", ..good() })
+    assert asked(s, "messages") == 1
+}
+
+test "a refused change says why, and keeps the words being edited" {
+    let s = talking()
+    changed_as(mut s, 120, .Mark, WireResult { error: "pin_limit" })
+    assert s.menu.name == "info" && !s.menu.detail.is_empty()
+    for code in ["edit_expired", "not_editable", "stale", "offline", "bad_body"] {
+        let t = talking()
+        // Any panel with a field stands in for the editor.
+        t.menu = Panel { name: "about", chat: 1, id: 150, revision: 5 }
+        t.menu.field.set("at nine")
+        changed_as(mut t, 150, .Edit, WireResult { error: code.clone() })
+        assert t.menu.name == "about" && t.menu.field.value == "at nine" && t.menu.detail == t.reason(code)
+    }
+    let t = talking()
+    t.menu = Panel { name: "about", chat: 1, id: 150, revision: 5 }
+    changed_as(mut t, 150, .Edit, WireResult { revision: 6, ..good() })
+    assert !t.menu.up()
+}
+
+test "an editor stays open through other changes, warns of a rival edit, and closes with its message" {
+    let s = talking()
+    s.menu = Panel { name: "about", chat: 1, id: 150 }
+    s.menu.field.set("at nine")
+    answer(mut s, .Changes, erased(1, 6))
+    assert s.menu.up()
+    let _ = serve_pages(mut s, archive({ mut m => if m.id == 130 { m.body = "x" } }), 6)
+    assert s.menu.up() && s.menu.detail.is_empty()
+    answer(mut s, .Changes, erased(2, 7))
+    let _ = serve_pages(mut s, archive({ mut m => if m.id == 150 { m.body = "at ten" } }), 7)
+    assert s.menu.field.value == "at nine" && !s.menu.detail.is_empty()
+    answer(mut s, .Changes, erased(3, 8))
+    let _ = serve_pages(mut s, without([150]), 8)
+    assert !s.menu.up()
+}
+
+test "an open search runs again after an edit here, keeping what it shows until then" {
+    let s = talking()
+    s.find.open = true
+    s.find.field.set("eight")
+    s.find.hits = [row(150, 1, "see you at eight", true)]
+    changed_as(mut s, 150, .Edit, WireResult { revision: 6, ..good() })
+    assert s.find.open && s.find.hits.len() == 1 && asked(s, "search") == 1
+    answer(mut s, .Find { gen: s.find.gen, more: false }, good())
+    assert s.find.hits.is_empty()
+}
+
+// Pins
+
+priv fn pinned(id: u64, until: u64) -> WireMessage { WireMessage { pinned_until: until, ..row(id, 1, "m$id", false) } }
+
+test "the pinned list is asked for by chat, and renewed in place" {
+    let s = talking()
+    s.menu = Panel { name: "pinsHere", chat: 1 }
+    s.collect(false)
+    let r = s.jobs[0].request.clone()
+    assert r.op == "pins" && r.chat == 1
+    answer(mut s, .Collect { gen: s.collection.gen }, WireResult { messages: rows(20, 22, 1), ..good() })
+    s.jobs.clear()
+    answer(mut s, .Changes, erased(1, 1))
+    assert s.menu.up() && s.collection.items.len() == 2 && asked(s, "pins") == 2
+    answer(mut s, .Collect { gen: s.collection.gen }, WireResult { messages: rows(20, 21, 1), ..good() })
+    assert [m.id for m in s.collection.items] == [20]
+}
+
+test "a chat knows its pins until they expire, and drops them when it is hidden" {
+    let s = talking()
+    answer(mut s, .Pins { chat: 1 }, WireResult { messages: [pinned(3, 1_798_440_200), pinned(2, 1_798_440_101)], ..good() })
+    assert [m.id for m in s.pins_of(1)] == [3, 2] && s.pins_of(2).is_empty()
+    s.now = NOW + 1
+    assert [m.id for m in s.pins_of(1)] == [3]
+    let left = [c.clone() for c in s.chats if c.id != 1]
+    answer(mut s, .Chats, WireResult { chats: left, ..good() })
+    assert s.pins_of(1).is_empty()
+}
+
+test "opening a chat, pinning, and any change in it ask for its pins" {
+    let s = talking()
+    s.show(2)
+    assert asked(s, "pins") == 1
+    s.jobs.clear()
+    changed_as(mut s, 120, .Mark, WireResult { revision: 5, ..good() })
+    assert asked(s, "pins") == 1
+    s.jobs.clear()
+    answer(mut s, .Changes, erased(1, 6))
+    assert asked(s, "pins") == 1
+}
+
+test "a message shows as pinned, and can be edited, only for as long as the archive allows" {
+    let s = talking()
+    let m = row(150, 1, "mine", true)
+    let at = m.ts
+    for (until, pinned) in [(0u64, false), (NOW.to_u64() - 1, false), (NOW.to_u64(), false), (NOW.to_u64() + 1, true)] {
+        assert s.is_pinned(WireMessage { pinned_until: until, ..m.clone() }) == pinned
+    }
+    for (now, open) in [(at, true), (at + 900, true), (at + 901, false)] {
+        s.now = now.to_i64()
+        assert s.can_edit(m) == open
+    }
+    s.now = at.to_i64()
+    assert !s.can_edit(WireMessage { mine: false, ..m.clone() })
+    assert !s.can_edit(WireMessage { kind: "voice", ..m.clone() })
+    assert !s.can_edit(WireMessage { attachment: "k", ..m.clone() })
+    s.chats[0].blocked = true
+    assert !s.can_edit(m)
+}
+
+// Replies
+
+priv fn reply_of(s: Fio, chat: u64) -> str { if s.replying(chat) is .Some(m) { m.body.clone() } else { "" } }
+
+/// `talking` with "ok" typed in answer to 120, and Return pressed.
+priv fn replied() -> Fio {
+    let s = talking()
+    s.begin_reply(1, 120)
+    s.set_draft(1, "ok")
+    s.act(.Send)
+    s
+}
+
+test "a reply goes with the person's own message, once" {
+    let s = replied()
+    assert s.jobs[0].request.op == "send" && s.jobs[0].request.reply_to == 120 && s.jobs[0].request.body == "ok"
+    assert s.reply_id(1) == 120
+    answer(mut s, .Send { chat: 1 }, WireResult { id: 210, revision: 6, ..good() })
+    assert s.reply_id(1) == 0 && s.replying(1) is .None
+    s.jobs.clear()
+    s.set_draft(1, "and this")
+    s.act(.Send)
+    assert s.jobs[0].request.reply_to == 0
+}
+
+test "a reply belongs to its chat and stays there for the session" {
+    let s = talking()
+    s.begin_reply(1, 120)
+    s.show(2)
+    assert s.replying(2) is .None && reply_of(s, 1) == "m120"
+    s.show(1)
+    assert reply_of(s, 1) == "m120"
+    // Reading elsewhere in the chat replaces the rows, not the reply.
+    answer(mut s, .Around { chat: 1, target: 12 }, WireResult { messages: rows(10, 14, 1), revision: 5, ..good() })
+    assert reply_of(s, 1) == "m120" && s.reply_id(1) == 120
+}
+
+test "suggestions and other requests never carry a reply" {
+    let s = talking()
+    s.begin_reply(1, 120)
+    s.threads[0].proposals = [proposed(7, 5)]
+    s.act(.ProposalSend)
+    s.message_change("react", 1, 120, 5, "👍", 0)
+    for j in s.jobs { assert j.request.reply_to == 0 }
+    answer(mut s, .Approve { chat: 1, id: 7 }, WireResult { id: 210, revision: 6, ..good() })
+    assert s.reply_id(1) == 120
+}
+
+test "what a reply answers has to be on screen, in that chat, and open to messages" {
+    let s = talking()
+    s.begin_reply(1, 9999)
+    s.begin_reply(2, 120)
+    s.begin_reply(3, 120)
+    assert s.replying(1) is .None && s.replying(2) is .None && s.replying(3) is .None
+    s.chats[0].blocked = true
+    s.begin_reply(1, 120)
+    assert s.replying(1) is .None && s.menu.name == "info"
+}
+
+test "a refused or lost send keeps the reply, unless what it answered is gone" {
+    for (error, kept) in [("stale", 120u64), ("offline", 120), ("busy", 120), ("reply_gone", 0)] {
+        let s = replied()
+        answer(mut s, .Send { chat: 1 }, WireResult { error: error.clone() })
+        assert s.reply_id(1) == kept && s.draft(1) == "ok" && !s.threads[0].notice.is_empty()
+    }
+}
+
+test "a send whose answer was lost is only matched by the same reply" {
+    for (target, left) in [(120u64, 0u64), (0, 120)] {
+        let s = replied()
+        answer(mut s, .Send { chat: 1 }, WireResult { error: "offline" })
+        let found = WireMessage { reply_to: target, ..row(210, 1, "ok", true) }
+        answer(mut s, .Newer { chat: 1, after: 209 }, WireResult { messages: [found], revision: 6, ..good() })
+        assert s.reply_id(1) == left && s.draft(1).is_empty() == (left == 0)
+    }
+}
+
+test "a reply chosen while the last one is on its way is kept" {
+    let s = replied()
+    s.begin_reply(1, 121)
+    answer(mut s, .Send { chat: 1 }, WireResult { id: 210, revision: 6, ..good() })
+    assert s.reply_id(1) == 121
+}
+
+test "a reply follows edits to what it answers and goes with it, loaded or not" {
+    for loaded in [true, false] {
+        for (gone, words) in [(false, "new words"), (true, "")] {
+            let s = talking()
+            s.begin_reply(1, 120)
+            if !loaded {
+                answer(mut s, .Around { chat: 1, target: 12 }, WireResult { messages: rows(10, 14, 1), revision: 5, ..good() })
+                s.jobs.clear()
+            }
+            answer(mut s, .Changes, erased(1, 6))
+            let left = if gone { without([120]) } else { archive({ mut m => if m.id == 120 { m.body = "new words" } }) }
+            let _ = serve_pages(mut s, left, 6)
+            assert reply_of(s, 1) == words && s.reply_id(1) == (if gone { 0 } else { 120 })
+            // Nothing goes out without the quote before the person has been told.
+            assert s.threads[0].notice == (if gone { s.reply_gone() } else { "" })
+            s.begin_reply(1, s.threads[0].rows[0].id)
+            assert s.threads[0].notice.is_empty()
+        }
+    }
+}
+
+test "deleting a message here ends the reply to it and empties what quotes it" {
+    let s = talking()
+    s.begin_reply(1, 120)
+    drop_here(mut s, 120, 6)
+    assert s.replying(1) is .None
+    let m = s.threads[0].rows[s.threads[0].row_of(160) ?? 0].clone()
+    assert m.reply_to == 120 && m.quote == "" && m.quote_sender == ""
+}
+
+test "clearing, locking and Escape end a reply" {
+    let s = talking()
+    s.begin_reply(1, 120)
+    changed_as(mut s, 0, .Clear, WireResult { revision: 6, ..good() })
+    assert s.replying(1) is .None
+    let t = talking()
+    t.begin_reply(1, 120)
+    let sealed = t.chats.clone()
+    sealed[0].restricted = true
+    sealed[0].locked = true
+    answer(mut t, .Chats, WireResult { chats: sealed, ..good() })
+    assert t.replying(1) is .None && t.reply_id(1) == 0
+    let u = talking()
+    u.begin_reply(1, 120)
+    u.act(.Escape)
+    assert u.replying(1) is .None && !u.threads[0].stick
+    u.begin_reply(1, 120)
+    u.cancel_reply(1)
+    assert u.reply_id(1) == 0
+}
+
+test "an attachment ends the reply it carried, and stays to be sent without one that is gone" {
+    for (error, kept, target) in [("", 0u64, 0u64), ("reply_gone", 0, 0), ("busy", 120, 120), ("offline", 120, 120)] {
+        let s = talking()
+        s.begin_reply(1, 120)
+        s.menu = Panel { name: "file", chat: 1 }
+        s.media.clip = Clip { key: "0123456789abcdef0123456789abcdef", title: "a.pdf" }
+        s.media.reply_to = 120
+        answer(mut s, .Attach { chat: 1 }, WireResult { ok: error.is_empty(), error: error.clone(), revision: 6 })
+        assert s.reply_id(1) == kept && s.media.reply_to == target && s.media.clip.key.is_empty() == error.is_empty()
+        if error == "reply_gone" { assert s.menu.detail == s.reply_gone() }
+    }
+}
+
+test "ending one reply leaves a later one" {
+    let s = talking()
+    s.begin_reply(1, 121)
+    s.end_reply(1, 120)
+    assert s.reply_id(1) == 121
+    s.end_reply(1, 121)
+    assert s.reply_id(1) == 0
+}

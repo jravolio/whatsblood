@@ -1,0 +1,327 @@
+/// Archiving, clearing and deleting every chat at once.
+namespace fiod
+
+/// A chat's revision as the app lists it.
+fn rev(s: Store, chat: u64) -> u64 needs { SqliteSys, std.sys.Stdio } fails { std.json.Bad } {
+    let rows = std.json.Cursor.new(ask(s, .App, r#"{"op":"directory"}"#)).field("chats")?
+    while rows.next_elem()? is .Some(row) {
+        if row.field("id")?.as_u64()? == chat { return row.field("revision")?.as_u64()? }
+    }
+    0
+}
+
+/// `manage` on `chat` as it stands, which has to work.
+fn now_do(s: Store, action: str, chat: u64, fields: str) needs { SqliteSys, std.sys.Stdio, std.test.Asserts } fails { std.json.Bad } {
+    let got = act(s, action, chat, rev(s, chat)?, fields)
+    std.test.assert_eq(action, got.starts_with("{\"ok\":true"), true)
+}
+
+fn preview(s: Store, action: str) -> str needs { SqliteSys, std.sys.Stdio } { own(s, "{\"op\":\"previewAll\",\"action\":\"$action\"}") }
+
+fn token(s: Store, action: str) -> str needs { SqliteSys, std.sys.Stdio } fails { std.json.Bad } {
+    std.json.Cursor.new(preview(s, action)).field("token")?.as_str()?
+}
+
+fn confirm(s: Store, action: str, token: str, fields: str) -> str needs { SqliteSys, std.sys.Stdio } {
+    own(s, "{\"op\":\"manageAll\",\"action\":\"$action\",\"token\":\"$token\"$fields}")
+}
+
+/// The counts both replies share.
+fn affected(chats: u64, messages: u64, stars: u64, drafts: u64) -> str {
+    "\"affected_chats\":$chats,\"affected_messages\":$messages,\"affected_stars\":$stars,\"affected_drafts\":$drafts"
+}
+
+const GOING: str = ",\"discard_drafts\":true"
+
+/// One chat of every sort: 1 in use, 2 archived, blocked and unread, 3 restricted by the archive,
+/// 4 empty, 5 locked with one of everything inside, 6 deleted.
+fn lively(s: Store) needs { SqliteSys, std.sys.Stdio, std.test.Asserts } fails { std.json.Bad } {
+    for title in ["Cofre", "Antiga"] { let _ = own(s, "{\"op\":\"create\",\"action\":\"direct\",\"body\":\"$title\"}") }
+    for line in [
+        r#"{"op":"send","chat":5,"revision":1,"body":"segredo www.cofre.example"}"#, r#"{"op":"send","chat":6,"revision":1,"body":"passado"}"#,
+        r#"{"op":"send","chat":1,"revision":1,"body":"resposta","reply_to":1}"#,
+        r#"{"op":"compose","chat":1,"body":"half a thought"}"#, r#"{"op":"compose","chat":5,"body":"half a secret"}"#,
+        r#"{"op":"draft","chat":1,"revision":2,"agent":"Research","body":"Shall we?","key":"k1"}"#,
+        r#"{"op":"draft","chat":2,"revision":1,"agent":"Research","body":"Bakery at ten?","key":"k2"}"#,
+        r#"{"op":"draft","chat":5,"revision":2,"agent":"Research","body":"Open it?","key":"k5"}"#,
+        r#"{"op":"remember","chat":1}"#,
+    ] { std.test.assert_eq(line, own(s, line).starts_with("{\"ok\":true"), true) }
+    now_do(s, "star", 1, ",\"id\":4")?
+    now_do(s, "star", 2, ",\"id\":7")?
+    now_do(s, "star", 5, ",\"id\":8")?
+    now_do(s, "pinMessage", 1, ",\"id\":1,\"until\":9000")?
+    now_do(s, "pinMessage", 5, ",\"id\":8,\"until\":9000")?
+    now_do(s, "react", 1, ",\"id\":4,\"body\":\"👍\"")?
+    now_do(s, "favorite", 1, "")?
+    now_do(s, "unread", 2, "")?
+    now_do(s, "archive", 2, "")?
+    now_do(s, "block", 2, "")?
+    now_do(s, "delete", 6, "")?
+    now_do(s, "lock", 5, "")?
+}
+
+/// Everything either socket will say about the archive.
+fn world(s: Store) -> str needs { SqliteSys, std.sys.Stdio } {
+    let out: str = ""
+    for surface in [Surface.App, Surface.Agent] {
+        for line in [
+            r#"{"op":"status"}"#, r#"{"op":"chats","all":true}"#, r#"{"op":"changes"}"#, r#"{"op":"directory"}"#, r#"{"op":"resume"}"#, r#"{"op":"stars"}"#, r#"{"op":"media"}"#,
+            r#"{"op":"pins"}"#, r#"{"op":"starredMessages"}"#, r#"{"op":"sharedMedia"}"#, r#"{"op":"pinnedMessages"}"#, r#"{"op":"search","query":"aurora"}"#,
+            r#"{"op":"search","query":"segredo"}"#, r#"{"op":"search","query":"bakery"}"#, r#"{"op":"proposal","agent":"Research","key":"k1"}"#,
+            r#"{"op":"proposal","agent":"Research","key":"k2"}"#, r#"{"op":"proposal","agent":"Research","key":"k5"}"#,
+        ] { out.push("$line ${ask(s, surface, line)}\n") }
+        for chat in 1..7 {
+            out.push("${ask(s, surface, "{\"op\":\"messages\",\"chat\":$chat}")}\n")
+            out.push("${ask(s, surface, "{\"op\":\"drafts\",\"chat\":$chat}")}\n")
+        }
+    }
+    out
+}
+
+/// Unlocks chat 5 of a `lively` archive and says what is missing from it, or from the restricted one.
+fn unlocked(s: Store) -> str needs { SqliteSys, std.sys.Stdio, std.test.Asserts } fails { std.json.Bad } {
+    now_do(s, "unlock", 5, "")?
+    let missing: str = ""
+    for (line, held) in [
+        (r#"{"op":"messages","chat":5}"#, r#""body":"segredo www.cofre.example","kind":"text","ts":5000,"mine":true,"duration":0,"title":"Cofre","sent_at":"1970-01-01T01:23:20Z","starred":true,"pinned_until":9000}"#),
+        (r#"{"op":"resume"}"#, r#"{"chat":5,"body":"half a secret","revision":1}"#),
+        (r#"{"op":"directory"}"#, r#"{"id":3,"title":"Private","kind":"direct","unread":0,"restricted":true,"has_gap":false,"revision":1,"#),
+    ] { if !ask(s, .App, line).contains(held) { missing.push(line) } }
+    missing
+}
+
+test "an action on every chat is that action on each, for every reader" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        s.close()
+        for (action, chats, editor, counts) in [
+            ("archive", [1u64, 4, 0], "", affected(2, 0, 0, 0)), ("clear", [1, 2, 0], ",\"editor_revision\":1", affected(2, 6, 2, 1)),
+            ("delete", [1, 2, 4], ",\"editor_revision\":1", affected(3, 6, 2, 1)),
+        ] {
+            let one = tiny(dir.join("one-$action.sqlite")?)?
+            let all = tiny(dir.join("all-$action.sqlite")?)?
+            lively(one)?
+            lively(all)?
+            let before = world(all)
+            std.test.assert_eq("twins", world(one), before)
+            let seen = preview(all, action)
+            std.test.assert_eq(action, seen.contains(counts), true)
+            std.test.assert_eq("a preview changes nothing", world(all), before)
+            for chat in chats { if chat != 0 { now_do(one, action, chat, editor)? } }
+            let done = confirm(all, action, token(all, action)?, GOING)
+            std.test.assert_eq(action, done, "{\"ok\":true,$counts,\"seq\":${events(all)?}}")
+            std.test.assert_eq(action, world(all), world(one))
+            for back in [unlocked(one)?, unlocked(all)?] { std.test.assert_eq(action, back, "") }
+            std.test.assert_eq("unlocked", world(all), world(one))
+            one.close()
+            all.close()
+        }
+        let s = Store.open(path)?
+        s.close()
+    }
+}
+
+test "anything a person does after the preview makes them look again" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        lively(s)?
+        for line in [
+            r#"{"op":"incoming","chat":1,"sender":"Marina Costa","body":"one more"}"#, r#"{"op":"send","chat":1,"revision":REV,"body":"and one"}"#,
+            r#"{"op":"manage","action":"star","chat":1,"revision":REV,"id":1}"#, r#"{"op":"manage","action":"unstar","chat":1,"revision":REV,"id":1}"#,
+            r#"{"op":"manage","action":"react","chat":1,"revision":REV,"id":1,"body":"🎉"}"#, r#"{"op":"manage","action":"unpinMessage","chat":1,"revision":REV,"id":1}"#,
+            r#"{"op":"manage","action":"deleteMessage","chat":1,"revision":REV,"id":6}"#, r#"{"op":"manage","action":"rename","chat":1,"revision":REV,"body":"Marina"}"#,
+            r#"{"op":"manage","action":"pin","chat":1,"revision":REV}"#, r#"{"op":"manage","action":"archive","chat":1,"revision":REV}"#,
+            r#"{"op":"manage","action":"mute","chat":1,"revision":REV,"until":9000}"#, r#"{"op":"manage","action":"lock","chat":1,"revision":REV}"#,
+            r#"{"op":"manage","action":"unlock","chat":1,"revision":REV}"#, r#"{"op":"create","action":"group","body":"Nova"}"#,
+            r#"{"op":"createPoll","chat":1,"revision":REV,"body":"Onde?","options":["a","b"],"key":"0123456789abcdef0123456789abcdef"}"#,
+            r#"{"op":"manage","action":"vote","chat":1,"revision":REV,"id":13,"choices":[1]}"#,
+            r#"{"op":"manage","action":"clear","chat":1,"revision":REV,"editor_revision":1}"#, r#"{"op":"manage","action":"delete","chat":1,"revision":REV}"#,
+        ] {
+            let old = [("archive", token(s, "archive")?), ("clear", token(s, "clear")?), ("delete", token(s, "delete")?)]
+            let revision = rev(s, 1)?
+            let did = own(s, line.replace("REV", "$revision"))
+            std.test.assert_eq("$line $did", did.starts_with("{\"ok\":true"), true)
+            let after = world(s)
+            for (action, token) in old { std.test.assert_eq(line, confirm(s, action, token, GOING), refused("stale")) }
+            std.test.assert_eq(line, world(s), after)
+        }
+        s.close()
+    }
+}
+
+test "an agent, or only reading, cannot hold up a confirmation" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        lively(s)?
+        now_do(s, "unblock", 2, "")?
+        let old = [("archive", token(s, "archive")?), ("clear", token(s, "clear")?), ("delete", token(s, "delete")?)]
+        let revision = rev(s, 1)?
+        for line in [
+            "{\"op\":\"draft\",\"chat\":1,\"revision\":$revision,\"agent\":\"Research\",\"body\":\"Or never?\"}", "{\"op\":\"draft\",\"chat\":4,\"revision\":1,\"agent\":\"Research\",\"body\":\"Hello?\"}",
+            r#"{"op":"dismiss","id":4}"#, r#"{"op":"read","chat":2}"#, r#"{"op":"remember","chat":2}"#,
+        ] { std.test.assert_eq(line, own(s, line).starts_with("{\"ok\":true"), true) }
+        for (action, was) in old { std.test.assert_eq(action, token(s, action)?, was) }
+        let (_, clear) = old[1]
+        // The empty chat an agent wrote to since is cleared of that too.
+        assert confirm(s, "clear", clear, GOING).contains(affected(3, 6, 2, 1))
+        assert ask(s, .App, r#"{"op":"drafts","chat":4}"#) == r#"{"ok":true,"drafts":[]}"#
+        s.close()
+    }
+}
+
+test "unsent text goes only when its writer agreed to lose that version" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        lively(s)?
+        let before = world(s)
+        for action in ["clear", "delete"] {
+            let agreed = token(s, action)?
+            for fields in ["", ",\"discard_drafts\":false"] { assert confirm(s, action, agreed, fields) == refused("draft") }
+        }
+        assert world(s) == before
+        let (clear, archive) = (token(s, "clear")?, token(s, "archive")?)
+        assert own(s, r#"{"op":"compose","chat":1,"revision":1,"body":"half a thought more"}"#) == at(2)
+        assert confirm(s, "clear", clear, GOING) == refused("stale")
+        // Two edits that cancel out in number and count are still two edits.
+        let clear = token(s, "clear")?
+        assert own(s, r#"{"op":"compose","chat":1,"revision":2,"body":""}"#) == at(3)
+        assert own(s, r#"{"op":"compose","chat":4,"body":"x"}"#) == at(1)
+        assert preview(s, "clear").contains(affected(3, 6, 2, 1))
+        assert confirm(s, "clear", clear, GOING) == refused("stale")
+        // Archiving keeps what was typed, so it neither counts it nor waits for it.
+        assert token(s, "archive")? == archive
+        assert confirm(s, "archive", archive, "").contains(affected(2, 0, 0, 0))
+        assert ask(s, .App, r#"{"op":"resume"}"#).contains(r#"{"chat":4,"body":"x","revision":1}"#)
+        assert confirm(s, "clear", token(s, "clear")?, GOING).contains(affected(3, 6, 2, 1))
+        let left = ask(s, .App, r#"{"op":"resume"}"#)
+        assert left.contains(r#"{"chat":1,"body":"","revision":3},{"chat":4,"body":"","revision":2}"#)
+        // A window that still shows the old text cannot bring it back unasked.
+        assert own(s, r#"{"op":"compose","chat":4,"revision":1,"body":"xy"}"#) == refused("stale")
+        // Only a locked chat holds unsent text now, and that is not for this to mention.
+        now_do(s, "unarchive", 1, "")?
+        assert preview(s, "delete").contains(affected(3, 0, 0, 0))
+        assert confirm(s, "delete", token(s, "delete")?, "").contains(affected(3, 0, 0, 0))
+        s.close()
+    }
+}
+
+test "a confirmation counts once, however often it is sent" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        lively(s)?
+        let (clear, archive) = (token(s, "clear")?, token(s, "archive")?)
+        // Two windows looked at the same thing.
+        assert token(s, "clear")? == clear
+        let first = confirm(s, "clear", clear, GOING)
+        assert first.contains(affected(2, 6, 2, 1))
+        assert confirm(s, "clear", clear, "") == first
+        for action in ["archive", "delete"] { assert confirm(s, action, clear, GOING) == refused("stale") }
+        assert confirm(s, "archive", archive, GOING) == refused("stale")
+        assert own(s, "{\"op\":\"send\",\"chat\":1,\"revision\":${rev(s, 1)?},\"body\":\"afterwards\"}").starts_with("{\"ok\":true")
+        s.close()
+        let s = Store.open(path)?
+        let before = world(s)
+        assert confirm(s, "clear", clear, GOING) == first
+        assert world(s) == before && before.contains("afterwards")
+        // Undone by hand, an old confirmation does not do it again.
+        let archive = token(s, "archive")?
+        let first = confirm(s, "archive", archive, "")
+        now_do(s, "unarchive", 1, "")?
+        let before = world(s)
+        assert confirm(s, "archive", archive, "") == first && world(s) == before
+        s.close()
+    }
+}
+
+test "a chat that cannot be changed leaves every chat as it was" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        lively(s)?
+        let before = world(s)
+        let old = [("archive", token(s, "archive")?), ("clear", token(s, "clear")?), ("delete", token(s, "delete")?)]
+        for trigger in [
+            "INSERT ON events WHEN new.chat IN (2, 4)", "INSERT ON fiod_sweeps", "UPDATE OF revision ON chats WHEN new.id=2 AND (SELECT max(target) FROM events)>0", "DELETE ON fiod_stars", "UPDATE OF deleted ON messages WHEN new.id=7",
+        ] {
+            poke(path, "CREATE TRIGGER broken BEFORE $trigger BEGIN SELECT RAISE(ABORT, 'no'); END")?
+            std.test.assert_eq(trigger, confirm(s, "clear", token(s, "clear")?, GOING), refused("storage"))
+            if trigger.contains("INSERT") {
+                for (action, token) in old { std.test.assert_eq(trigger, confirm(s, action, token, GOING), refused("storage")) }
+            }
+            poke(path, "DROP TRIGGER broken")?
+            std.test.assert_eq(trigger, world(s), before)
+        }
+        for (action, was) in old { std.test.assert_eq(action, token(s, action)?, was) }
+        assert confirm(s, "delete", token(s, "delete")?, GOING).contains(affected(3, 6, 2, 1))
+        // Chats can start again.
+        assert own(s, r#"{"op":"create","action":"direct","body":"Nova"}"#) == r#"{"ok":true,"chat":7}"#
+        assert ids(ask(s, .Agent, r#"{"op":"chats"}"#), "chats")? == [3, 7]
+        s.close()
+    }
+}
+
+test "nothing to do is done without a trace, and an archive past the directory is done whole" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        lively(s)?
+        for (action, first) in [("clear", affected(2, 6, 2, 1)), ("archive", affected(2, 0, 0, 0)), ("delete", affected(3, 0, 0, 0))] {
+            assert confirm(s, action, token(s, action)?, GOING).contains(first)
+            let before = world(s)
+            assert preview(s, action).contains(affected(0, 0, 0, 0))
+            let again = token(s, action)?
+            for _ in 0..2 { assert confirm(s, action, again, "") == "{\"ok\":true,${affected(0, 0, 0, 0)},\"seq\":${events(s)?}}" }
+            assert world(s) == before
+        }
+        poke(path, "WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i+1 FROM n WHERE i<699) INSERT INTO chats SELECT i, 'Chat '||i, 'direct', 1, 0, 0, 1 FROM n")?
+        poke(path, "INSERT INTO messages SELECT id*10+n.i, id, 'Ana', 'olá', 'text', 2000, 0, 0, 0 FROM chats, (SELECT 0 AS i UNION SELECT 1) n WHERE id>=100")?
+        let seq = events(s)?
+        assert confirm(s, "clear", token(s, "clear")?, "") == "{\"ok\":true,${affected(600, 1200, 0, 0)},\"seq\":${seq + 600}}"
+        assert preview(s, "archive").contains(affected(600, 0, 0, 0))
+        assert confirm(s, "delete", token(s, "delete")?, "").contains(affected(600, 0, 0, 0))
+        assert ids(ask(s, .App, r#"{"op":"directory"}"#), "chats")? == [3, 5]
+        s.close()
+    }
+}
+
+test "an action on every chat needs the app, this archive, a known action and a token" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        lively(s)?
+        let before = world(s)
+        let agreed = token(s, "clear")?
+        for op in ["previewAll", "manageAll"] {
+            let line = "{\"op\":\"$op\",\"store\":\"${s.id}\",\"action\":\"clear\",\"token\":\"$agreed\",\"discard_drafts\":true}"
+            std.test.assert_eq(op, ask(s, .Agent, line), refused("forbidden"))
+            std.test.assert_eq(op, ask(s, .App, line.replace(s.id, "other")), refused("store_changed"))
+            std.test.assert_eq(op, ask(s, .App, line.replace(s.id, "")), refused("store_changed"))
+            for action in ["", "unarchive", "Clear", "lock", "block"] { std.test.assert_eq(action, ask(s, .App, line.replace("\"action\":\"clear\"", "\"action\":\"$action\"")), refused("bad_request")) }
+        }
+        assert confirm(s, "clear", "", GOING) == refused("bad_request")
+        for wrong in ["clear", "clear.", "clear.0.0", "$agreed ", agreed.replace("clear", "delete"), "' OR 1=1 --"] { std.test.assert_eq(wrong, confirm(s, "clear", wrong, GOING), refused("stale")) }
+        assert world(s) == before
+        s.close()
+    }
+}

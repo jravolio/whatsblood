@@ -1,0 +1,31 @@
+# WhatsBlood and WhatsApp for Mac
+
+WhatsBlood is a local prototype with its own sample inbox. The Mac app in Brazilian Portuguese informed the interaction design. WhatsBlood uses its own Blood renderer, generated sample portraits and local SQLite data. The engine has no WhatsApp transport, account credentials or browser session.
+
+## What the owner can do
+
+| Area | Behavior in this checkout | Boundary |
+|---|---|---|
+| Inbox | Use one conversation list, a floating **You** menu and the open chat. Filter by unread, groups, favorites or drafts. Open another chat window. | The sample starts with 64 chats. Some histories have gaps. |
+| Reading | Jump to unread messages, load older pages and follow quotes. A new arrival leaves the reading position alone when scrolled up. | Local read state never updates another app. |
+| Search | Search globally or in one chat. Find accents, filename or caption matches and the supplied transcript. Pick a local calendar day to jump to its earliest message or find the next populated day. | Search covers visible archive data. File contents and new recordings have no automatic transcription or indexing. |
+| Writing | Keep separate drafts, edit and reply, react, star, pin and forward text for review. A suggestion can be inserted, accepted or dismissed. | A send appends to this sample only. Bubble ticks do not establish delivery. |
+| Recording | Tap to record hands-free. Hold to record and release to send locally after a second of audio. Slide left to cancel or up to lock. Pause, listen, resume, seek or discard. | Native capture needs macOS permission. The recorder accepts one second to 15 minutes. Only the fixture voice has a supplied transcript. |
+| Files | Choose a file or paste or drop one item on the composer, review it, add a caption and send locally. Photos, video frames and PDF first pages can appear in review and history. | One item at a time, at most 256 MiB. Files live in a private local folder. Missing copies are marked. There is no upload or download. |
+| Profile | Edit the local profile. Open contact, group or owner pictures, zoom to inspect and drag to pan. | The viewer can show only the pixels saved in the archive or supplied by the sample. An old cropped image has no recoverable outer area. |
+| Settings | Search settings, change language and appearance, configure notifications and previews, and set chat colors and wallpaper. Review storage by file or chat, including missing items. | The storage inventory is read-only. The database is unencrypted. Other processes under the same unrestricted login can access it. |
+| Manage chats | Archive, mute, block or lock locally. Preview bulk archive, clear or delete, then confirm against the current state. | Locked and restricted conversations stay outside bulk changes. Deletion hides records. It does not securely erase files or indexes. |
+| Groups and cards | Create sample conversations, view local groups, make polls and events, vote or respond. | There is no external membership or invitation system. Votes and attendance represent the owner's actions only. |
+| Connected features | Calls, updates, account features and Meta AI explain the offline boundary. | No phone linking, WhatsApp history import, contact sync, presence, real delivery, calls or cloud service. |
+
+## What an agent can do
+
+Use [the agent guide](AGENT.md) and a separate proposal key and watch checkpoint per agent. No screen, accessibility automation or foreground window is needed. A running session supports simultaneous reads while the owner works. A closed app can service a single request through `./wblood --once`.
+
+An agent can read visible messages and attachment descriptions, search, follow changes, inspect pins, stars and shared media, and save a proposed reply. It cannot use the agent CLI to read the owner's unfinished editor, fetch private file keys, approve a proposal, send, select a chat or mark one read. Direct filesystem access and the application socket remain outside this boundary. Use trusted local agents and synthetic data only.
+
+## Platform boundaries
+
+The Linux suite exercises the compiled engine and CLI. The Apple silicon suite also covers the native renderer, AppKit controls, saved preferences, image and audio handling, signing and upgrades. The [verification report](VERIFICATION.md) distinguishes offscreen checks from gestures and hardware that still need a person at a Mac.
+
+There is no basis for a claim about account restrictions. Connecting a personal account would require a separate transport decision and authorization.

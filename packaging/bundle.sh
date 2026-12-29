@@ -1,0 +1,99 @@
+#!/bin/bash
+# Assembles build/WhatsBlood.app from the compiled products next to it. Takes no arguments.
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 022
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+root=$(dirname "$here")
+notices="$root/.tools/blood/toolchains/v0.0.25"
+
+fail() { echo "bundle: $*" >&2; exit 1; }
+build=$(cd "$root/build" 2>/dev/null && pwd -P) || fail "no build folder. Run ./scripts/local binaries seed first."
+app="$build/WhatsBlood.app"
+identifier=$(plutil -extract CFBundleIdentifier raw "$here/Info.plist")
+minimum=$(plutil -extract LSMinimumSystemVersion raw "$here/Info.plist")
+
+for name in FioUI fiod fio seed.sqlite voice.wav; do
+    [ -f "$build/$name" ] && [ ! -L "$build/$name" ] || fail "missing build/$name"
+done
+
+for name in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
+    [ -s "$notices/$name" ] || fail "missing Blood notice $name. Run ./scripts/setup first."
+done
+
+# The app must run on a Mac with nothing else installed.
+for name in FioUI fiod fio; do
+    lipo "$build/$name" -verify_arch arm64 2>/dev/null || fail "$name is not an arm64 executable"
+    foreign=$(otool -L "$build/$name" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)
+    [ -z "$foreign" ] || fail "$name depends on files outside macOS: $foreign"
+    needs=$(vtool -show-build "$build/$name" | awk '$1 == "minos" && !seen++ {print $2}')
+    [ "$(printf '%s\n%s\n' "$needs" "$minimum" | sort -V | tail -1)" = "$minimum" ] ||
+        fail "$name needs macOS $needs. Raise LSMinimumSystemVersion in packaging/Info.plist."
+done
+
+for sidecar in wal shm journal; do
+    [ ! -e "$build/seed.sqlite-$sidecar" ] || fail "seed.sqlite is still open or was not closed cleanly (-$sidecar exists)"
+done
+seed_uri="file:$(printf %s "$build/seed.sqlite" | sed 's/%/%25/g; s/?/%3f/g; s/#/%23/g')?immutable=1"
+[ "$(sqlite3 "$seed_uri" 'PRAGMA quick_check' 2>&1)" = ok ] || fail "seed.sqlite fails its integrity check"
+tables=$(sqlite3 "$seed_uri" "SELECT count(*) FROM sqlite_schema WHERE name IN ('chats','messages','message_fts','drafts','events')")
+[ "$tables" = 5 ] || fail "seed.sqlite does not match docs/CONTRACT.md"
+# An engine writes a permanent identity on first open. Shipping one would make every copy of the
+# app claim to be the same archive.
+[ "$(sqlite3 "$seed_uri" "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'fiod*'")" = 0 ] ||
+    fail "seed.sqlite has been opened by an engine. Rebuild it from fixtures/."
+[ "$(sqlite3 "$seed_uri" 'SELECT count(*) FROM messages')" = 100000 ] || fail "seed.sqlite must hold 100000 messages"
+[ "$(sqlite3 "$seed_uri" 'SELECT (SELECT count(*) FROM events) + (SELECT count(*) FROM drafts)')" = 0 ] ||
+    fail "seed.sqlite has been used. Rebuild it from fixtures/."
+[ "$(head -c 4 "$build/voice.wav")" = RIFF ] || fail "voice.wav is not a WAV file"
+
+if [ -e "$app" ] || [ -L "$app" ]; then
+    [ ! -L "$app" ] && [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)" = "$identifier" ] ||
+        fail "build/WhatsBlood.app exists and was not made by this script"
+    ! pgrep -f -- "^$(printf %s "$app/Contents/" | sed 's/[][\.*^$+?(){}|]/\\&/g')" >/dev/null || fail "quit WhatsBlood before rebuilding it"
+fi
+
+stage=$(mktemp -d "$build/.bundle.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+contents="$stage/WhatsBlood.app/Contents"
+mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources/Notices"
+
+for program in launcher supervisor; do
+    clang -std=c17 -O2 -Wall -Wextra -Wshadow -Werror -fstack-protector-strong -arch arm64 \
+        "-mmacosx-version-min=$minimum" "$here/src/$program.c" "$here/src/common.c" "$here/src/endpoints.c" \
+        -framework CoreFoundation -Wl,-dead_strip_dylibs -o "$stage/$program"
+done
+install -m 755 "$stage/launcher" "$contents/MacOS/WhatsBlood"
+install -m 755 "$build/FioUI" "$contents/MacOS/FioUI"
+install -m 755 "$stage/supervisor" "$contents/Helpers/fio-supervisor"
+install -m 755 "$build/fiod" "$contents/Helpers/fiod"
+install -m 755 "$build/fio" "$contents/Helpers/fio"
+install -m 644 "$build/seed.sqlite" "$build/voice.wav" "$contents/Resources/"
+install -m 644 "$here/icon/Fio.icns" "$here/icon/FioDark.icns" "$here/icon/Assets.car" "$contents/Resources/"
+install -m 644 "$here/art/Contacts.png" "$contents/Resources/"
+install -m 644 "$notices/LICENSE" "$notices/THIRD-PARTY-NOTICES.md" "$notices/UNICODE-LICENSE.txt" "$contents/Resources/Notices/"
+install -m 644 "$here/Info.plist" "$contents/Info.plist"
+printf 'APPL????' > "$contents/PkgInfo"
+xattr -cr "$stage/WhatsBlood.app"
+
+# Ad hoc only. "-" never touches a keychain or a paid identity.
+sign() {
+    local output
+    output=$(codesign --force --sign - --timestamp=none --options runtime "$@" 2>&1) || fail "signing failed: $output"
+}
+sign --identifier "$identifier.engine" "$contents/Helpers/fiod"
+sign --identifier "$identifier.cli" "$contents/Helpers/fio"
+sign --identifier "$identifier.supervisor" "$contents/Helpers/fio-supervisor"
+# The launcher becomes FioUI with exec, so the running app must keep the bundle's identity.
+sign --entitlements "$here/AudioInput.plist" --identifier "$identifier" "$contents/MacOS/FioUI"
+sign --entitlements "$here/AudioInput.plist" "$stage/WhatsBlood.app"
+codesign --verify --strict --deep "$stage/WhatsBlood.app" || fail "the signature does not verify"
+[[ "$(codesign -dv "$stage/WhatsBlood.app" 2>&1)" == *"Signature=adhoc"* ]] || fail "expected an ad hoc signature"
+
+[ ! -e "$app" ] || mv "$app" "$stage/previous.app"
+if ! mv "$stage/WhatsBlood.app" "$app"; then
+    [ ! -e "$stage/previous.app" ] || mv "$stage/previous.app" "$app"
+    fail "could not move the new app into place"
+fi
+echo "Built $app ($(du -sh "$app" | cut -f1 | tr -d ' '), ad hoc signed)"

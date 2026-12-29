@@ -1,0 +1,20 @@
+#!/bin/sh
+# Explicit human action only. Attach to a session or start the full application.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+app="$root/build/WhatsBlood.app/Contents"
+if [ "$#" -gt 1 ]; then echo "usage: scripts/window [1|2|3|4]" >&2; exit 64; fi
+if [ "$#" -eq 1 ]; then
+    case "$1" in
+        1|2|3|4) export FIO_VARIANT="$1" ;;
+        *) echo "Choose 1, 2, 3 or 4." >&2; exit 64 ;;
+    esac
+fi
+export FIO_SOCKET="${FIO_SOCKET:-/tmp/fio-demo-$(id -u)/ipc}"
+if [ -S "$FIO_SOCKET" ] && "$app/Helpers/fio" status >/dev/null 2>&1; then
+    # A one-shot query can finish between the status request and the attach.
+    # The normal launcher waits for that query to finish releasing its locks.
+    "$app/MacOS/WhatsBlood" --attach && exit 0 || code=$?
+    if [ "$code" -ne 69 ]; then exit "$code"; fi
+fi
+exec "$app/MacOS/WhatsBlood"

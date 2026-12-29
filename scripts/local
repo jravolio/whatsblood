@@ -1,0 +1,8 @@
+#!/bin/sh
+# Keep Mac-specific builds on the Mac and use the user's workload scheduler when present.
+set -eu
+cd "$(dirname "$0")/.."
+if [ -x "$HOME/.claude/bin/slot" ]; then
+    exec env SLOT_LOCAL=1 "$HOME/.claude/bin/slot" cpu -- make "$@"
+fi
+exec make "$@"

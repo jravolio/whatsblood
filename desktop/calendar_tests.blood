@@ -1,0 +1,425 @@
+/// Going to a day: the bounds asked for, what each answer means, and where the calendar can go.
+/// Shares its helpers with `cards_tests.blood`.
+namespace desktop
+
+/// 28 December 2026 is `TODAY`, a Monday. The clock and the calendar are in UTC unless a test says so.
+priv fn looking() -> (Fio, Calendar) {
+    let s = planning()
+    let c = Calendar {}
+    c.show(s, 1)
+    (s, c)
+}
+
+/// São Paulo in 2018: the clocks went back at midnight on 18 February and forward at midnight on 4 November.
+priv fn in_sao_paulo() -> Fio {
+    let s = planning()
+    s.zone = [ZoneStep { from: std.i64.MIN, offset: -7200 }, ZoneStep { from: 1518919200, offset: -10800 }, ZoneStep { from: 1541300400, offset: -7200 }]
+    s
+}
+
+/// The question in `w`: its step's place in `DayStep`, and the request. 9 when there is none.
+priv fn question(move w: DayWant) -> (u64, WireRequest) {
+    match move w {
+        .Ask { step, request } => (match step { .Here => 0, .Later => 1, .When => 2 }, move request)
+        _ => (9, WireRequest { op: "none" })
+    }
+}
+
+priv fn goes(w: DayWant) -> u64 { if w is .Go(id) { id } else { 0 } }
+
+priv fn found_first(first: u64) -> WireResult { WireResult { ok: true, first } }
+
+test "a search by date sends its bounds and reads the first message" {
+    assert wire_encode(WireRequest { op: "search", chat: 1, since: 86400, until: 172800, limit: 1 }).to_str()? == "{\"op\":\"search\",\"until\":172800,\"chat\":1,\"since\":86400,\"limit\":1}\n"
+    assert wire_encode(WireRequest { op: "search", query: "a" }).to_str()? == "{\"op\":\"search\",\"query\":\"a\"}\n"
+    let line = std.bytes.Bytes.new()
+    line.push_str("{\"ok\":true,\"messages\":[],\"has_more\":false,\"first\":4503}")
+    assert wire_decode(line).first == 4503
+    let none = std.bytes.Bytes.new()
+    none.push_str("{\"ok\":true,\"messages\":[],\"has_more\":false}")
+    assert wire_decode(none).ok && wire_decode(none).first == 0
+}
+
+test "a day asks for exactly its own time" {
+    let (s, c) = looking()
+    let (step, r) = question(c.press(s, "dayPick", 20810))
+    assert step == 0 && r.op == "search" && r.query.is_empty() && r.chat == 1 && r.limit == 1
+    assert r.since == 20810 * 86400 && r.until == 20811 * 86400
+    assert c.at == 20810 && c.found == DayFound.Asking
+}
+
+test "days follow the clock when it changes at midnight" {
+    let s = in_sao_paulo()
+    // 17 February has 25 hours. 4 November starts at one o'clock and has 23.
+    let february: i64 = 17579
+    assert s.day_start(february) == 1518832800 && s.day_start(february + 1) == 1518922800
+    let november: i64 = 17839
+    assert s.day_start(november) == 1541300400 && s.day_start(november + 1) == 1541383200
+    assert s.day_start(november) - s.day_start(november - 1) == 86400
+    // Every start is the first second of its own day.
+    for day in 17500i64..17900 {
+        let at = s.day_start(day)
+        assert day_of(s.local(at)) == day && day_of(s.local(at - 1)) == day - 1
+    }
+}
+
+test "only days from 2009 until today can be picked" {
+    let (s, c) = looking()
+    for day in [0u64, 14244, 20816, 40000] {
+        assert question(c.press(s, "dayPick", day)).0 == 9
+        assert c.at == TODAY && c.found == DayFound.Unasked
+    }
+    assert question(c.press(s, "dayPick", 14245)).0 == 0
+    assert question(c.press(s, "dayToday", 0)).1.since == TODAY.to_u64() * 86400
+    c.shut()
+    assert question(c.press(s, "dayPick", 20810)).0 == 9
+}
+
+test "a day with messages goes to its first" {
+    let (s, c) = looking()
+    let _ = c.press(s, "dayPick", 20810)
+    assert goes(c.answer(s, .Here, found_first(77))) == 77
+    assert c.found == DayFound.Here && c.at == 20810 && c.next == 0
+}
+
+test "an empty day stays put and offers the next one with messages" {
+    let (s, c) = looking()
+    let _ = c.press(s, "dayPick", 20800)
+    let (step, later) = question(c.answer(s, .Here, found_first(0)))
+    assert step == 1 && later.since == 20801 * 86400 && later.until == 0 && later.chat == 1 && later.query.is_empty()
+    assert c.found == DayFound.Empty && c.next == 0
+    let (last, when) = question(c.answer(s, .Later, found_first(90)))
+    assert last == 2 && when.op == "messages" && when.chat == 1 && when.before == 91 && when.limit == 1
+    let m = row(90, 1, "oi", false)
+    m.ts = 20803 * 86400 + 300
+    assert question(c.answer(s, .When, WireResult { ok: true, messages: [move m] })).0 == 9
+    assert c.found == DayFound.Empty && c.next == 20803 && c.at == 20800
+    // The offer is a day like any other.
+    assert question(c.press(s, "dayPick", 20803)).1.since == 20803 * 86400
+    assert c.next == 0 && c.found == DayFound.Asking
+}
+
+test "a day after the last message says so, and a failure can be tried again" {
+    let (s, c) = looking()
+    let _ = c.press(s, "dayToday", 0)
+    let _ = c.answer(s, .Here, found_first(0))
+    assert question(c.answer(s, .Later, found_first(0))).0 == 9 && c.found == DayFound.Last
+    let _ = c.press(s, "dayPick", 20800)
+    let lost = WireResult { error: "offline" }
+    assert question(c.answer(s, .Here, lost)).0 == 9 && c.found == DayFound.Failed
+    assert question(c.press(s, "dayEnter", 0)).1.since == 20800 * 86400 && c.found == DayFound.Asking
+    // What is known about the day outlives a failure to look past it.
+    let _ = c.answer(s, .Here, found_first(0))
+    let _ = c.answer(s, .Later, lost)
+    assert c.found == DayFound.Empty && c.next == 0
+}
+
+test "moving on forgets what was asked" {
+    let (s, c) = looking()
+    for (name, id) in [("dayAcross", 0u64), ("dayDown", 0), ("dayTurn", 0), ("dayPick", 20700), ("dayMonth", 24310)] {
+        let _ = c.press(s, "dayPick", 20802)
+        let _ = c.answer(s, .Here, found_first(0))
+        c.next = 20803
+        let gen = c.gen
+        let _ = c.press(s, name, id)
+        assert c.gen > gen && c.next == 0 && c.found != DayFound.Empty
+    }
+    let gen = c.gen
+    c.shut()
+    assert c.gen > gen && !c.open
+}
+
+test "arrow keys move by a day and a week and stop at today" {
+    let (s, c) = looking()
+    let _ = c.press(s, "dayAcross", 1)
+    let _ = c.press(s, "dayDown", 1)
+    assert c.at == TODAY
+    let _ = c.press(s, "dayAcross", 0)
+    let _ = c.press(s, "dayDown", 0)
+    assert c.at == TODAY - 8
+    let _ = c.press(s, "dayDown", 1)
+    let _ = c.press(s, "dayDown", 1)
+    assert c.at == TODAY
+    c.at = 14245
+    let _ = c.press(s, "dayAcross", 0)
+    assert c.at == 14245
+}
+
+test "months keep the day, or end on their last" {
+    let (s, c) = looking()
+    let _ = c.press(s, "dayTurn", 1)
+    assert c.at == TODAY
+    let _ = c.press(s, "dayTurn", 0)
+    assert s.say_month(month_of(c.at)) == "November 2026" && civil(c.at).day == 28
+    let _ = c.press(s, "dayPick", first_of(month_of(TODAY) - 1).to_u64() - 1)
+    assert civil(c.at).day == 31 && civil(c.at).month == 10
+    let _ = c.press(s, "dayTurn", 1)
+    assert civil(c.at).day == 30 && civil(c.at).month == 11
+    // December goes on after today, so the same day of it may not have come yet.
+    let _ = c.press(s, "dayTurn", 1)
+    assert c.at == TODAY
+    for _ in 0..400 { let _ = c.press(s, "dayTurn", 0) }
+    assert c.at == 14245 || civil(c.at).year == 2009 && civil(c.at).month == 1
+}
+
+test "the year shows its months and gives one back" {
+    let (s, c) = looking()
+    let _ = c.press(s, "dayYear", 0)
+    assert c.year
+    for _ in 0..4 { let _ = c.press(s, "dayTurn", 0) }
+    assert c.year && civil(c.at).year == 2022 && civil(c.at).month == 12
+    let _ = c.press(s, "dayDown", 0)
+    let _ = c.press(s, "dayAcross", 0)
+    assert civil(c.at).month == 8 && c.year
+    // Return goes into the month. It doesn't pick a day nobody has seen.
+    assert question(c.press(s, "dayEnter", 0)).0 == 9 && !c.year
+    let _ = c.press(s, "dayYear", 0)
+    let _ = c.press(s, "dayMonth", 2024 * 12 + 1)
+    assert !c.year && civil(c.at).year == 2024 && civil(c.at).month == 2 && civil(c.at).day == 28
+}
+
+test "it opens on today, then where it was left" {
+    let (s, c) = looking()
+    assert c.at == TODAY && c.open
+    let _ = c.press(s, "dayPick", 20700)
+    c.shut()
+    c.show(s, 1)
+    assert c.at == 20700 && c.found == DayFound.Unasked
+    c.shut()
+    c.show(s, 2)
+    assert c.at == TODAY && c.chat == 2
+}
+
+test "dates are written out in both languages" {
+    let s = planning()
+    assert s.long_date(TODAY) == "Monday, 28 December 2026" && s.short_date(TODAY) == "28 Dec 2026"
+    s.pt = true
+    assert s.long_date(TODAY) == "segunda-feira, 28 de dezembro de 2026" && s.short_date(TODAY) == "28 dez. 2026"
+}
+
+test "a month has as many weeks as it touches" {
+    // February 2026 starts on a Sunday, and August 2026 on a Saturday.
+    assert weeks_in(2026 * 12 + 1) == 4 && weeks_in(2026 * 12 + 7) == 6 && weeks_in(2026 * 12 + 11) == 5
+}
+
+// In the window
+
+/// Chat 1 open, its search open on its own words and results, and a reply half written.
+priv fn searching_here() -> Fio {
+    let s = planning()
+    s.set_draft(1, "half a thought")
+    s.act(.FindHere)
+    s.find.field.set("aurora")
+    s.find.hits = [row(40, 1, "aurora", false), row(30, 1, "café aurora", false)]
+    s.jobs.clear()
+    s.acts.clear()
+    s
+}
+
+/// The calendar's last question, and nothing else asked.
+priv fn day_asked(s: Fio) -> Job {
+    let found = Job { ticket: .Chats, request: WireRequest { op: "none" } }
+    for j in s.jobs { if j.ticket is .Day { .. } { found = Job { ticket: j.ticket, request: j.request.clone() } } }
+    found
+}
+
+priv fn picks(mut s: Fio, day: i64) -> Ticket {
+    s.jobs.clear()
+    press(mut s, "dayPick", day.to_u64())
+    day_asked(s).ticket
+}
+
+test "the date button is only in a search of one chat" {
+    let s = planning()
+    s.act(.FindAnywhere)
+    press(mut s, "days", 0)
+    assert !s.find.day.open && !s.day_allowed()
+    s.act(.FindHere)
+    press(mut s, "days", 0)
+    assert s.find.day.open && s.find.day.chat == 1 && s.find.chat == 1
+    // Everywhere again: no days to go to.
+    s.act(.FindAnywhere)
+    assert !s.find.day.open
+    press(mut s, "dayPick", 20810)
+    assert day_asked(s).request.op == "none"
+}
+
+test "a picked day asks the engine for its own chat and goes to the first message" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    let ticket = picks(mut s, 20810)
+    let r = day_asked(s).request
+    assert r.op == "search" && r.chat == 1 && r.query.is_empty() && r.since == 20810 * 86400 && r.until == 20811 * 86400
+    assert ticket is .Day { chat: 1, step: .Here, .. }
+    answer(mut s, ticket, found_first(77))
+    assert s.picked() == 77 && s.open == 1 && s.find.day.found == DayFound.Here
+    // The calendar stays, so the next day is a key away.
+    assert s.find.open && s.find.day.open
+}
+
+test "only the answer for the last day picked counts" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    let first = picks(mut s, 20800)
+    let second = picks(mut s, 20810)
+    answer(mut s, first, found_first(77))
+    assert s.picked() != 77 && s.find.day.found == DayFound.Asking && s.find.day.at == 20810
+    answer(mut s, second, found_first(88))
+    assert s.picked() == 88
+    // The same day again, after closing: the earlier question is still old.
+    let again = picks(mut s, 20810)
+    press(mut s, "days", 0)
+    press(mut s, "days", 0)
+    answer(mut s, again, found_first(99))
+    assert s.picked() == 88 && s.find.day.found == DayFound.Unasked
+}
+
+test "an answer that comes after switching chats goes nowhere" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    let asked = picks(mut s, 20810)
+    s.act(.StepChat(1))
+    assert s.open != 1 && !s.find.day.open
+    let there = s.open
+    answer(mut s, asked, found_first(77))
+    assert s.open == there && s.find.day.found == DayFound.Unasked
+    // Nor does the next step of an empty day.
+    s.act(.FindHere)
+    press(mut s, "days", 0)
+    let empty = picks(mut s, 20800)
+    answer(mut s, empty, found_first(0))
+    let later = day_asked(s).ticket
+    assert later is .Day { step: .Later, .. }
+    s.act(.StepChat(-1))
+    answer(mut s, later, found_first(90))
+    assert day_asked(s).ticket is .Day { step: .Later, .. }
+}
+
+test "a chat locked meanwhile closes the calendar and takes no answers" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    let asked = picks(mut s, 20810)
+    let chats = s.chats.clone()
+    for i in 0..chats.len() { if chats[i].id == 1 { chats[i].restricted = true; chats[i].locked = true } }
+    answer(mut s, .Chats, WireResult { chats: move chats, ..good() })
+    assert !s.find.day.open && !s.day_allowed()
+    answer(mut s, asked, found_first(77))
+    assert s.picked() != 77
+    press(mut s, "days", 0)
+    press(mut s, "dayToday", 0)
+    assert !s.find.day.open && day_asked(s).request.op == "none"
+}
+
+test "a locked chat has no calendar to open" {
+    let s = planning()
+    s.show(3)
+    s.act(.FindHere)
+    press(mut s, "days", 0)
+    assert !s.find.day.open && !s.day_allowed()
+}
+
+test "Escape goes back to the words and results, and never touches the reply" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    let _ = picks(mut s, 20810)
+    s.act(.Escape)
+    assert s.find.open && !s.find.day.open && s.find.field.value == "aurora" && s.find.hits.len() == 2
+    assert s.draft(1) == "half a thought"
+    for a in s.acts { assert !(a is .Write { .. } || a is .Insert { .. }) }
+    // It opens again where it was left.
+    press(mut s, "days", 0)
+    assert s.find.day.open && s.find.day.at == 20810
+    s.act(.Escape)
+    s.act(.Escape)
+    assert !s.find.open && s.draft(1) == "half a thought"
+}
+
+test "new words bring the results back" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    s.act(.FindEdit(ui.FieldChange { operation: .Type, selection: s.find.field.selection, text: "s" }))
+    assert !s.find.day.open && s.find.open && s.find.field.value != "aurora"
+}
+
+test "the calendar's keys and buttons reach it through the window" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    press(mut s, "dayAcross", 0)
+    press(mut s, "dayDown", 0)
+    assert s.find.day.at == TODAY - 8
+    press(mut s, "dayYear", 0)
+    press(mut s, "dayTurn", 0)
+    assert s.find.day.year && civil(s.find.day.at).year == 2025
+    s.jobs.clear()
+    press(mut s, "dayEnter", 0)
+    assert !s.find.day.year && day_asked(s).request.op == "none"
+    press(mut s, "dayEnter", 0)
+    assert day_asked(s).request.since == s.day_start(s.find.day.at)
+}
+
+test "the page for an old date cannot replace the user's newer selection" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    let early = picks(mut s, 20800)
+    answer(mut s, early, found_first(5))
+    let page = s.jobs[s.jobs.len()-1].ticket
+    assert s.jobs[s.jobs.len()-1].request.op == "messages"
+    let recent = picks(mut s, 20810)
+    answer(mut s, recent, found_first(77))
+    assert s.picked() == 77
+    answer(mut s, page, WireResult { messages: rows(1,6,1), ..good() })
+    assert s.picked() == 77 && s.find.day.at == 20810
+    assert s.threads[0].row_of(77) is .Some(_)
+}
+
+test "deleting a message during a date jump never selects its neighbor" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    let ticket = picks(mut s, 20800)
+    answer(mut s, ticket, found_first(5))
+    let page = s.jobs[s.jobs.len()-1].ticket
+    answer(mut s, page, WireResult { messages: rows(1,5,1), ..good() })
+    assert s.find.day.found == DayFound.Failed && s.threads[0].row_of(77) is .Some(_)
+    let (other, c) = looking()
+    let _ = c.press(other, "dayPick", 20800)
+    let _ = c.answer(other, .Here, found_first(0))
+    let _ = c.answer(other, .Later, found_first(90))
+    let m = row(89, 1, "an earlier message", false)
+    m.ts = 20799 * 86400
+    let _ = c.answer(other, .When, WireResult { ok:true, messages:[move m] })
+    assert c.next == 0
+}
+
+test "a queued day page for a locked chat is retired before the worker can take it" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    let ticket = picks(mut s, 20800)
+    answer(mut s, ticket, found_first(5))
+    let page = s.jobs[s.jobs.len()-1].ticket
+    let chats = s.chats.clone()
+    for i in 0..chats.len() { if chats[i].id == 1 { chats[i].restricted = true; chats[i].locked = true } }
+    answer(mut s, .Chats, WireResult { chats:move chats, ..good() })
+    for j in s.jobs { assert j.request.chat != 1 || (j.request.op != "messages" && j.request.op != "search") }
+    answer(mut s, page, WireResult { messages:rows(1,6,1), ..good() })
+    assert !s.find.day.open && s.thread_at(1) is .None
+}
+
+test "a date outside the loaded page waits for the matching rows" {
+    let s = searching_here()
+    press(mut s, "days", 0)
+    let ticket = picks(mut s, 20800)
+    answer(mut s, ticket, found_first(5))
+    let page = s.jobs[s.jobs.len()-1].ticket
+    assert s.find.day.found == DayFound.Asking && s.picked() != 5
+    answer(mut s, page, WireResult { messages:rows(1,6,1), ..good() })
+    assert s.find.day.found == DayFound.Here && s.picked() == 5 && s.threads[0].row_of(5) is .Some(_)
+}
+
+test "a skipped local date offers the following day without asking for an empty interval" {
+    // A jump across the international date line skips all of 30 December 2011.
+    let (s, c) = looking()
+    s.zone = [ZoneStep { from:std.i64.MIN, offset:-36000 }, ZoneStep { from:1325239200, offset:50400 }]
+    let (step, req) = question(c.press(s, "dayPick", 15338))
+    assert step == 1 && c.found == DayFound.Empty
+    assert req.since == 1325239200 && req.until == 0
+}

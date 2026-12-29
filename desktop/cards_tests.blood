@@ -1,0 +1,503 @@
+/// Writing polls and events, sending them safely and answering them. Shares its helpers with
+/// `model_tests.blood` and `message_actions_tests.blood`.
+namespace desktop
+
+priv const KEY: str = "00112233445566778899aabbccddeeff"
+/// 28 December 2026.
+priv const TODAY: i64 = 20815
+
+/// Chat 1 open, online, at 06:41:40 on `TODAY` in UTC, with a key ready.
+priv fn planning() -> Fio {
+    let s = talking()
+    s.zone = [ZoneStep { from: std.i64.MIN, offset: 0 }]
+    s.cards.spare = KEY.clone()
+    s
+}
+
+priv fn press(mut s: Fio, name: str, id: u64) { s.act(.Menu { name: name.clone(), chat: 0, id }) }
+
+priv fn fill(mut s: Fio, line: u64, text: str) {
+    let .Some(i) = s.writing_card() else { return }
+    if line < s.cards.forms[i].lines.len() { s.cards.forms[i].lines[line].set(text) }
+}
+
+priv fn asking(texts: Vec<str>) -> Fio {
+    let s = planning()
+    s.act(.Menu { name: "poll", chat: 1, id: 0 })
+    while s.cards.forms[0].lines.len() < texts.len() { press(mut s, "cardAdd", 0) }
+    for i in 0..texts.len() { fill(mut s, i, texts[i]) }
+    s
+}
+
+priv fn inviting() -> Fio {
+    let s = planning()
+    s.act(.Menu { name: "event", chat: 1, id: 0 })
+    fill(mut s, TITLE, "Jantar")
+    s
+}
+
+/// The one card asked of the archive, or nothing.
+priv fn asked_card(s: Fio) -> WireRequest {
+    let found = WireRequest { op: "none" }
+    for j in s.jobs { if j.ticket is .Card { .. } { found = j.request.clone() } }
+    found
+}
+
+priv fn cards_asked(s: Fio) -> u64 { asked(s, "createPoll") + asked(s, "createEvent") }
+
+priv fn card_told(mut s: Fio, poll: bool, error: str) { answer(mut s, .Card { chat: 1, poll }, WireResult { ok: error.is_empty(), error: error.clone(), id: 500, revision: 6 }) }
+
+priv fn problem(s: Fio) -> (u64, str) { (s.cards.forms[0].wrong, s.cards.forms[0].problem.clone()) }
+
+/// Message 150 is the person's own event and 151 someone's poll.
+priv fn answering(multiple: bool, choices: Vec<u64>) -> Fio {
+    let s = planning()
+    s.threads[0].rows[140].event = .Some(WireInvite { starts: NOW.to_u64() + 7200, ends: 0, place: "Tasca", details: "", response: "", cancelled: false })
+    s.threads[0].rows[141].poll = .Some(WirePoll { options: ["Tasca", "Café", "Pizza"], multiple, choices: choices.clone() })
+    s
+}
+
+priv fn votes(s: Fio) -> Vec<Vec<u64>> { [j.request.choices.clone() for j in s.jobs if j.request.action == "vote"] }
+
+priv fn held(s: Fio, id: u64) -> Vec<u64> { if s.message(1, id) is .Some(m) { m.chosen() } else { [99] } }
+
+test "a poll goes out once, with its options trimmed and the empty ones left out" {
+    let s = asking([" Onde? ", "Tasca", "  Café ", "", "Pizza"])
+    press(mut s, "cardMultiple", 0)
+    press(mut s, "cardSave", 0)
+    press(mut s, "cardSave", 0)
+    let r = asked_card(s)
+    assert cards_asked(s) == 1 && r.op == "createPoll" && r.body == "Onde?" && r.options == ["Tasca", "Café", "Pizza"]
+    assert r.multiple && r.key == KEY && r.store == "archive" && r.chat == 1 && r.revision == s.cards.forms[0].revision
+    assert s.cards.spare.is_empty() && s.menu.name == "poll"
+    card_told(mut s, true, "")
+    assert s.cards.forms.is_empty() && !s.menu.up() && asked(s, "messages") == 1
+}
+
+test "a poll offers from two to twelve options" {
+    let s = asking(["Onde?", "a", "b"])
+    for _ in 0..20 { press(mut s, "cardAdd", 0) }
+    assert s.cards.forms[0].lines.len() == 13
+    for line in 1..13 { fill(mut s, line, "opção $line") }
+    press(mut s, "cardSave", 0)
+    assert asked_card(s).options.len() == 12
+    let t = asking(["Onde?", "a", "b", "c"])
+    press(mut t, "cardRemove", 1)
+    assert t.cards.forms[0].text(1) == "b" && t.cards.forms[0].text(2) == "c"
+    for id in [0u64, 1, 2, 3, 99] { press(mut t, "cardRemove", id) }
+    assert t.cards.forms[0].lines.len() == 3
+}
+
+/// The line the keyboard was last sent to.
+priv fn focused(s: Fio) -> u64 {
+    let at: u64 = 99
+    for a in s.acts { if a is .FocusCard(line) { at = line } }
+    at
+}
+
+test "Return goes to the next line, and past the last option makes another" {
+    let s = asking(["Onde?", "a", "b"])
+    assert focused(s) == 0
+    for (from, to) in [(0u64, 1u64), (1, 2), (2, 3)] { press(mut s, "cardNext", from); assert focused(s) == to }
+    assert s.cards.forms[0].lines.len() == 4
+    // An empty last option is enough.
+    s.acts.clear()
+    press(mut s, "cardNext", 3)
+    assert s.cards.forms[0].lines.len() == 4 && s.acts.is_empty()
+    press(mut s, "cardRemove", 3)
+    assert focused(s) == 2
+    let t = inviting()
+    press(mut t, "cardNext", DETAILS)
+    assert focused(t) == STARTS
+    press(mut t, "cardNext", STARTS)
+    assert focused(t) == STARTS
+    press(mut t, "cardEnds", 0)
+    press(mut t, "cardNext", STARTS)
+    assert focused(t) == ENDS
+}
+
+test "a poll that is not ready says which line to put right" {
+    for (texts, line) in [
+        ("|a|b", 0u64), ("Onde?||", 1), ("Onde?|a| ", 2), ("Onde?||b", 1),
+        ("Onde?|a|b| a ", 3), ("Onde?|a|${"x".repeat(401)}", 2), ("${"x".repeat(3999)}|a|b", NO_LINE),
+    ] {
+        let s = asking(std.text.split(texts, "|"))
+        press(mut s, "cardSave", 0)
+        let (at, why) = problem(s)
+        assert at == line && !why.is_empty() && cards_asked(s) == 0 && (line == NO_LINE || focused(s) == line)
+        // Typing takes the complaint away.
+        s.act(.CardEdit { line: 0, change: ui.FieldChange { operation: .Type, selection: s.cards.forms[0].lines[0].selection, text: "?" } })
+        let (_, after) = problem(s)
+        assert after.is_empty()
+    }
+    let most = asking(["x".repeat(3998), "a", "b"])
+    press(mut most, "cardSave", 0)
+    assert cards_asked(most) == 1
+    let longest = asking(["Onde?", "x".repeat(400), "b"])
+    press(mut longest, "cardSave", 0)
+    assert cards_asked(longest) == 1
+}
+
+test "an event goes out with its local time, and its end only when it has one" {
+    let s = inviting()
+    assert s.cards.forms[0].first_day == TODAY && s.cards.forms[0].text(STARTS) == "08:00"
+    fill(mut s, PLACE, " Tasca do Zé ")
+    fill(mut s, DETAILS, "Levar vinho")
+    fill(mut s, STARTS, "19h30")
+    fill(mut s, ENDS, "nonsense")
+    press(mut s, "cardSave", 0)
+    let r = asked_card(s)
+    let starts = (TODAY * 86400 + 19 * 3600 + 1800).to_u64()
+    assert r.op == "createEvent" && r.body == "Jantar" && r.place == "Tasca do Zé" && r.details == "Levar vinho" && r.starts == starts && r.ends == 0
+    let t = inviting()
+    press(mut t, "cardEnds", 0)
+    assert t.cards.forms[0].text(ENDS) == "09:00" && t.cards.forms[0].last_day == TODAY
+    press(mut t, "cardSave", 0)
+    let q = asked_card(t)
+    assert q.ends == q.starts + 3600
+}
+
+test "an event must start later than now and end later than it starts" {
+    for (starts, ends, line) in [("06:41", "", STARTS), ("25:00", "", STARTS), ("", "", STARTS), ("19:00", "19:00", ENDS), ("19:00", "18:00", ENDS), ("19:00", "x", ENDS), ("06:42", "", NO_LINE)] {
+        let s = inviting()
+        if !ends.is_empty() { press(mut s, "cardEnds", 0) }
+        fill(mut s, STARTS, starts)
+        fill(mut s, ENDS, ends)
+        press(mut s, "cardSave", 0)
+        let (at, why) = problem(s)
+        assert at == line && why.is_empty() == (line == NO_LINE) && cards_asked(s) == (if line == NO_LINE { 1 } else { 0 })
+    }
+    let s = inviting()
+    fill(mut s, TITLE, " ")
+    press(mut s, "cardSave", 0)
+    let (at, _) = problem(s)
+    assert at == TITLE
+}
+
+test "an end late in the evening falls on the next day, and moves with the start" {
+    let s = inviting()
+    fill(mut s, STARTS, "23:30")
+    press(mut s, "cardEnds", 0)
+    assert s.cards.forms[0].last_day == TODAY + 1 && s.cards.forms[0].text(ENDS) == "00:30"
+    press(mut s, "cardPick", STARTS)
+    press(mut s, "cardDay", (TODAY + 7).to_u64())
+    assert s.cards.forms[0].first_day == TODAY + 7 && s.cards.forms[0].last_day == TODAY + 8 && s.cards.forms[0].calendar == NO_LINE
+}
+
+test "the calendar only leads to days an event can be on" {
+    let s = inviting()
+    press(mut s, "cardDay", (TODAY + 3).to_u64())
+    assert s.cards.forms[0].first_day == TODAY
+    press(mut s, "cardPick", STARTS)
+    let month = s.cards.forms[0].month
+    press(mut s, "cardMonth", 0)
+    assert s.cards.forms[0].month == month && s.say_month(month) == "December 2026"
+    for _ in 0..40 { press(mut s, "cardMonth", 1) }
+    assert s.say_month(s.cards.forms[0].month) == "December 2028"
+    for day in [TODAY - 1, TODAY + PLAN_DAYS + 1] { press(mut s, "cardDay", day.to_u64()) }
+    assert s.cards.forms[0].first_day == TODAY
+    press(mut s, "cardDay", (TODAY + PLAN_DAYS).to_u64())
+    assert s.cards.forms[0].first_day == TODAY + PLAN_DAYS
+}
+
+test "a month starts on the right day for four centuries" {
+    for n in 0..4800 {
+        let month: i64 = 1970 * 12 + n.to_i64()
+        let c = civil(first_of(month))
+        assert c.day == 1 && c.year * 12 + c.month.to_i64() - 1 == month && month_of(first_of(month + 1) - 1) == month
+    }
+}
+
+test "times are read the way people type them" {
+    for (text, minute) in [("19:30", 1170i64), ("19h30", 1170), ("19h", 1140), ("19.30", 1170), ("1930", 1170), ("930", 570), ("9", 540), (" 09:05 ", 545), ("7:30 PM", 1170), ("7pm", 1140), ("12:00 AM", 0), ("12 p.m.", 720), ("0:00", 0), ("23:59", 1439)] {
+        assert parse_minute(text) == .Some(minute)
+    }
+    for text in ["", "x", "24:00", "19:60", "19:3", "19:300", "13 pm", "0 am", "1:2:3", "7 xm", "19:30 5", ":30", "pm 7", "193000", "-5"] { assert parse_minute(text) == Option<i64>.None }
+}
+
+test "an event past a clock change keeps the time on the wall" {
+    let s = inviting()
+    // One hour ahead, two from 01:00 UTC on 28 March 2027, one again from 01:00 UTC on 31 October 2027.
+    let (spring, autumn) = (1_806_195_600i64, 1_824_944_400i64)
+    s.zone = [ZoneStep { from: std.i64.MIN, offset: 3600 }, ZoneStep { from: spring, offset: 7200 }, ZoneStep { from: autumn, offset: 3600 }]
+    assert s.instant(spring + 3600 - 1) == .Some((spring - 1).to_u64())
+    assert s.instant(spring + 7200) == .Some(spring.to_u64())
+    // The clocks skip from 02:00 to 03:00, and say 02:30 twice in October.
+    assert s.instant(spring + 3600 + 1800) == Option<u64>.None
+    assert s.instant(autumn + 3600 + 1800) == .Some((autumn - 1800).to_u64())
+    s.cards.forms[0].first_day = day_of(spring + 3600)
+    fill(mut s, STARTS, "02:30")
+    press(mut s, "cardSave", 0)
+    let (at, why) = problem(s)
+    assert at == STARTS && !why.is_empty() && cards_asked(s) == 0
+    fill(mut s, STARTS, "19:00")
+    press(mut s, "cardSave", 0)
+    assert s.clock(asked_card(s).starts) == "19:00"
+}
+
+test "a card with no answer is asked for again under the same key" {
+    for error in ["offline", "bad_response"] {
+        let s = asking(["Onde?", "a", "b"])
+        press(mut s, "cardSave", 0)
+        card_told(mut s, true, error)
+        assert s.menu.name == "poll" && !s.cards.forms[0].problem.is_empty()
+        s.link = .Online
+        s.cards.spare = "f".repeat(32)
+        // Closing the sheet loses nothing.
+        press(mut s, "close", 0)
+        assert !s.menu.up()
+        s.jobs.clear()
+        s.act(.Menu { name: "poll", chat: 1, id: 0 })
+        press(mut s, "cardSave", 0)
+        let r = asked_card(s)
+        assert r.key == KEY && r.options == ["a", "b"] && cards_asked(s) == 1
+    }
+}
+
+test "an event that may be saved can be confirmed after it has begun" {
+    let s = inviting()
+    press(mut s, "cardSave", 0)
+    let first = asked_card(s)
+    card_told(mut s, false, "offline")
+    s.link = .Online
+    s.jobs.clear()
+    s.now += 86400
+    press(mut s, "cardSave", 0)
+    let again = asked_card(s)
+    assert again.key == first.key && again.starts == first.starts
+}
+
+test "a stale card waits for the chat as it is now" {
+    let s = asking(["Onde?", "a", "b"])
+    press(mut s, "cardSave", 0)
+    let was = asked_card(s).revision
+    card_told(mut s, true, "stale")
+    s.jobs.clear()
+    press(mut s, "cardSave", 0)
+    assert cards_asked(s) == 0 && s.menu.name == "poll" && s.cards.forms[0].text(1) == "a"
+    s.chats[0].revision = was + 3
+    press(mut s, "cardSave", 0)
+    assert asked_card(s).revision == was + 3 && asked_card(s).key == KEY
+}
+
+test "changing a card that was saved after all asks before making another" {
+    let s = asking(["Onde?", "a", "b"])
+    press(mut s, "cardSave", 0)
+    card_told(mut s, true, "offline")
+    s.link = .Online
+    fill(mut s, 1, "c")
+    press(mut s, "cardSave", 0)
+    card_told(mut s, true, "key_conflict")
+    assert s.cards.forms[0].key.is_empty() && !s.cards.forms[0].unsure && !s.cards.forms[0].problem.is_empty()
+    s.cards.spare = "e".repeat(32)
+    s.jobs.clear()
+    press(mut s, "cardSave", 0)
+    assert asked_card(s).key == "e".repeat(32)
+}
+
+test "a refusal keeps the form and gives its reason" {
+    for code in ["blocked", "restricted", "not_found", "store_changed", "bad_request", "bad_body", "bad_key", "storage"] {
+        let s = asking(["Onde?", "a", "b"])
+        press(mut s, "cardSave", 0)
+        card_told(mut s, true, code)
+        assert s.menu.name == "poll" && !s.cards.forms[0].problem.is_empty() && s.cards.forms[0].text(0) == "Onde?" && !s.cards.forms[0].sending
+    }
+}
+
+test "nothing is asked while a card is out, offline or without a key" {
+    let s = asking(["Onde?", "a", "b"])
+    press(mut s, "cardSave", 0)
+    for name in ["cardAdd", "cardMultiple", "cardDiscard", "close", "back"] { press(mut s, name, 0) }
+    s.act(.Escape)
+    assert s.menu.name == "poll" && s.cards.forms[0].lines.len() == 3 && !s.cards.forms[0].multiple
+    let t = asking(["Onde?", "a", "b"])
+    t.link = .Offline
+    press(mut t, "cardSave", 0)
+    assert cards_asked(t) == 0 && !t.cards.forms[0].problem.is_empty()
+    let u = asking(["Onde?", "a", "b"])
+    u.cards.spare = ""
+    press(mut u, "cardSave", 0)
+    assert cards_asked(u) == 0
+}
+
+test "each chat keeps its own unfinished poll and event, and the reply being written" {
+    let s = asking(["Onde?", "a", "b"])
+    s.set_draft(1, "um rascunho")
+    s.acts.clear()
+    press(mut s, "close", 0)
+    s.act(.Menu { name: "event", chat: 1, id: 0 })
+    fill(mut s, TITLE, "Jantar")
+    press(mut s, "close", 0)
+    s.act(.Menu { name: "poll", chat: 2, id: 0 })
+    assert s.cards.forms.len() == 3 && s.cards.forms[2].text(0).is_empty()
+    // One with nothing in it is not kept.
+    press(mut s, "close", 0)
+    assert s.cards.forms.len() == 2
+    s.act(.Menu { name: "poll", chat: 1, id: 0 })
+    press(mut s, "cardSave", 0)
+    assert asked_card(s).chat == 1 && asked_card(s).body == "Onde?"
+    card_told(mut s, true, "")
+    assert s.draft(1) == "um rascunho" && s.cards.forms.len() == 1 && s.cards.forms[0].text(TITLE) == "Jantar"
+    for a in s.acts { assert !(a is .Insert { .. } || a is .Write { .. }) }
+    s.act(.Menu { name: "event", chat: 1, id: 0 })
+    press(mut s, "cardDiscard", 0)
+    assert s.cards.forms.is_empty() && !s.menu.up()
+    for name in ["cardDiscard", "cardAdd", "cardSave"] { press(mut s, name, 0) }
+    assert !s.menu.up() && s.cards.forms.is_empty()
+}
+
+test "a blocked or protected chat takes no card" {
+    let s = planning()
+    s.chats[0].blocked = true
+    s.act(.Menu { name: "poll", chat: 1, id: 0 })
+    assert s.menu.name == "info" && s.cards.forms.is_empty()
+    let t = planning()
+    t.act(.Menu { name: "event", chat: 3, id: 0 })
+    assert !t.menu.up() && t.cards.forms.is_empty()
+}
+
+test "an answer that comes after its chat was locked leaves other menus alone" {
+    let s = asking(["Onde?", "a", "b"])
+    press(mut s, "cardSave", 0)
+    s.menu = Panel { name: "settings" }
+    card_told(mut s, true, "")
+    assert s.menu.name == "settings" && s.cards.forms.is_empty()
+}
+
+test "a vote is the archive's before it is the message's" {
+    let s = answering(false, [])
+    s.act(.Menu { name: "card", chat: 1, id: 151 })
+    press(mut s, "cardVote", 1)
+    let r = last_change(s)
+    assert r.action == "vote" && r.id == 151 && r.choices == [1] && r.revision == s.chats[0].revision && r.store == "archive"
+    assert held(s, 151).is_empty()
+    changed_as(mut s, 151, .Mark, good())
+    assert held(s, 151) == [1] && s.cards.answer.id == 0 && s.menu.name == "card"
+    // One answer only, so another replaces it, and the same one again takes it back.
+    press(mut s, "cardVote", 2)
+    assert last_change(s).choices == [2]
+    changed_as(mut s, 151, .Mark, good())
+    press(mut s, "cardVote", 2)
+    assert last_change(s).choices.is_empty() && last_change(s).action == "vote"
+    changed_as(mut s, 151, .Mark, good())
+    assert held(s, 151).is_empty()
+}
+
+test "quick votes on several options all count" {
+    let s = answering(true, [2])
+    s.act(.Menu { name: "card", chat: 1, id: 151 })
+    press(mut s, "cardVote", 1)
+    press(mut s, "cardVote", 0)
+    press(mut s, "cardVote", 2)
+    assert votes(s) == [[1, 2]]
+    changed_as(mut s, 151, .Mark, good())
+    assert votes(s) == [[1, 2], [0, 1]] && held(s, 151) == [1, 2]
+    changed_as(mut s, 151, .Mark, good())
+    assert held(s, 151) == [0, 1] && votes(s).len() == 2 && s.cards.answer.id == 0
+    press(mut s, "cardVote", 3)
+    assert votes(s).len() == 2
+    press(mut s, "cardWithdraw", 0)
+    assert last_change(s).choices.is_empty()
+}
+
+test "a refused vote goes back to what the archive has and says why" {
+    for code in ["blocked", "not_found", "offline", "bad_request"] {
+        let s = answering(false, [0])
+        s.act(.Menu { name: "card", chat: 1, id: 151 })
+        press(mut s, "cardVote", 1)
+        press(mut s, "cardVote", 2)
+        changed_as(mut s, 151, .Mark, WireResult { error: code.clone() })
+        assert held(s, 151) == [0] && s.menu.name == "card" && !s.menu.detail.is_empty() && votes(s).len() == 1
+        if s.message(1, 151) is .Some(m) { assert s.answer_to(m) == [0] }
+    }
+    let busy = answering(false, [])
+    busy.pending_change = true
+    busy.act(.Menu { name: "card", chat: 1, id: 151 })
+    press(mut busy, "cardVote", 1)
+    assert votes(busy).is_empty() && !busy.menu.detail.is_empty() && busy.cards.answer.id == 0
+}
+
+test "a refusal that comes after the sheet closed is still told" {
+    let s = answering(false, [])
+    s.act(.Menu { name: "card", chat: 1, id: 151 })
+    press(mut s, "cardVote", 1)
+    press(mut s, "close", 0)
+    changed_as(mut s, 151, .Mark, WireResult { error: "blocked" })
+    assert s.menu.name == "info" && held(s, 151).is_empty()
+}
+
+test "a reaction to a card is not taken for a vote" {
+    let s = answering(false, [0])
+    s.message_change("react", 1, 151, 5, "👍", 0)
+    changed_as(mut s, 151, .Mark, good())
+    assert held(s, 151) == [0]
+}
+
+test "an event is answered, changed and answered no more" {
+    let s = answering(false, [])
+    s.act(.Menu { name: "card", chat: 1, id: 150 })
+    for (at, body) in [(0u64, "going"), (1, "maybe"), (2, "declined"), (2, "")] {
+        press(mut s, "cardVote", at)
+        let r = last_change(s)
+        assert r.action == "respond" && r.id == 150 && r.body == body && r.choices.is_empty()
+        changed_as(mut s, 150, .Mark, good())
+        if s.message(1, 150) is .Some(m) && m.event is .Some(e) { assert e.response == body && !e.cancelled && e.place == "Tasca" }
+    }
+}
+
+test "an event is called off only after a second question" {
+    let s = answering(false, [])
+    s.act(.Menu { name: "card", chat: 1, id: 150 })
+    press(mut s, "cancelEvent", 0)
+    assert asked(s, "manage") == 0 && s.menu.name == "cancelEvent" && s.menu.id == 150
+    press(mut s, "back", 0)
+    assert s.menu.name == "card" && asked(s, "manage") == 0
+    press(mut s, "cancelEvent", 0)
+    press(mut s, "confirm", 0)
+    press(mut s, "confirm", 0)
+    let r = last_change(s)
+    assert r.action == "cancelEvent" && r.id == 150 && asked(s, "manage") == 1 && s.menu.detail.is_empty()
+    changed_as(mut s, 150, .Edit, WireResult { revision: 6, ..good() })
+    assert s.menu.name == "card" && s.menu.id == 150
+    if s.message(1, 150) is .Some(m) && m.event is .Some(e) { assert e.cancelled }
+    let t = answering(false, [])
+    t.act(.Menu { name: "card", chat: 1, id: 150 })
+    press(mut t, "cancelEvent", 0)
+    press(mut t, "confirm", 0)
+    changed_as(mut t, 150, .Edit, WireResult { error: "not_editable" })
+    assert t.menu.name == "cancelEvent" && !t.menu.detail.is_empty()
+}
+
+test "only a poll or an event opens as one, and neither can be edited or forwarded" {
+    let s = answering(false, [])
+    s.act(.Menu { name: "card", chat: 1, id: 120 })
+    assert !s.menu.up()
+    let editable = if s.message(1, 150) is .Some(m) { s.can_edit(m) } else { true }
+    assert !editable
+    s.menu = Panel { name: "message", chat: 1, id: 150 }
+    for c in s.message_items() { assert c.key != "forward" && c.key != "editMessage" }
+}
+
+priv fn copied(s: Fio, id: u64) -> str {
+    let .Some(m) = s.message(1, id) else { return "no such message" }
+    s.card_text(m)
+}
+
+test "a text copy has the options, the time and the place" {
+    let s = answering(true, [1])
+    assert copied(s, 151) == "m151\n  [ ] Tasca\n  [x] Café\n  [ ] Pizza"
+    assert copied(s, 150) == "see you at eight\n  Mon, 28 Dec 2026, 08:41\n  Tasca\n  You haven’t answered"
+    assert copied(s, 120) == "m120"
+}
+
+test "a card is read from the archive and asked of it in the contract's words" {
+    let line = std.bytes.Bytes.from_vec(std.bytes.of_str(r#"{"ok":true,"messages":[{"id":8,"chat":1,"sender":"You","body":"Onde?","kind":"text","ts":5,"mine":true,"duration":0,"poll":{"options":["a","b"],"multiple":true,"choices":[1]}},{"id":9,"chat":1,"sender":"You","body":"Jantar","kind":"text","ts":6,"mine":true,"duration":0,"event":{"starts":7,"ends":0,"place":"","details":"","response":"going","cancelled":false}}]}"#))
+    let r = wire_decode(line)
+    assert r.ok && r.messages.len() == 2 && r.messages[0].chosen() == [1] && r.messages[1].chosen() == [0] && r.messages[1].poll is .None
+    let sent = wire_encode(WireRequest { op: "createPoll", body: "Onde?", options: ["a \"b\"", "c"], multiple: true })
+    assert std.text.from_utf8_lossy(sent.view_of()) == "{\"op\":\"createPoll\",\"body\":\"Onde?\",\"options\":[\"a \\\"b\\\"\",\"c\"],\"multiple\":true}\n"
+    let vote = wire_encode(WireRequest { op: "manage", action: "vote", choices: [0, 2] })
+    assert std.text.from_utf8_lossy(vote.view_of()) == "{\"op\":\"manage\",\"action\":\"vote\",\"choices\":[0,2]}\n"
+    let event = wire_encode(WireRequest { op: "createEvent", body: "Jantar", starts: 7, ends: 8, place: "Tasca", details: "x" })
+    assert std.text.from_utf8_lossy(event.view_of()) == "{\"op\":\"createEvent\",\"body\":\"Jantar\",\"starts\":7,\"ends\":8,\"place\":\"Tasca\",\"details\":\"x\"}\n"
+}

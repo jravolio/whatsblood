@@ -1,0 +1,26 @@
+# WhatsBlood CLI on Linux x86_64
+
+This local build runs without a screen. It has 100,000 invented messages. It has no WhatsApp account or network transport. No personal data belongs here.
+
+Use a trusted Linux account. The launchers need /usr/bin/python3 with SQLite, Linux process descriptors, /proc and glibc. The engine includes its own SQLite with full-text search. This copy was tested on Ubuntu 24.04 x86_64. There is no installation step or service at login.
+
+## One request
+
+Run inside this folder.
+
+```sh
+sha256sum -c SHA256SUMS
+./wblood --once status
+./wblood --once search 'bottom bell' --limit 3
+./wblood --once messages --chat 1 --around 99996 --limit 3
+```
+
+The launcher creates a private, persistent sample under ~/.fio-offline on the first request. It reuses a running session or closes its temporary engine after the command completes. The sample is independent of every Mac archive.
+
+## Concurrent agents
+
+Run ./scripts/headless in one terminal and leave it open. After it reports ready, use ./wblood without --once in other terminals under the same login. Each client can search the archive and save suggestions. Only the owner interface can approve a proposal. No window or computer control is involved. A watch needs a running session. Control-C ends that session.
+
+For an isolated test choose a fresh private folder and export both FIO_DATA_HOME and FIO_SOCKET to every participant. Keep the socket path under 96 bytes. The archive is unencrypted. There is no Linux network sandbox. Messages, drafts and watch checkpoints on disk can be read by processes with access to this login.
+
+See [instructions for agents](docs/AGENT.md) and the [CLI reference](cli/README.md). Build instructions in the reference apply to a source checkout. The two executables here were compiled in release mode with Blood 0.0.25. Notices are in the Notices folder.

@@ -1,0 +1,50 @@
+/// The avatars in the sample archive are fictional. Unknown chats use the ordinary initials.
+namespace desktop
+
+pub fn load_faces(mut sh: ui.Window) -> Vec<ui.ImageId> needs { Native, ui.WindowHost } {
+    let edge: u64 = 128
+    let bytes = edge * edge * 4
+    let rgba: Vec<u8> = Vec.filled(bytes * 16, 0)
+    let images: Vec<ui.ImageId> = []
+    if Native.photos(mut rgba) == 16 {
+        for i in 0..16 { images.push(sh.upload_image(rgba[i * bytes..(i + 1) * bytes], edge, edge)) }
+    }
+    images
+}
+
+pub fn photo_index(chat: WireChat) -> u64 {
+    if chat.locked || chat.restricted { return 99 }
+    match chat.id {
+        1 => 0
+        2 => 1
+        6 => 2
+        7 => 3
+        8 => 4
+        9 => 5
+        10 => 6
+        11 => 7
+        12 => 8
+        13 => 9
+        14 => 10
+        16 => 11
+        15 => 12
+        4 => 13
+        20 => 14
+        _ => 99
+    }
+}
+
+pub fn Fio.contact_photo(s: Fio, mut v: ui.View<Msg>, key: str, chat: WireChat, size: f32) {
+    let pos = photo_index(chat)
+    if pos < s.photos.len() {
+        v.image(key, ui.Size { w: size, h: size }, s.photos[pos])
+    } else {
+        portrait(mut v, s.look, key, chat.title, s.hue(chat), size)
+    }
+}
+
+pub fn Fio.owner_photo(s: Fio, mut v: ui.View<Msg>, size: f32) {
+    if !s.custom_photo.is_none() { v.image("photo", ui.Size { w:size, h:size }, s.custom_photo) }
+    else if s.photos.len() == 16 { v.image("photo", ui.Size { w: size, h: size }, s.photos[15]) }
+    else { portrait(mut v, s.look, "photo", "A", 3, size) }
+}

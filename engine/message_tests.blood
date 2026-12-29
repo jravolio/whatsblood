@@ -1,0 +1,346 @@
+/// What people do to single messages: react, edit, pin, reply. Shares its helpers with `manage_tests.blood`.
+namespace fiod
+
+/// The app's answer to `line`, naming this archive, at `now`.
+fn own_at(s: Store, line: str, now: u64) -> str needs { SqliteSys, std.sys.Stdio } {
+    let whole = line.replace("{", "{\"store\":\"${s.id}\",")
+    std.bytes.Bytes.into_str_lossy(respond(s, .App, whole, now)).trim().clone()
+}
+
+/// Message `id` of `chat` as `surface` reads it, or the refusal.
+fn row(s: Store, surface: Surface, chat: u64, id: u64) -> str needs { SqliteSys, std.sys.Stdio } {
+    let got = ask(s, surface, "{\"op\":\"messages\",\"chat\":$chat,\"around\":$id,\"limit\":1}")
+    for part in got.split("{\"id\":") { if part.starts_with("$id,") { return part.clone() } }
+    got
+}
+
+fn events(s: Store) -> u64 needs { SqliteSys, std.sys.Stdio } fails { std.json.Bad } { number(ask(s, .App, r#"{"op":"status"}"#), "seq")? }
+
+test "a reaction is one emoji, and nothing that could say something" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        for text in ["👍", "❤️", "❤", "😂", "😮", "😢", "🙏", "👎", "🔥", "🎉", "😍", "✅", "👍🏽", "🇵🇹", "👨‍👩‍👧‍👦", "👩🏽‍❤️‍💋‍👨🏿", "🏳️‍🌈", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "©️", "⭐"] {
+            std.test.assert_eq(text, is_emoji(text), true)
+        }
+        for text in ["", " ", "a", "ok", "👍👍", "👍 ", " 👍", "👍ok", "🇵", "🇵🇹🇧🇷", "🇵👍", "️", "‍", "👍‍", "‍👍", "🏽", "1", "1️⃣", "é", "“", "…", "\n", "👍\0"] {
+            std.test.assert_eq(text, is_emoji(text), false)
+        }
+        s.close()
+    }
+}
+
+test "a reaction shows on its message everywhere and moves nothing else" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert act(s, "react", 1, 1, ",\"id\":1,\"body\":\"ok\"") == refused("bad_body")
+        assert act(s, "react", 1, 1, ",\"id\":2,\"body\":\"👍\"") == refused("not_found")
+        assert act(s, "react", 1, 1, ",\"id\":5,\"body\":\"👍\"") == refused("not_found")
+        assert act(s, "react", 1, 2, ",\"id\":1,\"body\":\"👍\"") == refused("stale")
+        assert act(s, "react", 3, 1, ",\"id\":3,\"body\":\"👍\"") == refused("restricted")
+        assert act(s, "react", 1, 1, ",\"id\":1") == at(1)
+        assert events(s)? == 0
+        let _ = ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"Research","body":"Shall we?"}"#)
+        for id in [1u64, 4, 6] {
+            assert act(s, "react", 1, 1, ",\"id\":$id,\"body\":\"❤️\"") == at(1)
+            let (event, _) = last_event(s)?
+            assert event == "1 read 4503599627370497 1"
+            for surface in [Surface.App, Surface.Agent] { assert row(s, surface, 1, id).contains(r#""reaction":"❤️""#) }
+        }
+        let seq = events(s)?
+        assert act(s, "react", 1, 1, ",\"id\":1,\"body\":\"❤️\"") == at(1)
+        assert events(s)? == seq
+        assert ask(s, .App, r#"{"op":"drafts","chat":1}"#).contains("Shall we?")
+        assert ask(s, .App, r#"{"op":"search","query":"aurora","chat":1}"#).contains(r#""reaction":"❤️""#)
+        assert act(s, "react", 1, 1, ",\"id\":1,\"body\":\"👎\"") == at(1)
+        assert row(s, .App, 1, 1).contains(r#""reaction":"👎""#)
+        assert act(s, "react", 1, 1, ",\"id\":1") == at(1)
+        assert !row(s, .App, 1, 1).contains("reaction")
+        s.close()
+    }
+}
+
+test "an edit replaces the words everywhere for fifteen minutes" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let propose = r#"{"op":"draft","chat":1,"revision":1,"agent":"Research","body":"quicksilver plan","key":"k"}"#
+        assert ask(s, .Agent, propose) == r#"{"ok":true,"id":1}"#
+        assert ask(s, .App, r#"{"op":"approve","id":1,"revision":1}"#) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":2,"agent":"Research","body":"next"}"#) == r#"{"ok":true,"id":2}"#
+        let edit = r#"{"op":"manage","action":"edit","chat":1,"revision":2,"id":8,"body":"marigold plan www.fio.example"}"#
+        assert own_at(s, edit.replace("marigold plan www.fio.example", " "), 5000) == refused("bad_body")
+        assert own_at(s, edit.replace("\"revision\":2", "\"revision\":1"), 5000) == refused("stale")
+        assert own_at(s, edit, 5901) == refused("edit_expired")
+        assert own_at(s, edit.replace("marigold plan www.fio.example", "quicksilver plan"), 5000) == at(2)
+        assert events(s)? == 3
+        assert own_at(s, edit, 5900) == at(3)
+        let (event, _) = last_event(s)?
+        assert event == "1 read 4503599627370497 3"
+        for surface in [Surface.App, Surface.Agent] {
+            assert row(s, surface, 1, 8).contains(r#""body":"marigold plan www.fio.example","kind":"text","ts":5000,"mine":true"#)
+            assert row(s, surface, 1, 8).contains(r#""edited_at":5900"#)
+            assert ask(s, surface, r#"{"op":"search","query":"quicksilver"}"#) == EMPTY
+            assert ids(ask(s, surface, r#"{"op":"search","query":"marigold"}"#), "messages")? == [8]
+        }
+        assert ids(ask(s, .App, r#"{"op":"media","chat":1}"#), "messages")? == [8, 6]
+        assert ask(s, .App, r#"{"op":"chats"}"#).contains(r#""preview":"marigold plan www.fio.example""#)
+        assert ask(s, .App, r#"{"op":"approve","id":2,"revision":3}"#) == refused("stale")
+        // The old words are not left behind in the proposal they came from.
+        assert ask(s, .Agent, r#"{"op":"proposal","agent":"Research","key":"k"}"#) == r#"{"ok":true,"id":1,"chat":1,"agent":"Research","body":"","revision":1,"state":"accepted"}"#
+        assert ask(s, .Agent, propose) == r#"{"ok":true,"id":1}"#
+        s.close()
+    }
+}
+
+test "only the user's own plain text can be edited" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        for (id, code) in [(1u64, "not_editable"), (6, "not_editable"), (4, "edit_expired"), (5, "not_found"), (2, "not_found"), (0, "not_found"), (18446744073709551615, "not_found")] {
+            std.test.assert_eq("$id", act(s, "edit", 1, 1, ",\"id\":$id,\"body\":\"new\""), refused(code))
+        }
+        let attach = "{\"op\":\"attach\",\"chat\":1,\"revision\":1,\"body\":\"a.jpg\",\"key\":\"$TOKEN\"}"
+        assert own(s, attach) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert own(s, attach.replace("0123", "aaaa").replace("\"revision\":1", "\"revision\":2,\"duration\":5")) == r#"{"ok":true,"id":9,"revision":3}"#
+        for id in [8u64, 9] { assert act(s, "edit", 1, 3, ",\"id\":$id,\"body\":\"new\"") == refused("not_editable") }
+        assert events(s)? == 2
+        s.close()
+    }
+}
+
+test "pins run out, stop at three and list newest first" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        for until in ["0", "5000", "18446744073709551615"] { assert act(s, "pinMessage", 1, 1, ",\"id\":1,\"until\":$until") == refused("bad_request") }
+        assert act(s, "pinMessage", 1, 1, ",\"id\":2,\"until\":6000") == refused("not_found")
+        assert act(s, "unpinMessage", 1, 1, ",\"id\":1") == at(1)
+        assert events(s)? == 0
+        assert ask(s, .App, r#"{"op":"send","chat":1,"revision":1,"body":"fourth"}"#) == r#"{"ok":true,"id":8,"revision":2}"#
+        for (id, until) in [(1u64, 5100u64), (4, 6000), (6, 7000)] { assert act(s, "pinMessage", 1, 2, ",\"id\":$id,\"until\":$until") == at(2) }
+        let (event, seq) = last_event(s)?
+        assert event == "1 read 4503599627370497 2"
+        assert act(s, "pinMessage", 1, 2, ",\"id\":4,\"until\":6000") == at(2)
+        assert events(s)? == seq
+        assert act(s, "pinMessage", 1, 2, ",\"id\":8,\"until\":9000") == refused("pin_limit")
+        // A pin already there can be lengthened, and another chat has its own three.
+        assert act(s, "pinMessage", 1, 2, ",\"id\":4,\"until\":6500") == at(2)
+        assert act(s, "pinMessage", 2, 1, ",\"id\":7,\"until\":6000") == at(1)
+        assert ids(ask(s, .App, r#"{"op":"pins"}"#), "messages")? == [7, 6, 4, 1]
+        assert ids(ask(s, .App, r#"{"op":"pins","chat":1,"limit":2}"#), "messages")? == [6, 4]
+        assert ids(ask(s, .App, r#"{"op":"pins","chat":1,"before":4}"#), "messages")? == [1]
+        assert row(s, .Agent, 1, 4).contains(r#""pinned_until":6500"#)
+        // One runs out: it leaves the list, frees a place, and taking it off is nothing new.
+        assert ids(own_at(s, r#"{"op":"pins","chat":1}"#, 5100), "messages")? == [6, 4]
+        let now = events(s)?
+        assert own_at(s, r#"{"op":"manage","action":"unpinMessage","chat":1,"revision":2,"id":1}"#, 5100) == at(2)
+        assert events(s)? == now
+        assert own_at(s, r#"{"op":"manage","action":"pinMessage","chat":1,"revision":2,"id":8,"until":9000}"#, 5100) == at(2)
+        assert act(s, "unpinMessage", 1, 2, ",\"id\":6") == at(2)
+        assert !row(s, .App, 1, 6).contains("pinned_until")
+        // A deleted message holds no place either.
+        assert act(s, "deleteMessage", 1, 2, ",\"id\":8") == at(3)
+        assert ids(ask(s, .App, r#"{"op":"pins","chat":1}"#), "messages")? == [4, 1]
+        assert act(s, "pinMessage", 1, 3, ",\"id\":6,\"until\":9000") == at(3)
+        s.close()
+    }
+}
+
+test "a reply quotes what its original says now, and nothing once it is gone" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        let reply = r#"{"op":"send","chat":1,"revision":1,"body":"yes","reply_to":4}"#
+        for gone in ["5", "2", "3", "99", "18446744073709551615"] { std.test.assert_eq(gone, own(s, reply.replace(":4}", ":$gone}")), refused("reply_gone")) }
+        assert own(s, reply.replace("\"revision\":1", "\"revision\":9")) == refused("stale")
+        assert events(s)? == 0
+        assert own(s, reply) == r#"{"ok":true,"id":8,"revision":2}"#
+        for surface in [Surface.App, Surface.Agent] {
+            assert row(s, surface, 1, 8).contains(r#""body":"yes","kind":"text","ts":5000,"mine":true,"duration":0,"title":"Marina Costa","sent_at":"1970-01-01T01:23:20Z","reply_to":4,"quote":"Yes, aurora at nine","quote_sender":"You","quote_mine":true}"#)
+        }
+        // The quoted words are not the reply's own.
+        assert ids(ask(s, .App, r#"{"op":"search","query":"nine"}"#), "messages")? == [4]
+        assert own(s, r#"{"op":"send","chat":1,"revision":2,"body":"heard","reply_to":6}"#) == r#"{"ok":true,"id":9,"revision":3}"#
+        assert row(s, .App, 1, 9).contains(r#""reply_to":6,"quote":"Voice message","quote_sender":"Marina Costa"}"#)
+        assert own(s, "{\"op\":\"attach\",\"chat\":1,\"revision\":3,\"body\":\"a.jpg\",\"key\":\"$TOKEN\",\"reply_to\":1}") == r#"{"ok":true,"id":10,"revision":4}"#
+        assert row(s, .App, 1, 10).contains("\"attachment\":\"$TOKEN\",\"reply_to\":1,\"quote\":\"Meet at café aurora?\",\"quote_sender\":\"Marina Costa\"}")
+        let again = "{\"op\":\"attach\",\"chat\":1,\"revision\":3,\"body\":\"a.jpg\",\"key\":\"$TOKEN\",\"reply_to\":1}"
+        assert own(s, again) == r#"{"ok":true,"id":10,"revision":4}"#
+        assert own(s, again.replace("_to\":1", "_to\":4")) == refused("key_conflict")
+        assert own(s, again.replace(",\"reply_to\":1", "")) == refused("key_conflict")
+        assert own(s, again.replace("0123", "aaaa").replace("\"revision\":3", "\"revision\":4").replace("_to\":1", "_to\":5")) == refused("reply_gone")
+
+        // A reply to a reply quotes the reply's words alone, and follows an edit.
+        assert own(s, r#"{"op":"send","chat":1,"revision":4,"body":"deep","reply_to":8}"#) == r#"{"ok":true,"id":11,"revision":5}"#
+        assert act(s, "edit", 1, 5, ",\"id\":8,\"body\":\"no, sorry\"") == at(6)
+        assert row(s, .Agent, 1, 11).contains(r#""reply_to":8,"quote":"no, sorry","quote_sender":"You","quote_mine":true}"#)
+        assert row(s, .App, 1, 8).contains(r#""edited_at":5000,"reply_to":4,"quote":"Yes, aurora at nine""#)
+
+        assert act(s, "deleteMessage", 1, 6, ",\"id\":4") == at(7)
+        for surface in [Surface.App, Surface.Agent] {
+            let got = row(s, surface, 1, 8)
+            assert got.contains(r#""reply_to":4}"#) && !got.contains("quote") && !got.contains("nine")
+        }
+        // A retry still finds its message after the original went.
+        assert act(s, "deleteMessage", 1, 7, ",\"id\":1") == at(8)
+        assert own(s, again) == r#"{"ok":true,"id":10,"revision":8}"#
+        // A clock set back does not date an edit before its message.
+        assert own_at(s, r#"{"op":"manage","action":"edit","chat":1,"revision":8,"id":8,"body":"no, thanks"}"#, 500) == at(9)
+        assert row(s, .App, 1, 8).contains(r#""ts":5000"#) && row(s, .App, 1, 8).contains(r#""edited_at":5000"#)
+        s.close()
+    }
+}
+
+test "a quote is one short line that ends on a whole character" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert snippet("  two\r\n\n lines\tand more \n") == "two lines and more"
+        assert snippet("") == ""
+        let long = "é".repeat(150)
+        assert snippet(long) == "é".repeat(100)
+        assert snippet("a$long").len() == 199
+        assert snippet("🎉".repeat(80)).len() == 200
+        let words = "word ".repeat(60)
+        assert snippet(words).len() == 199
+        let body = "olá\\n".repeat(300)
+        assert ask(s, .App, "{\"op\":\"incoming\",\"chat\":1,\"sender\":\"Marina\",\"body\":\"$body\"}") == r#"{"ok":true,"id":8,"revision":2}"#
+        assert own(s, r#"{"op":"send","chat":1,"revision":2,"body":"ok","reply_to":8}"#) == r#"{"ok":true,"id":9,"revision":3}"#
+        let quote = "olá ".repeat(40).trim().clone()
+        assert row(s, .App, 1, 9).contains("\"reply_to\":8,\"quote\":\"$quote\",\"quote_sender\":\"Marina\"}")
+        s.close()
+    }
+}
+
+test "a hidden or blocked chat keeps its messages' marks to itself" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert own(s, r#"{"op":"send","chat":1,"revision":1,"body":"yes","reply_to":4}"#) == r#"{"ok":true,"id":8,"revision":2}"#
+        for (action, fields) in [("react", ",\"id\":4,\"body\":\"👍\""), ("pinMessage", ",\"id\":4,\"until\":6000"), ("star", ",\"id\":4")] { assert act(s, action, 1, 2, fields) == at(2) }
+        assert act(s, "block", 1, 2, "") == at(3)
+        let edit = ",\"id\":8,\"body\":\"x\""
+        for (action, fields) in [("react", ",\"id\":1,\"body\":\"👍\""), ("react", ",\"id\":4"), ("edit", edit.clone()), ("pinMessage", ",\"id\":1,\"until\":6000")] {
+            std.test.assert_eq(action, act(s, action, 1, 3, fields), refused("blocked"))
+        }
+        assert own(s, r#"{"op":"send","chat":1,"revision":3,"body":"yes","reply_to":4}"#) == refused("blocked")
+        assert act(s, "unpinMessage", 1, 3, ",\"id\":4") == at(3)
+        assert act(s, "rename", 1, 3, ",\"body\":\"Marina\"") == at(3)
+        assert act(s, "unblock", 1, 3, "") == at(3)
+        assert act(s, "pinMessage", 1, 3, ",\"id\":4,\"until\":6000") == at(3)
+
+        assert act(s, "lock", 1, 3, "") == at(4)
+        for (action, fields) in [("react", ",\"id\":1,\"body\":\"👍\""), ("edit", edit), ("pinMessage", ",\"id\":1,\"until\":6000"), ("unpinMessage", ",\"id\":4"), ("rename", ",\"body\":\"x\"")] {
+            std.test.assert_eq(action, act(s, action, 1, 4, fields), refused("restricted"))
+        }
+        for op in ["pins", "pinnedMessages", "starredMessages", "sharedMedia"] {
+            assert ask(s, .App, "{\"op\":\"$op\"}") == EMPTY && ask(s, .App, "{\"op\":\"$op\",\"chat\":1}") == EMPTY
+        }
+        for op in ["pinnedMessages", "starredMessages", "sharedMedia"] {
+            assert ask(s, .Agent, "{\"op\":\"$op\"}") == EMPTY
+            assert ask(s, .Agent, "{\"op\":\"$op\",\"chat\":1}") == refused("not_found")
+            assert ask(s, .Agent, "{\"op\":\"$op\",\"chat\":99}") == refused("not_found")
+            assert ask(s, .Agent, "{\"op\":\"$op\",\"chat\":3}") == EMPTY
+        }
+        assert act(s, "unlock", 1, 4, "") == at(4)
+        assert ids(ask(s, .Agent, r#"{"op":"pinnedMessages"}"#), "messages")? == [4]
+        assert act(s, "clear", 1, 4, "") == at(5)
+        for op in ["pins", "pinnedMessages", "starredMessages", "sharedMedia"] { assert ask(s, .App, "{\"op\":\"$op\"}") == EMPTY }
+        s.close()
+    }
+}
+
+test "agents read the lists, and learn of a file but never its name for the app" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert own(s, "{\"op\":\"attach\",\"chat\":2,\"revision\":1,\"body\":\"harbour.jpg\",\"key\":\"$TOKEN\"}") == r#"{"ok":true,"id":8,"revision":2}"#
+        for (action, fields) in [("star", ",\"id\":8"), ("pinMessage", ",\"id\":8,\"until\":6000")] { assert act(s, action, 2, 2, fields) == at(2) }
+        for (line, same) in [
+            (r#"{"op":"messages","chat":2}"#, ""), (r#"{"op":"messages","chat":2,"after":7}"#, ""), (r#"{"op":"messages","chat":2,"around":8}"#, ""),
+            (r#"{"op":"messages","chat":2,"around":7}"#, ""), (r#"{"op":"search","query":"harbour"}"#, ""), (r#"{"op":"search","query":"harbour","chat":2}"#, ""),
+            (r#"{"op":"pinnedMessages"}"#, r#"{"op":"pins"}"#), (r#"{"op":"starredMessages","chat":2}"#, r#"{"op":"stars","chat":2}"#), (r#"{"op":"sharedMedia"}"#, r#"{"op":"media"}"#),
+        ] {
+            let app = ask(s, .App, line)
+            assert app.contains("\"attachment\":\"$TOKEN\"") && !app.contains("\"file\"")
+            if !same.is_empty() { assert ask(s, .App, same) == app && ask(s, .Agent, same) == refused("forbidden") }
+            let agent = ask(s, .Agent, line)
+            std.test.assert_eq(line, agent, app.replace("\"attachment\":\"$TOKEN\"", "\"file\":true"))
+        }
+        assert ids(ask(s, .Agent, r#"{"op":"sharedMedia","limit":1}"#), "messages")? == [8]
+        assert ids(ask(s, .Agent, r#"{"op":"sharedMedia","before":8}"#), "messages")? == [6]
+        for action in ["react", "edit", "pinMessage", "unpinMessage", "rename"] {
+            assert ask(s, .Agent, "{\"op\":\"manage\",\"store\":\"${s.id}\",\"action\":\"$action\",\"chat\":2,\"revision\":2,\"id\":8,\"body\":\"👍\"}") == refused("forbidden")
+        }
+        s.close()
+    }
+}
+
+test "a new name is the chat's name everywhere" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        for body in ["", " ", "x".repeat(129)] { assert act(s, "rename", 1, 1, ",\"body\":\"$body\"") == refused("bad_body") }
+        assert act(s, "rename", 1, 2, ",\"body\":\"Mari\"") == refused("stale")
+        assert act(s, "rename", 3, 1, ",\"body\":\"Mari\"") == refused("restricted")
+        assert act(s, "rename", 1, 1, ",\"body\":\"Marina Costa\"") == at(1)
+        assert events(s)? == 0
+        let _ = ask(s, .Agent, r#"{"op":"draft","chat":2,"revision":1,"agent":"Research","body":"Shall we?"}"#)
+        for (chat, name) in [(1u64, "Mari 🌊"), (2, "Porto weekend")] {
+            assert act(s, "rename", chat, 1, ",\"body\":\"$name\"") == at(1)
+            let (event, _) = last_event(s)?
+            assert event == "$chat read 4503599627370496 1"
+            assert ids(ask(s, .Agent, "{\"op\":\"chats\",\"query\":\"$name\"}"), "chats")? == [chat]
+            assert ask(s, .Agent, "{\"op\":\"messages\",\"chat\":$chat}").contains("\"title\":\"$name\"")
+        }
+        assert ids(ask(s, .Agent, r#"{"op":"chats","query":"lisbon"}"#), "chats")? == []
+        assert ask(s, .App, r#"{"op":"drafts","chat":2}"#).contains("Shall we?")
+        s.close()
+    }
+}
+
+test "a mark or edit that fails half way leaves the message as it was" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert own(s, r#"{"op":"send","chat":1,"revision":1,"body":"first"}"#) == r#"{"ok":true,"id":8,"revision":2}"#
+        let before = ask(s, .App, r#"{"op":"messages","chat":1}"#)
+        poke(path, "CREATE TRIGGER broken BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        for (action, fields) in [("react", ",\"id\":8,\"body\":\"👍\""), ("edit", ",\"id\":8,\"body\":\"second\""), ("pinMessage", ",\"id\":8,\"until\":6000"), ("rename", ",\"body\":\"x\"")] {
+            std.test.assert_eq(action, act(s, action, 1, 2, fields), refused("storage"))
+        }
+        assert own(s, r#"{"op":"send","chat":1,"revision":2,"body":"x","reply_to":8}"#) == refused("storage")
+        assert ask(s, .App, r#"{"op":"messages","chat":1}"#) == before
+        assert ask(s, .App, r#"{"op":"search","query":"second"}"#) == EMPTY
+        poke(path, "DROP TRIGGER broken")?
+        assert act(s, "react", 1, 2, ",\"id\":8,\"body\":\"👍\"") == at(2)
+        s.close()
+        let s = Store.open(path)?
+        assert row(s, .App, 1, 8).contains(r#""reaction":"👍""#)
+        s.close()
+    }
+}

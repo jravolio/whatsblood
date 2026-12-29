@@ -1,0 +1,44 @@
+namespace desktop
+
+test "initials, unknown chats, locked and restricted rows never resolve to a sample photograph" {
+    let c = some_chat(1, "Person", "direct", 2)
+    assert photo_index(c) == 0
+    assert photo_index(WireChat { locked:true, ..c.clone() }) >= 16
+    assert photo_index(WireChat { restricted:true, ..c.clone() }) >= 16
+    assert photo_index(WireChat { id:5, ..c }) >= 16
+    let s = at_home()
+    s.act(.Menu { name:"picture",chat:999,id:0 })
+    assert !s.menu.up() && s.jobs.is_empty()
+}
+
+test "picture fitting retains both axes and recenters after zoom and resize" {
+    let p = Picture { w:800.0, h:1200.0 }
+    let fit = p.base(820.0,744.0)
+    assert fit.w == 400.0 && fit.h == 600.0
+    p.zoom = 3.0
+    p.dx = 10000.0
+    p.dy = -10000.0
+    p.constrain(820.0,744.0)
+    assert p.dx == 190.0 && p.dy == -592.0
+    p.constrain(1800.0,744.0)
+    assert p.dx == 0.0
+    p.zoom = 1.0
+    p.constrain(820.0,744.0)
+    assert p.dx == 0.0 && p.dy == 0.0
+}
+
+test "attachment replies keep the original message id on uncertain retries" {
+    let s = at_home()
+    s.archive_id = "archive"
+    s.menu = Panel { name:"file", chat:1, revision:5 }
+    s.media.reply_to = 19
+    s.media.clip = Clip { key:"0123456789abcdef0123456789abcdef", title:"File.pdf" }
+    s.act(action("postClip"))
+    assert s.jobs.len()==1 && s.jobs[0].request.reply_to==19
+    answer(mut s,.Attach { chat:1 },WireResult { error:"bad_response" })
+    s.act(action("postClip"))
+    assert s.jobs.len()==2 && s.jobs[1].request.reply_to==19
+    answer(mut s,.Attach { chat:1 },WireResult { error:"reply_gone" })
+    assert !s.media.sending && s.media.reply_to==0
+    assert s.jobs.len()==2 && !s.menu.detail.is_empty()
+}

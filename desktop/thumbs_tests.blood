@@ -1,0 +1,293 @@
+namespace desktop
+
+priv const PHOTO_KEY: str = "0123456789abcdef0123456789abcdef"
+priv const OTHER_KEY: str = "fedcba9876543210fedcba9876543210"
+
+priv fn thumb_chat(id: u64, title: str) -> WireChat {
+    WireChat { id, title: title.clone(), kind: "direct", unread: 0, restricted: false, has_gap: false, revision: 5, preview: "p", ts: 1_798_440_000 - id }
+}
+
+priv fn thumb_row(id: u64, body: str, key: str, kind: str) -> WireMessage {
+    WireMessage { id, chat: 1, sender: "Marina Costa", body: body.clone(), kind: kind.clone(), ts: 1_798_440_000 + id, mine: false, duration: 0, attachment: key.clone() }
+}
+
+priv fn thumb_reply(mut s: Fio, ticket: Ticket, move result: WireResult) { s.apply(Done { ticket, result: move result }) }
+
+/// Chat 1 open on a photo, a voice note with a recording, a plain message and a document.
+priv fn with_files() -> Fio {
+    let s = Fio.new(look_of(1, false))
+    s.archive_id = "archive"
+    thumb_reply(mut s, .Chats, WireResult { ok: true, chats: [thumb_chat(1, "Marina Costa"), thumb_chat(2, "Nora")] })
+    let rows: Vec<WireMessage> = [
+        thumb_row(10, "📷 IMG_2041.jpg", PHOTO_KEY, "text")
+        thumb_row(11, "🎙 0:05", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "voice")
+        thumb_row(12, "Até já", "", "text")
+        thumb_row(13, "📎 Plan.pdf", OTHER_KEY, "text")
+    ]
+    thumb_reply(mut s, .Latest { chat: 1 }, WireResult { ok: true, messages: move rows, revision: 5 })
+    s.threads[0].list.view = ui.engine.units(2000.0)
+    s.jobs.clear()
+    s.acts.clear()
+    s
+}
+
+/// The file sheet for chat 1 with `title` staged, as `stage_file` leaves it.
+priv fn staged(title: str, ms: u64) -> Fio {
+    let s = with_files()
+    s.set_draft(1, "Volto já")
+    s.act(.Menu { name: "attach", chat: 1, id: 0 })
+    s.act(action("document"))
+    s.acts.clear()
+    s.media.clip = Clip { key: PHOTO_KEY, title: title.clone(), ms }
+    s
+}
+
+priv fn attach_jobs(s: Fio) -> Vec<WireRequest> {
+    let out: Vec<WireRequest> = []
+    for j in s.jobs { if j.request.op == "attach" { out.push(j.request.clone()) } }
+    out
+}
+
+priv fn pixels(key: str, status: u64, kind: u64) -> ThumbPixels {
+    ThumbPixels { key: key.clone(), status, kind, w: if status == THUMB_READY { 4 } else { 0 }, h: if status == THUMB_READY { 3 } else { 0 } }
+}
+
+priv fn fake_image(n: u64) -> ui.ImageId { ui.ImageId { raw: n.to_u32() } }
+
+test "only files on screen and the staged one want a picture, never a voice note" {
+    let s = with_files()
+    let wanted = s.wanted_thumbs()
+    assert wanted.len() == 2 && wanted[0] == PHOTO_KEY && wanted[1] == OTHER_KEY
+    s.menu = Panel { name: "file", chat: 1 }
+    s.media.clip = Clip { key: "11111111111111111111111111111111", title: "📷 new.png" }
+    assert s.wanted_thumbs()[0] == "11111111111111111111111111111111"
+    s.media.clip.ms = 3000
+    assert !s.wanted_thumbs().contains("11111111111111111111111111111111")
+}
+
+test "a key is asked for once and its answer is kept once" {
+    let t = Thumbs {}
+    let fresh = t.touch([PHOTO_KEY, OTHER_KEY, PHOTO_KEY])
+    assert fresh.len() == 2
+    t.asked(PHOTO_KEY)
+    t.asked(OTHER_KEY)
+    assert t.waiting == 2 && t.touch([PHOTO_KEY, OTHER_KEY]).is_empty()
+    assert t.settle(pixels(PHOTO_KEY, THUMB_READY, THUMB_PHOTO), fake_image(7))
+    assert t.ready(PHOTO_KEY) && t.waiting == 1
+    // A second answer for the same key is not kept, so its picture goes back.
+    assert !t.settle(pixels(PHOTO_KEY, THUMB_READY, THUMB_PHOTO), fake_image(8))
+    assert t.waiting == 1
+    assert t.settle(pixels(OTHER_KEY, THUMB_PLAIN, 0), ui.ImageId.none())
+    assert !t.ready(OTHER_KEY) && t.waiting == 0
+    if t.find(OTHER_KEY) is .Some(row) { assert row.state == ThumbState.Plain } else { assert false }
+}
+
+test "a lock in a second window evicts pixels and discards unfinished previews" {
+    let s = with_files()
+    s.thumbs.asked(PHOTO_KEY)
+    assert s.thumbs.settle(pixels(PHOTO_KEY, THUMB_READY, THUMB_PHOTO), fake_image(9))
+    s.thumbs.asked(OTHER_KEY)
+    let locked = thumb_chat(1, "")
+    locked.locked = true
+    locked.restricted = true
+    s.check_visibility([locked, thumb_chat(2, "Nora")])
+    assert s.open == 0 && s.thumbs.images() == 0 && s.thumbs.waiting == 0
+    assert !s.thumbs.settle(pixels(OTHER_KEY, THUMB_READY, THUMB_PDF), fake_image(12))
+    let gone = s.thumbs.trim()
+    assert gone.len() == 1 && gone[0].raw == 9
+}
+
+test "a missing file says so instead of showing a picture" {
+    let s = with_files()
+    s.thumbs.asked(OTHER_KEY)
+    assert s.thumbs.settle(pixels(OTHER_KEY, THUMB_MISSING, 0), ui.ImageId.none())
+    assert s.file_facts("📎 Plan.pdf", s.thumbs.find(OTHER_KEY)) == s.media_problem("missing")
+    assert file_symbol("📎 Plan.pdf", s.thumbs.find(OTHER_KEY)) == "exclamationmark.triangle"
+}
+
+test "a PDF is named with its pages and other files with their kind" {
+    let s = with_files()
+    s.thumbs.asked(OTHER_KEY)
+    let page = ThumbPixels { pages: 3, ..pixels(OTHER_KEY, THUMB_READY, THUMB_PDF) }
+    assert s.thumbs.settle(page, fake_image(3))
+    assert s.file_facts("📎 Plan.pdf", s.thumbs.find(OTHER_KEY)) == "PDF · 3 pages"
+    assert s.file_facts("📎 notes.docx", .None) == "Document · DOCX"
+    assert s.file_facts("📎 README", .None) == "Document"
+    assert s.file_facts("🎥 clip.mov", .None) == "Video"
+    s.pt = true
+    assert s.file_facts("📎 Plan.pdf", s.thumbs.find(OTHER_KEY)) == "PDF · 3 páginas"
+    assert file_name("📎 Plan.pdf") == "Plan.pdf" && file_name("Plan.pdf") == "Plan.pdf"
+}
+
+test "no more than sixteen pictures stay, and what is on screen is never let go" {
+    let t = Thumbs {}
+    let keys: Vec<str> = ["${i}" for i in 0..20]
+    for i in 0..20 {
+        let _ = t.touch([keys[i].clone()])
+        t.asked(keys[i])
+        assert t.settle(pixels(keys[i], THUMB_READY, THUMB_PHOTO), fake_image(i + 1))
+    }
+    assert t.images() == 20
+    // The first four are the oldest, but the first is on screen again.
+    let _ = t.touch([keys[0].clone()])
+    let gone = t.trim()
+    assert gone.len() == 4 && t.images() == 16
+    assert t.ready(keys[0]) && !t.ready(keys[1]) && !t.ready(keys[4]) && t.ready(keys[5])
+    for g in gone { assert g.raw != 1 }
+}
+
+test "records without pictures are bounded too, but not those still being made" {
+    let t = Thumbs {}
+    for i in 0..60 {
+        let _ = t.touch(["$i"])
+        t.asked("$i")
+        if i >= 5 { assert t.settle(pixels("$i", THUMB_PLAIN, 0), ui.ImageId.none()) }
+    }
+    let _ = t.touch([])
+    assert t.trim().is_empty()
+    assert t.rows.len() == 48
+    for i in 0..5 { assert t.find("$i") is .Some(_) }
+}
+
+test "a dropped picture is released on the next trim" {
+    let t = Thumbs {}
+    let _ = t.touch([PHOTO_KEY])
+    t.asked(PHOTO_KEY)
+    t.drop(PHOTO_KEY)
+    assert t.find(PHOTO_KEY) is .None && t.waiting == 0
+    assert !t.settle(pixels(PHOTO_KEY, THUMB_READY, THUMB_PHOTO), fake_image(8))
+    t.asked(PHOTO_KEY)
+    assert t.settle(pixels(PHOTO_KEY, THUMB_READY, THUMB_PHOTO), fake_image(9))
+    t.drop(PHOTO_KEY)
+    assert t.find(PHOTO_KEY) is .None
+    let gone = t.trim()
+    assert gone.len() == 1 && gone[0].raw == 9
+}
+
+test "a picture keeps its proportions inside its frame" {
+    let tall = fit_picture(1000, 4000, 260.0, 320.0, 96.0)
+    assert tall.frame_h == 320.0 && tall.h == 320.0 && tall.w == 80.0 && tall.frame_w == 96.0
+    let wide = fit_picture(4000, 1000, 260.0, 320.0, 96.0)
+    assert wide.frame_w == 260.0 && wide.w == 260.0 && wide.h == 65.0 && wide.frame_h == 96.0
+    let plain = fit_picture(400, 300, 260.0, 320.0, 96.0)
+    assert plain.frame_w == 260.0 && plain.frame_h == 195.0 && plain.w == 260.0 && plain.h == 195.0
+}
+
+test "the caption has its own editor and the chat's draft is never touched" {
+    let s = staged("📷 IMG_2041.jpg", 0)
+    assert s.captioning() && s.editor_for() == EDITOR
+    s.menu.words = "  Pôr do sol 🌅\nem Cascais  "
+    s.act(action("postClip"))
+    let sent = attach_jobs(s)
+    assert sent.len() == 1 && sent[0].caption == "Pôr do sol 🌅\nem Cascais" && sent[0].body == "📷 IMG_2041.jpg"
+    assert s.draft(1) == "Volto já" && sends_of(s) == 0
+    thumb_reply(mut s, .Attach { chat: 1 }, WireResult { ok: true, id: 14, revision: 6 })
+    assert !s.menu.up() && s.media.clip.key.is_empty() && s.draft(1) == "Volto já" && s.editor_for() == 1
+}
+
+priv fn sends_of(s: Fio) -> u64 {
+    let n: u64 = 0
+    for j in s.jobs { if j.request.op == "send" { n += 1 } }
+    n
+}
+
+test "a missing private copy cannot be posted from the button or the caption editor" {
+    let s = staged("📷 IMG_2041.jpg", 0)
+    s.menu.words = "The view"
+    s.thumbs.asked(PHOTO_KEY)
+    assert s.thumbs.settle(pixels(PHOTO_KEY, THUMB_MISSING, 0), ui.ImageId.none())
+    for command in ["postClip", "save"] {
+        s.act(action(command))
+        assert attach_jobs(s).is_empty() && !s.media.sending
+        assert s.menu.name == "file" && s.menu.words == "The view" && !s.menu.detail.is_empty()
+        assert s.draft(1) == "Volto já"
+    }
+}
+
+test "a blank caption sends the file alone and a recording never has one" {
+    let s = staged("📎 Plan.pdf", 0)
+    s.menu.words = "   \n "
+    s.act(action("postClip"))
+    assert attach_jobs(s).len() == 1 && attach_jobs(s)[0].caption.is_empty()
+    let voice = staged("🎙 0:04", 4000)
+    assert !voice.captioning() && voice.editor_for() != EDITOR
+    voice.menu.words = "left over"
+    voice.act(action("postClip"))
+    assert attach_jobs(voice).len() == 1 && attach_jobs(voice)[0].caption.is_empty() && attach_jobs(voice)[0].duration == 4
+}
+
+test "Return in the caption editor sends, once, and nothing is sent by staging alone" {
+    let s = staged("📷 IMG_2041.jpg", 0)
+    assert attach_jobs(s).is_empty()
+    s.menu.words = "Olha"
+    s.act(action("save"))
+    s.act(action("save"))
+    assert attach_jobs(s).len() == 1 && attach_jobs(s)[0].caption == "Olha"
+}
+
+test "after an unanswered send the caption stays as it was so the retry can't add a second file" {
+    let s = staged("📷 IMG_2041.jpg", 0)
+    s.menu.words = "Primeira"
+    s.act(action("postClip"))
+    thumb_reply(mut s, .Attach { chat: 1 }, WireResult { error: "offline" })
+    assert s.media.unsure && s.menu.name == "file"
+    s.jobs.clear()
+    s.acts.clear()
+    s.menu.words = "Segunda"
+    s.act(action("postClip"))
+    assert attach_jobs(s).is_empty() && s.menu.words == "Primeira" && !s.menu.detail.is_empty()
+    let wrote = false
+    for a in s.acts { if a is .Write { chat, text } { wrote = chat == EDITOR && text == "Primeira" } }
+    assert wrote
+    s.act(action("postClip"))
+    let again = attach_jobs(s)
+    assert again.len() == 1 && again[0].caption == "Primeira" && again[0].key == PHOTO_KEY
+}
+
+test "a stale chat keeps the file and its caption and the caption can still change" {
+    let s = staged("📷 IMG_2041.jpg", 0)
+    s.menu.revision = 5
+    s.menu.words = "Antes"
+    s.act(action("postClip"))
+    thumb_reply(mut s, .Attach { chat: 1 }, WireResult { error: "stale" })
+    assert s.media.stale && !s.media.unsure && s.menu.name == "file" && s.media.clip.key == PHOTO_KEY
+    s.chats[0].revision = 6
+    s.jobs.clear()
+    s.menu.words = "Depois"
+    s.act(action("postClip"))
+    let sent = attach_jobs(s)
+    assert sent.len() == 1 && sent[0].caption == "Depois" && sent[0].revision == 6 && sent[0].key == PHOTO_KEY
+}
+
+test "a caption too long for the archive is refused here and kept" {
+    let s = staged("📎 Plan.pdf", 0)
+    let long: str = ""
+    for _ in 0..400 { long.push("abcdefghij") }
+    s.menu.words = long.clone()
+    s.act(action("postClip"))
+    assert attach_jobs(s).is_empty() && !s.media.sending && !s.menu.detail.is_empty() && s.menu.words == long
+}
+
+test "a reply chosen before staging goes with the file and its caption" {
+    let s = with_files()
+    s.act(.Menu { name: "attach", chat: 1, id: 0 })
+    s.act(action("document"))
+    s.media.reply_to = 12
+    s.media.clip = Clip { key: PHOTO_KEY, title: "📷 IMG_2041.jpg" }
+    s.menu.words = "Esta"
+    s.act(action("postClip"))
+    assert attach_jobs(s)[0].reply_to == 12 && attach_jobs(s)[0].caption == "Esta"
+}
+
+test "switching chats forgets what was still being made and keeps what was" {
+    let t = Thumbs {}
+    let _ = t.touch([PHOTO_KEY, OTHER_KEY])
+    t.asked(PHOTO_KEY)
+    t.asked(OTHER_KEY)
+    assert t.settle(pixels(PHOTO_KEY, THUMB_READY, THUMB_PHOTO), fake_image(4))
+    t.restart(2)
+    assert t.waiting == 0 && t.ready(PHOTO_KEY) && t.find(OTHER_KEY) is .None
+    assert t.touch([OTHER_KEY]).len() == 1
+    // A late answer for the forgotten key is not kept.
+    assert !t.settle(pixels(OTHER_KEY, THUMB_READY, THUMB_PHOTO), fake_image(5))
+}

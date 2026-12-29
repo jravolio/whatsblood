@@ -1,0 +1,43 @@
+namespace desktop
+
+test "switching languages keeps message data and contact names intact" {
+    let s = Fio.new(look_of(1, false))
+    assert s.label(.Chats) == "Chats"
+    assert s.say_message("Зоя #5") == "Message Зоя #5"
+    assert s.say_fresh(3) == "3 unread messages"
+    s.pt = true
+    assert s.label(.Chats) == "Conversas"
+    assert s.label(.Unread) == "Não lidas"
+    assert s.say_message("Зоя #5") == "Mensagem para Зоя #5"
+    assert s.say_fresh(1) == "1 mensagem não lida"
+    assert s.say_fresh(3) == "3 mensagens não lidas"
+    assert s.say_found(1, false) == "1 mensagem"
+    assert s.say_found(12, true) == "12 ou mais mensagens, mais recentes primeiro"
+    assert s.say_played("0:14", "0:23") == "0:14 de 0:23"
+}
+
+test "Portuguese headings and short dates use the same local calendar as the clock" {
+    let s = Fio.new(look_of(1, true))
+    s.now = 1798452000
+    s.pt = true
+    assert s.day(1798452000) == "Hoje"
+    assert s.day(1798365600) == "Ontem"
+    assert s.day(1798279200) == "sábado"
+    assert s.brief(1798279200) == "sáb."
+    assert s.day(1797598800) == "18 de dezembro"
+    assert s.day(1742551200) == "21 de março de 2025"
+    assert s.brief(1742551200) == "21/03/25"
+    assert s.brief(0) == ""
+    s.pt = false
+    assert s.day(1798279200) == "Saturday"
+    assert s.day(1742551200) == "21 March 2025"
+}
+
+test "the selected row has the right height even before it scrolls into view" {
+    for variant in 1..5 {
+        let s = Fio.new(look_of(variant, false))
+        s.chats = [WireChat { id, title: "Lisboa", kind: "group", unread: 0, restricted: false, has_gap: false, revision: 1, preview: "", ts: 1 } for id in 1..65]
+        s.fit_side()
+        assert s.side.rows.height(63) == ui.engine.units(s.look.row_h())
+    }
+}

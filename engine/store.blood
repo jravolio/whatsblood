@@ -1,0 +1,1428 @@
+/// The archive: the only code that reads or writes it, and the rules that move a chat forward.
+/// Every write is one `BEGIN IMMEDIATE` transaction that checks its preconditions inside the lock,
+/// so two writers holding the same revision can never both win.
+namespace fiod
+
+const BUSY_MS: i32 = 250
+const ME: str = "You"
+
+/// What `message_at` reads. The query must also join `DETAILS`.
+const MESSAGE_COLUMNS: str = "m.id, m.chat, m.sender, m.body, m.kind, m.ts, m.mine, m.duration,
+    (SELECT title FROM chats WHERE id=m.chat), strftime('%Y-%m-%dT%H:%M:%SZ', m.ts, 'unixepoch'),
+    EXISTS(SELECT 1 FROM fiod_stars WHERE message=m.id), (SELECT token FROM fiod_attachments WHERE message=m.id),
+    d.message, d.reaction, d.edited_at, d.pinned_until, d.reply_to,
+    CASE WHEN q.kind='voice' AND trim(q.body)='' THEN 'Voice message' ELSE substr(q.body, 1, $QUOTE_MAX) END, q.sender, q.mine,
+    CASE WHEN d.message THEN (SELECT card FROM fiod_cards WHERE message=m.id) END,
+    CASE WHEN d.message THEN (SELECT caption FROM fiod_captions WHERE rowid=m.id) END,
+    CASE WHEN q.id THEN (SELECT substr(caption, 1, $QUOTE_MAX) FROM fiod_captions WHERE rowid=q.id) END"
+
+/// What was done to message `m`, and the message it answers while that is still there. A quote is
+/// always read from its source, so it can neither outlive the words nor be found by searching them.
+const DETAILS: str = "LEFT JOIN fiod_details d ON d.message=m.id
+    LEFT JOIN messages q ON q.id=d.reply_to AND q.chat=m.chat AND q.deleted=0"
+
+/// Holds for a message anyone may read: not deleted, in a chat neither restricted, locked nor removed.
+const READABLE: str = "m.deleted=0
+    AND EXISTS(SELECT 1 FROM chats c WHERE c.id=m.chat AND c.restricted=0)
+    AND NOT EXISTS(SELECT 1 FROM fiod_chats f WHERE f.chat=m.chat AND (f.locked OR f.removed))"
+
+/// Holds for an undeleted message that belongs in the media list by itself: a voice clip, or words
+/// with a web link. A link is `http://` or `https://` before a letter or digit, or `www.` before one
+/// and not inside a longer word or an address. `lower` folds ASCII, which is all these need.
+///
+/// SQLite uses an index on this only for the very same words, and `media` insists on that index. To
+/// change them, give the index a new name as well, or existing archives will not open.
+const MEDIA: str = "deleted=0 AND (kind='voice'
+    OR lower(body) GLOB '*http://[0-9a-zÀ-ῼぁ-힣]*' OR lower(body) GLOB '*https://[0-9a-zÀ-ῼぁ-힣]*'
+    OR lower(' '||body) GLOB '*[^0-9a-z@]www.[0-9a-zÀ-ῼぁ-힣]*')"
+
+/// The schema has no event kind for what `manage` does, so those events are `read` with a target no
+/// message id reaches. A star's target also carries the message: `STARRED + id * 2`, plus 1 when set.
+const FLAGGED: u64 = 4503599627370496
+const ERASED: u64 = 4503599627370497
+const ACCESS: u64 = 4503599627370498
+const STARRED: u64 = 4503599627370499
+
+struct Statements {
+    begin_read: Stmt,
+    begin_write: Stmt,
+    commit: Stmt,
+    rollback: Stmt,
+    status: Stmt,
+    chat: Stmt,
+    chats: Stmt,
+    page: Stmt,
+    newer: Stmt,
+    visible: Stmt,
+    search: Stmt,
+    search_chat: Stmt,
+    dated: Stmt,
+    first_dated: Stmt,
+    changes: Stmt,
+    last_seq: Stmt,
+    drafts: Stmt,
+    draft: Stmt,
+    add_draft: Stmt,
+    keyed_draft: Stmt,
+    add_key: Stmt,
+    settle_draft: Stmt,
+    stale_drafts: Stmt,
+    last_visible: Stmt,
+    last_ts: Stmt,
+    add_message: Stmt,
+    advance: Stmt,
+    clear_unread: Stmt,
+    add_event: Stmt,
+    last_chat: Stmt,
+    remember: Stmt,
+    composers: Stmt,
+    composer: Stmt,
+    save_composer: Stmt,
+    clear_composer: Stmt,
+    mark_sent: Stmt,
+    set_flags: Stmt,
+    count_chats: Stmt,
+    add_chat: Stmt,
+    star: Stmt,
+    unstar: Stmt,
+    delete_message: Stmt,
+    lower_unread: Stmt,
+    delete_messages: Stmt,
+    unstar_chat: Stmt,
+    redact_drafts: Stmt,
+    redact_draft: Stmt,
+    attached: Stmt,
+    add_attachment: Stmt,
+    add_caption: Stmt,
+    stars: Stmt,
+    media: Stmt,
+    pins: Stmt,
+    pinned: Stmt,
+    save_details: Stmt,
+    edit_message: Stmt,
+    rename: Stmt,
+    published: Stmt,
+    add_card: Stmt,
+    save_card: Stmt,
+    reach: Stmt,
+    count_stars: Stmt,
+    unstar_all: Stmt,
+    last_change: Stmt,
+    typed: Stmt,
+    swept: Stmt,
+    add_sweep: Stmt,
+}
+
+/// One open archive, ready to serve.
+pub struct Store {
+    priv db: Sqlite,
+    priv sql: Statements,
+    /// Names this archive, not its contents: a copy made before its first open gets its own.
+    priv id: str,
+}
+
+/// What the user decided about a chat. A chat without a row has none of it.
+@derive(Copy, Eq)
+struct Flags {
+    pinned: bool,
+    archived: bool,
+    manual: bool,
+    blocked: bool,
+    locked: bool,
+    favorite: bool,
+    removed: bool,
+    muted_until: u64,
+}
+
+/// `restricted` is the archive's own mark, which nothing here changes. A lock is in `flags`.
+@derive(Copy)
+struct Chat { restricted: bool, has_gap: bool, revision: u64, unread: u64, flags: Flags }
+
+priv fn Chat.sealed(c: Chat) -> bool { c.restricted || c.flags.locked }
+
+/// Opens the archive at `path`, adds the engine's own tables and indexes, and compiles every query,
+/// which is also what proves the schema is the one it expects.
+pub fn Store.open(path: str) -> Store needs { SqliteSys } fails { SqlError, std.Malformed } {
+    let db = Sqlite.open(path, BUSY_MS)?
+    let (id, sql) = try {
+        db.run("PRAGMA trusted_schema=OFF")?
+        db.run("PRAGMA synchronous=FULL")?
+        db.run("PRAGMA temp_store=MEMORY")?
+        db.run("PRAGMA cache_size=-32768")?
+        // Check the seed before taking a write transaction. WAL is persistent,
+        // so defer it until the schema and every application query agree.
+        db.run("""
+            SELECT c.id,c.title,c.kind,c.unread,c.restricted,c.has_gap,c.revision,
+                   m.id,m.chat,m.sender,m.body,m.kind,m.ts,m.mine,m.duration,m.deleted,
+                   f.rowid,f.body,f.message_fts,d.id,d.chat,d.agent,d.body,d.revision,d.state,
+                   e.seq,e.chat,e.kind,e.target,e.revision
+            FROM chats c, messages m, message_fts f, drafts d, events e LIMIT 0
+            """)?
+        db.run("BEGIN IMMEDIATE")?
+        let loaded = ready(mut db)?
+        db.run("COMMIT")?
+        db.run("PRAGMA journal_mode=WAL")?
+        loaded
+    } catch {
+        SqlError { code } => {
+            // Finalizing all statements and closing also rolls back an incomplete migration.
+            db.close()
+            fail SqlError { code }
+        },
+    }
+    Store { db, sql, id }
+}
+
+priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { SqlError } {
+    db.run("CREATE TABLE IF NOT EXISTS fiod_archive(id INTEGER PRIMARY KEY CHECK(id=1), store TEXT NOT NULL)")?
+    db.run("INSERT OR IGNORE INTO fiod_archive VALUES(1, lower(hex(randomblob(16))))")?
+    db.run("CREATE TABLE IF NOT EXISTS fiod_draft_keys(agent TEXT NOT NULL, key TEXT NOT NULL, draft INTEGER NOT NULL, PRIMARY KEY(agent, key)) WITHOUT ROWID")?
+    db.run("CREATE TABLE IF NOT EXISTS fiod_window(id INTEGER PRIMARY KEY CHECK(id=1), chat INTEGER NOT NULL)")?
+    db.run("CREATE TABLE IF NOT EXISTS fiod_composers(chat INTEGER PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL)")?
+    db.run("CREATE TABLE IF NOT EXISTS fiod_sent_editors(chat INTEGER PRIMARY KEY, revision INTEGER NOT NULL)")?
+    db.run("""
+        CREATE TABLE IF NOT EXISTS fiod_chats(chat INTEGER PRIMARY KEY, pinned INTEGER NOT NULL, archived INTEGER NOT NULL,
+            manual INTEGER NOT NULL, blocked INTEGER NOT NULL, locked INTEGER NOT NULL, favorite INTEGER NOT NULL,
+            removed INTEGER NOT NULL, muted_until INTEGER NOT NULL)
+        """)?
+    db.run("CREATE TABLE IF NOT EXISTS fiod_stars(message INTEGER PRIMARY KEY)")?
+    db.run("CREATE TABLE IF NOT EXISTS fiod_attachments(message INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE)")?
+    db.run("""
+        CREATE TABLE IF NOT EXISTS fiod_details(message INTEGER PRIMARY KEY, reaction TEXT NOT NULL, edited_at INTEGER NOT NULL,
+            pinned_until INTEGER NOT NULL, reply_to INTEGER NOT NULL)
+        """)?
+    // Every message in these two has a row in fiod_details too, which is what tells a reader to look.
+    db.run("CREATE TABLE IF NOT EXISTS fiod_cards(message INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, card TEXT NOT NULL)")?
+    // Both holds and finds captions, by message id. The label is the message's body again.
+    db.run("CREATE VIRTUAL TABLE IF NOT EXISTS fiod_captions USING fts5(label, caption, tokenize='unicode61 remove_diacritics 2')")?
+    db.run("CREATE INDEX IF NOT EXISTS fiod_details_pinned ON fiod_details(message) WHERE pinned_until>0")?
+    db.run("CREATE INDEX IF NOT EXISTS fiod_messages_media ON messages(id, chat) WHERE $MEDIA")?
+    // What an earlier engine used for voice clips alone.
+    db.run("DROP INDEX IF EXISTS fiod_messages_voice")?
+    db.run("CREATE INDEX IF NOT EXISTS fiod_messages_visible ON messages(chat, id) WHERE deleted=0")?
+    db.run("CREATE INDEX IF NOT EXISTS fiod_messages_dated ON messages(chat, ts) WHERE deleted=0")?
+    db.run("CREATE INDEX IF NOT EXISTS fiod_drafts_pending ON drafts(chat, id) WHERE state='pending'")?
+    // Withdrawing the words of a chat's proposals must not read every other chat's.
+    db.run("CREATE INDEX IF NOT EXISTS fiod_drafts_worded ON drafts(chat) WHERE body<>''")?
+    db.run("CREATE TABLE IF NOT EXISTS fiod_sweeps(token TEXT PRIMARY KEY, chats INTEGER NOT NULL, messages INTEGER NOT NULL,
+        stars INTEGER NOT NULL, drafts INTEGER NOT NULL, seq INTEGER NOT NULL) WITHOUT ROWID")?
+    let archive = db.prepare("SELECT store FROM fiod_archive")?
+    defer archive.reset()
+    let id = if archive.step()? { archive.str(0) } else { "" }
+    let sql = Statements {
+        begin_read: db.prepare("BEGIN")?,
+        begin_write: db.prepare("BEGIN IMMEDIATE")?,
+        commit: db.prepare("COMMIT")?,
+        rollback: db.prepare("ROLLBACK")?,
+        status: db.prepare("SELECT (SELECT count(*) FROM messages), (SELECT count(*) FROM chats), (SELECT coalesce(max(seq), 0) FROM events)")?,
+        chat: db.prepare("""
+            SELECT c.restricted, c.has_gap, c.revision, c.unread,
+                f.pinned, f.archived, f.manual, f.blocked, f.locked, f.favorite, f.removed, f.muted_until
+            FROM chats c LEFT JOIN fiod_chats f ON f.chat=c.id WHERE c.id=?1
+            """)?,
+        chats: db.prepare("""
+            WITH latest AS (
+                SELECT c.*, f.*, c.restricted OR coalesce(f.locked, 0) AS sealed,
+                    CASE WHEN c.restricted OR f.locked THEN 0 ELSE coalesce(
+                        (SELECT v.id FROM messages v WHERE v.chat=c.id AND v.deleted=0 ORDER BY v.id DESC LIMIT 1), 0) END AS last
+                FROM chats c LEFT JOIN fiod_chats f ON f.chat=c.id
+                WHERE f.chat IS NULL OR (f.removed=0 AND (f.locked=0 OR ?1)))
+            SELECT l.id, l.title, l.kind, l.unread, l.sealed, l.has_gap, l.revision,
+                CASE WHEN m.kind='voice' AND trim(m.body)='' THEN 'Voice message' ELSE substr(m.body, 1, 200) END, m.ts,
+                CASE WHEN l.sealed THEN 0 ELSE (SELECT count(*) FROM drafts d WHERE d.chat=l.id AND d.state='pending') END,
+                l.pinned, l.archived, l.blocked, l.locked, l.favorite, l.manual, m.mine, l.muted_until,
+                (SELECT substr(caption, 1, 200) FROM fiod_captions WHERE rowid=m.id)
+            FROM latest l LEFT JOIN messages m ON m.id=l.last
+            ORDER BY coalesce(l.pinned, 0) DESC, l.last DESC, l.id
+            """)?,
+        page: db.prepare("SELECT $MESSAGE_COLUMNS FROM messages m $DETAILS WHERE m.chat=?1 AND m.deleted=0 AND m.id<?2 ORDER BY m.id DESC LIMIT ?3")?,
+        newer: db.prepare("SELECT $MESSAGE_COLUMNS FROM messages m $DETAILS WHERE m.chat=?1 AND m.deleted=0 AND m.id>?2 ORDER BY m.id LIMIT ?3")?,
+        visible: db.prepare("SELECT $MESSAGE_COLUMNS FROM messages m $DETAILS WHERE m.id=?1 AND m.chat=?2 AND m.deleted=0")?,
+        search: db.prepare(search_sql(""))?,
+        search_chat: db.prepare(search_sql("AND m.chat=?3"))?,
+        dated: db.prepare(kept_sql("""
+            SELECT id FROM messages m INDEXED BY fiod_messages_dated WHERE chat=?3 AND deleted=0 AND ts>=?5 AND ts<?6 AND id<?1 AND $READABLE
+            """))?,
+        first_dated: db.prepare("SELECT coalesce(min(id), 0) FROM messages INDEXED BY fiod_messages_dated WHERE chat=?1 AND deleted=0 AND ts>=?2 AND ts<?3")?,
+        changes: db.prepare("""
+            SELECT seq, chat, kind, target, revision FROM events e
+            WHERE seq>?1 AND (?3 OR NOT EXISTS(SELECT 1 FROM fiod_chats f WHERE f.chat=e.chat AND (f.locked OR f.removed)))
+            ORDER BY seq LIMIT ?2
+            """)?,
+        last_seq: db.prepare("SELECT coalesce(max(seq), 0) FROM events")?,
+        drafts: db.prepare("""
+            SELECT id, chat, agent, body, revision FROM (
+                SELECT * FROM drafts WHERE chat=?1 AND state='pending' ORDER BY id DESC LIMIT ?2)
+            ORDER BY id
+            """)?,
+        draft: db.prepare("SELECT chat, revision, state, body FROM drafts WHERE id=?1")?,
+        add_draft: db.prepare("INSERT INTO drafts(chat, agent, body, revision, state) VALUES(?1, ?2, ?3, ?4, 'pending') RETURNING id")?,
+        keyed_draft: db.prepare("SELECT d.id, d.chat, d.revision, d.body, d.state FROM fiod_draft_keys k JOIN drafts d ON d.id=k.draft WHERE k.agent=?1 AND k.key=?2")?,
+        add_key: db.prepare("INSERT INTO fiod_draft_keys(agent, key, draft) VALUES(?1, ?2, ?3)")?,
+        settle_draft: db.prepare("UPDATE drafts SET state=?2 WHERE id=?1 AND state='pending'")?,
+        stale_drafts: db.prepare("UPDATE drafts SET state='stale' WHERE chat=?1 AND state='pending'")?,
+        last_visible: db.prepare("SELECT id FROM messages WHERE chat=?1 AND deleted=0 ORDER BY id DESC LIMIT 1")?,
+        last_ts: db.prepare("SELECT ts FROM messages WHERE chat=?1 AND deleted=0 ORDER BY id DESC LIMIT 1")?,
+        add_message: db.prepare("""
+            INSERT INTO messages(chat, sender, body, kind, ts, mine, duration, deleted)
+            VALUES(?1, ?2, ?3, CASE WHEN ?6>0 THEN 'voice' ELSE 'text' END, ?4, ?5, ?6, 0) RETURNING id
+            """)?,
+        advance: db.prepare("UPDATE chats SET revision=revision+1, unread=unread+?2 WHERE id=?1 RETURNING revision")?,
+        clear_unread: db.prepare("UPDATE chats SET unread=0 WHERE id=?1 AND unread<>0")?,
+        add_event: db.prepare("INSERT INTO events(chat, kind, target, revision) VALUES(?1, ?2, ?3, ?4)")?,
+        last_chat: db.prepare("SELECT coalesce((SELECT w.chat FROM fiod_window w JOIN chats c ON c.id=w.chat
+            LEFT JOIN fiod_chats f ON f.chat=c.id WHERE c.restricted=0 AND NOT coalesce(f.locked OR f.removed, 0)), 0)")?,
+        remember: db.prepare("INSERT INTO fiod_window(id, chat) VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET chat=excluded.chat WHERE chat<>excluded.chat")?,
+        composers: db.prepare("""
+            SELECT d.chat, d.body, d.revision, coalesce(e.revision, 0) FROM fiod_composers d JOIN chats c ON c.id=d.chat
+                LEFT JOIN fiod_chats f ON f.chat=c.id LEFT JOIN fiod_sent_editors e ON e.chat=d.chat
+            WHERE c.restricted=0 AND NOT coalesce(f.locked OR f.removed, 0) ORDER BY d.chat
+            """)?,
+        composer: db.prepare("SELECT body, revision FROM fiod_composers WHERE chat=?1")?,
+        save_composer: db.prepare("""
+            INSERT INTO fiod_composers(chat, body, revision) VALUES(?1, ?2, 1)
+            ON CONFLICT(chat) DO UPDATE SET body=excluded.body, revision=revision+1 RETURNING revision
+            """)?,
+        clear_composer: db.prepare("""
+            UPDATE fiod_composers SET body='', revision=revision+1
+            WHERE chat=?1 AND revision=?2 AND body<>'' RETURNING revision
+            """)?,
+        mark_sent: db.prepare("INSERT INTO fiod_sent_editors(chat, revision) VALUES(?1, ?2) ON CONFLICT(chat) DO UPDATE SET revision=excluded.revision")?,
+        set_flags: db.prepare("""
+            INSERT OR REPLACE INTO fiod_chats(chat, pinned, archived, manual, blocked, locked, favorite, removed, muted_until)
+            VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            """)?,
+        count_chats: db.prepare("SELECT count(*) FROM chats c WHERE NOT EXISTS(SELECT 1 FROM fiod_chats f WHERE f.chat=c.id AND f.removed)")?,
+        add_chat: db.prepare("INSERT INTO chats(title, kind, unread, restricted, has_gap, revision) VALUES(?1, ?2, 0, 0, 0, 1) RETURNING id")?,
+        star: db.prepare("INSERT OR IGNORE INTO fiod_stars(message) VALUES(?1) RETURNING message")?,
+        unstar: db.prepare("DELETE FROM fiod_stars WHERE message=?1 RETURNING message")?,
+        delete_message: db.prepare("UPDATE messages SET deleted=1 WHERE id=?1")?,
+        lower_unread: db.prepare("""
+            UPDATE chats SET unread=unread-1 WHERE id=?1 AND unread>0 AND EXISTS(SELECT 1 FROM messages WHERE id=?2 AND mine=0)
+                AND unread>(SELECT count(*) FROM messages WHERE chat=?1 AND id>?2 AND deleted=0 AND mine=0)
+            """)?,
+        delete_messages: db.prepare("UPDATE messages SET deleted=1 WHERE chat=?1 AND deleted=0")?,
+        unstar_chat: db.prepare("DELETE FROM fiod_stars WHERE message IN (SELECT s.message FROM fiod_stars s JOIN messages m ON m.id=s.message WHERE m.chat=?1)")?,
+        redact_drafts: db.prepare("UPDATE drafts SET body='' WHERE chat=?1 AND body<>''")?,
+        redact_draft: db.prepare("""
+            UPDATE drafts SET body='' WHERE chat=?1 AND body<>'' AND body=?2
+                AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat=?1 AND m.deleted=0 AND m.body=drafts.body)
+            """)?,
+        attached: db.prepare("""
+            SELECT m.id, m.chat, m.body, m.duration, d.reply_to, (SELECT caption FROM fiod_captions WHERE rowid=m.id) FROM fiod_attachments a JOIN messages m ON m.id=a.message
+                LEFT JOIN fiod_details d ON d.message=m.id WHERE a.token=?1
+            """)?,
+        add_attachment: db.prepare("INSERT INTO fiod_attachments(message, token) VALUES(?1, ?2)")?,
+        add_caption: db.prepare("INSERT INTO fiod_captions(rowid, label, caption) VALUES(?1, ?2, ?3)")?,
+        stars: db.prepare(kept_sql("""
+            SELECT s.message AS id FROM fiod_stars s CROSS JOIN messages m ON m.id=s.message
+            WHERE s.message<?1 AND $READABLE AND (?3=0 OR m.chat=?3)
+            """))?,
+        media: db.prepare(kept_sql("""
+            SELECT id FROM messages m INDEXED BY fiod_messages_media WHERE $MEDIA AND id<?1 AND (?3=0 OR chat=?3) AND $READABLE
+            UNION SELECT a.message FROM fiod_attachments a CROSS JOIN messages m ON m.id=a.message
+            WHERE a.message<?1 AND $READABLE AND (?3=0 OR m.chat=?3)
+            """))?,
+        pins: db.prepare(kept_sql("""
+            SELECT p.message AS id FROM fiod_details p INDEXED BY fiod_details_pinned CROSS JOIN messages m ON m.id=p.message
+            WHERE p.pinned_until>0 AND p.pinned_until>?4 AND p.message<?1 AND $READABLE AND (?3=0 OR m.chat=?3)
+            """))?,
+        pinned: db.prepare("""
+            SELECT count(*) FROM fiod_details p INDEXED BY fiod_details_pinned CROSS JOIN messages m ON m.id=p.message
+            WHERE p.pinned_until>0 AND p.pinned_until>?2 AND m.chat=?1 AND m.deleted=0 AND m.id<>?3
+            """)?,
+        save_details: db.prepare("""
+            INSERT OR REPLACE INTO fiod_details(message, reaction, edited_at, pinned_until, reply_to) VALUES(?1, ?2, ?3, ?4, ?5)
+            """)?,
+        edit_message: db.prepare("UPDATE messages SET body=?2 WHERE id=?1")?,
+        rename: db.prepare("UPDATE chats SET title=?2 WHERE id=?1 AND title<>?2 RETURNING id")?,
+        published: db.prepare("""
+            SELECT m.id, m.chat, m.body, d.reply_to, a.card FROM fiod_cards a JOIN messages m ON m.id=a.message
+                LEFT JOIN fiod_details d ON d.message=m.id WHERE a.token=?1
+            """)?,
+        add_card: db.prepare("INSERT INTO fiod_cards(message, token, card) VALUES(?1, ?2, ?3)")?,
+        save_card: db.prepare("UPDATE fiod_cards SET card=?2 WHERE message=?1")?,
+        reach: db.prepare("""
+            SELECT c.id, CASE WHEN ?1='archive' THEN 0 ELSE (SELECT count(*) FROM messages m WHERE m.chat=c.id AND m.deleted=0) END,
+                ?1<>'archive' AND coalesce(d.body, '')<>'', coalesce(d.revision, 0)
+            FROM chats c LEFT JOIN fiod_chats f ON f.chat=c.id LEFT JOIN fiod_composers d ON d.chat=c.id
+            WHERE c.restricted=0 AND NOT coalesce(f.locked OR f.removed, 0) AND CASE ?1
+                WHEN 'archive' THEN NOT coalesce(f.archived, 0)
+                WHEN 'clear' THEN c.unread<>0 OR coalesce(f.manual, 0) OR coalesce(d.body, '')<>''
+                    OR EXISTS(SELECT 1 FROM messages m WHERE m.chat=c.id AND m.deleted=0)
+                    OR EXISTS(SELECT 1 FROM drafts p WHERE p.chat=c.id AND p.body<>'')
+                ELSE 1 END
+            ORDER BY c.id
+            """)?,
+        count_stars: db.prepare("SELECT count(*) FROM fiod_stars s CROSS JOIN messages m ON m.id=s.message WHERE $READABLE")?,
+        unstar_all: db.prepare("DELETE FROM fiod_stars WHERE message IN (SELECT s.message FROM fiod_stars s CROSS JOIN messages m ON m.id=s.message WHERE $READABLE)")?,
+        last_change: db.prepare("SELECT seq FROM events WHERE kind='message' OR target>=$FLAGGED ORDER BY seq DESC LIMIT 1")?,
+        typed: db.prepare("SELECT coalesce(sum(revision), 0) FROM fiod_composers")?,
+        swept: db.prepare("SELECT chats, messages, stars, drafts, seq FROM fiod_sweeps WHERE token=?1")?,
+        add_sweep: db.prepare("INSERT INTO fiod_sweeps(token, chats, messages, stars, drafts, seq) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?,
+    }
+    (id, sql)
+}
+
+/// Finds `?4` in what was said, and in the names and captions of files together, so words from both
+/// find a file, from `?5` until just before `?6`. The `CROSS JOIN`s keep FTS5 driving: each half comes newest first by itself, which
+/// lets the two be merged without a sort and stop at the limit.
+priv fn search_sql(filter: str) -> str {
+    kept_sql("${found_in("message_fts", filter)} UNION ${found_in("fiod_captions", filter)}")
+}
+
+priv fn found_in(table: str, filter: str) -> str {
+    "SELECT f.rowid AS id FROM $table f CROSS JOIN messages m ON m.id=f.rowid WHERE f.$table MATCH ?4 AND f.rowid<?1 AND m.ts>=?5 AND m.ts<?6 AND $READABLE $filter"
+}
+
+/// The newest `?2` of the message ids `picked` selects: readable, below `?1`, in chat `?3` or (0) in
+/// every chat. The limit is inside, where both sources come in id order, so reading stops there.
+priv fn kept_sql(picked: str) -> str {
+    """
+    SELECT $MESSAGE_COLUMNS FROM ($picked ORDER BY id DESC LIMIT ?2) k CROSS JOIN messages m ON m.id=k.id $DETAILS
+    ORDER BY m.id DESC
+    """
+}
+
+/// Folds the write-ahead log back into the archive and closes it as one file. Leaving WAL mode is
+/// what removes the log: Apple's SQLite keeps it past the last close otherwise.
+pub fn Store.close(move s: Store) needs { SqliteSys } {
+    let Store { db, .. } = s
+    // Another reader can hold the log open; the archive is complete with it either way.
+    db.run("PRAGMA wal_checkpoint(TRUNCATE)") ?? ()
+    db.run("PRAGMA journal_mode=DELETE") ?? ()
+    db.close()
+}
+
+/// The exclusive end of an `id < before` page: absent means from the newest.
+priv fn end_of(before: u64) -> u64 { if before == 0 || before > ID_MAX { ID_MAX } else { before } }
+
+/// Undoes an open transaction. SQLite may already have rolled one back itself.
+priv fn abandon(s: Store) needs { SqliteSys } {
+    if s.db.in_transaction() {
+        s.sql.rollback.exec() ?? ()
+    }
+}
+
+/// The chat as `surface` may know it. A removed chat is gone for everyone, a locked one for agents.
+priv fn chat_of(s: Store, surface: Surface, chat: u64) -> Chat needs { SqliteSys } fails { SqlError, Refusal } {
+    let q = s.sql.chat
+    defer q.reset()
+    q.bind(1, std.num.min(chat, ID_MAX))?
+    if !q.step()? { fail .NotFound }
+    let flags = Flags {
+        pinned: q.int(4) != 0,
+        archived: q.int(5) != 0,
+        manual: q.int(6) != 0,
+        blocked: q.int(7) != 0,
+        locked: q.int(8) != 0,
+        favorite: q.int(9) != 0,
+        removed: q.int(10) != 0,
+        muted_until: q.int(11),
+    }
+    if flags.removed || (flags.locked && surface is .Agent) { fail .NotFound }
+    Chat { restricted: q.int(0) != 0, has_gap: q.int(1) != 0, revision: q.int(2), unread: q.int(3), flags }
+}
+
+/// The chat, if its contents may be read or changed.
+priv fn open_chat(s: Store, surface: Surface, chat: u64) -> Chat needs { SqliteSys } fails { SqlError, Refusal } {
+    let found = chat_of(s, surface, chat)?
+    if found.sealed() { fail .Restricted }
+    found
+}
+
+/// The chat, if messages and proposals may be added to it. Whom the user blocked is theirs to know,
+/// so an agent only learns that the chat is closed to it.
+priv fn live_chat(s: Store, surface: Surface, chat: u64) -> Chat needs { SqliteSys } fails { SqlError, Refusal } {
+    let found = open_chat(s, surface, chat)?
+    if found.flags.blocked { fail if surface is .App { Refusal.Blocked } else { Refusal.Restricted } }
+    found
+}
+
+/// The message `q` is on, as `surface` may see it: an agent is told of a file, not the app's name for it.
+priv fn message_at(q: Stmt, surface: Surface) -> MessageRow needs { SqliteSys } {
+    let token = q.str(11)
+    let row = MessageRow {
+        id: q.int(0),
+        chat: q.int(1),
+        sender: q.str(2),
+        body: q.str(3),
+        kind: q.str(4),
+        ts: q.int(5),
+        mine: q.int(6) != 0,
+        duration: q.int(7),
+        title: q.str(8),
+        sent_at: q.str(9),
+        starred: flag(q.int(10) != 0),
+        file: flag(surface is .Agent && !token.is_empty()),
+        attachment: if surface is .App { token } else { "" },
+    }
+    // Most messages have no details, and reading the empty columns would show in every page.
+    if q.int(12) == 0 { return row }
+    row.reaction = q.str(13)
+    row.edited_at = some(q.int(14))
+    row.pinned_until = some(q.int(15))
+    row.reply_to = some(q.int(16))
+    row.quote = snippet(q.str(17))
+    row.quote_sender = q.str(18)
+    row.quote_mine = flag(q.int(19) != 0)
+    let card = card_at(q, 20)
+    row.poll = card.poll
+    row.event = card.event
+    row.caption = q.str(21)
+    row.quote_caption = snippet(q.str(22))
+    row
+}
+
+/// The card in column `at`, empty when there is none.
+priv fn card_at(q: Stmt, at: i32) -> Card needs { SqliteSys } {
+    let text = q.str(at)
+    if text.is_empty() { return Card {} }
+    try { std.json.decode<Card>(text)? } catch { std.json.Bad { .. } => Card {} }
+}
+
+/// Up to `rows` messages from `q`, which was asked for one more, and whether that one was there.
+priv fn take_page(q: Stmt, surface: Surface, rows: u64) -> (Vec<MessageRow>, bool) needs { SqliteSys } fails { SqlError } {
+    let found: Vec<MessageRow> = []
+    while q.step()? {
+        if found.len() == rows { return (found, true) }
+        found.push(message_at(q, surface))
+    }
+    (found, false)
+}
+
+pub fn Store.status(s: Store) -> Status needs { SqliteSys } fails { SqlError } {
+    let q = s.sql.status
+    defer q.reset()
+    let _ = q.step()?
+    Status { messages: q.int(0), chats: q.int(1), seq: q.int(2), store: s.id.clone() }
+}
+
+/// Chats by their newest visible message, all of them or (`query` not empty) those whose title
+/// contains it, whatever its case or Latin accents. A restricted chat is listed by its title alone:
+/// no preview, no time, no count of proposals. So is a locked one in the app; agents never see it.
+pub fn Store.chats(s: Store, surface: Surface, query: str, rows: u64) -> ChatList needs { SqliteSys } fails { SqlError, Refusal } {
+    if !query.is_empty() && (is_blank(query) || query.len() > QUERY_MAX) { fail .BadQuery }
+    let wanted = fold(query)
+    let q = s.sql.chats
+    defer q.reset()
+    q.bind(1, if surface is .App { 1 } else { 0 })?
+    let chats: Vec<ChatRow> = []
+    while q.step()? {
+        if !wanted.is_empty() && !fold(q.str(1)).contains(wanted) { continue }
+        // A truncated name lookup must not look like a unique match.
+        if chats.len() == rows { return ChatList { chats, has_more: true } }
+        chats.push(ChatRow {
+            id: q.int(0),
+            title: q.str(1),
+            kind: q.str(2),
+            unread: q.int(3),
+            restricted: q.int(4) != 0,
+            has_gap: q.int(5) != 0,
+            revision: q.int(6),
+            preview: q.str(7),
+            ts: q.int(8),
+            pending: q.int(9),
+            pinned: flag(q.int(10) != 0),
+            archived: flag(q.int(11) != 0),
+            blocked: flag(q.int(12) != 0 && surface is .App),
+            locked: flag(q.int(13) != 0),
+            favorite: flag(q.int(14) != 0),
+            manual: flag(q.int(15) != 0),
+            preview_mine: flag(q.int(16) != 0),
+            muted_until: some(q.int(17)),
+            preview_caption: q.str(18),
+        })
+    }
+    ChatList { chats, has_more: false }
+}
+
+/// Up to `rows` messages of `chat` past the exclusive `bound`, in the order `q` reads them.
+priv fn page_of(q: Stmt, surface: Surface, chat: u64, bound: u64, rows: u64) -> (Vec<MessageRow>, bool) needs { SqliteSys } fails { SqlError } {
+    defer q.reset()
+    q.bind(1, chat)?
+    q.bind(2, bound)?
+    q.bind(3, rows + 1)?
+    take_page(q, surface, rows)?
+}
+
+/// Up to `rows` visible messages of `chat`, oldest first: the next ones after `after` when it is
+/// set, and otherwise the newest ones older than `before`. `has_more` looks the way the page does.
+/// Either bound may name a message that is deleted, elsewhere or was never there.
+pub fn Store.messages(s: Store, surface: Surface, chat: u64, bounds: Bounds, rows: u64) -> Page needs { SqliteSys } fails { SqlError, Refusal } {
+    s.sql.begin_read.exec()?
+    defer abandon(s)
+    let found = open_chat(s, surface, chat)?
+    if bounds.clash() { fail .BadRequest }
+    let forward = bounds.after != 0
+    let (messages, has_more) = if forward {
+        page_of(s.sql.newer, surface, chat, std.num.min(bounds.after, ID_MAX), rows)?
+    } else {
+        page_of(s.sql.page, surface, chat, end_of(bounds.before), rows)?
+    }
+    if !forward { messages.reverse() }
+    Page { messages, revision: found.revision, has_more, has_gap: found.has_gap }
+}
+
+/// Message `around` of `chat` with up to `rows` visible neighbours on each side, oldest first, all
+/// from one snapshot. Unlike a bound, the anchor has to be there to be shown.
+pub fn Store.around(s: Store, surface: Surface, chat: u64, bounds: Bounds, rows: u64) -> Window needs { SqliteSys } fails { SqlError, Refusal } {
+    s.sql.begin_read.exec()?
+    defer abandon(s)
+    let found = open_chat(s, surface, chat)?
+    if bounds.clash() { fail .BadRequest }
+    let anchor = std.num.min(bounds.around, ID_MAX)
+    let q = s.sql.visible
+    defer q.reset()
+    q.bind(1, anchor)?
+    q.bind(2, chat)?
+    if !q.step()? { fail .NotFound }
+    let (messages, has_older) = page_of(s.sql.page, surface, chat, anchor, rows)?
+    let (after, has_newer) = page_of(s.sql.newer, surface, chat, anchor, rows)?
+    messages.reverse()
+    messages.push(message_at(q, surface))
+    messages.append_move(move after)
+    Window { messages, anchor, revision: found.revision, has_older, has_newer, has_more: has_older || has_newer, has_gap: found.has_gap }
+}
+
+/// Visible messages matching `r.query`, newest first, in one chat or (`r.chat` 0) in every readable
+/// one, sent from `r.since` until just before `r.until`. With no words, everything said in one chat
+/// in that time, and its oldest message, which is where a person who picked a day wants to start.
+pub fn Store.search(s: Store, surface: Surface, r: Request) -> Hits needs { SqliteSys } fails { SqlError, Refusal } {
+    let dated = r.since != 0 || r.until != 0
+    let wordless = is_blank(r.query)
+    if r.query.len() > QUERY_MAX || (wordless && (r.chat == 0 || !dated)) { fail .BadQuery }
+    if r.until != 0 && r.until <= r.since { fail .BadRequest }
+    let since = std.num.min(r.since, ID_MAX)
+    let until = end_of(r.until)
+    s.sql.begin_read.exec()?
+    defer abandon(s)
+    let none = Hits { messages: [], has_more: false }
+    if r.chat != 0 && chat_of(s, surface, r.chat)?.sealed() { return none }
+    let expression = fts_expression(r.query)
+    if expression.is_empty() && !wordless { return none }
+    let q = if wordless { s.sql.dated } else if r.chat == 0 { s.sql.search } else { s.sql.search_chat }
+    let rows = r.rows()
+    defer q.reset()
+    q.bind(1, end_of(r.before))?
+    q.bind(2, rows + 1)?
+    q.bind(3, r.chat)?
+    q.bind(5, since)?
+    q.bind(6, until)?
+    if !wordless { q.bind_text(4, std.bytes.Bytes.into_str_lossy(move expression))? }
+    let (messages, has_more) = take_page(q, surface, rows)?
+    if !wordless { return Hits { messages, has_more } }
+    let oldest = s.sql.first_dated
+    oldest.bind(1, r.chat)?
+    oldest.bind(2, since)?
+    oldest.bind(3, until)?
+    Hits { messages, has_more, first: some(returned(oldest)?) }
+}
+
+/// Messages `q`, one of the `kept_sql` statements, picks out: newest first, in one chat or
+/// (`chat` 0) in every readable one. `now` is for a statement that asks what time it is, or else 0.
+pub fn Store.kept(s: Store, surface: Surface, q: Stmt, r: Request, now: u64) -> Hits needs { SqliteSys } fails { SqlError, Refusal } {
+    s.sql.begin_read.exec()?
+    defer abandon(s)
+    if r.chat != 0 && chat_of(s, surface, r.chat)?.sealed() { return Hits { messages: [], has_more: false } }
+    let rows = r.rows()
+    defer q.reset()
+    q.bind(1, end_of(r.before))?
+    q.bind(2, rows + 1)?
+    q.bind(3, r.chat)?
+    if now != 0 { q.bind(4, now)? }
+    let (messages, has_more) = take_page(q, surface, rows)?
+    Hits { messages, has_more }
+}
+
+/// Events after `after`, oldest first, and the sequence to ask from next. A sequence only means
+/// something in the archive it came from, so a caller that names another one is refused.
+/// Agents are not told of events in chats hidden from them, but the sequence still passes those.
+pub fn Store.changes(s: Store, surface: Surface, store: str, after: u64, rows: u64) -> Changes needs { SqliteSys } fails { SqlError, Refusal } {
+    if !store.is_empty() && store != s.id { fail .StoreChanged }
+    s.sql.begin_read.exec()?
+    defer abandon(s)
+    let q = s.sql.changes
+    defer q.reset()
+    q.bind(1, std.num.min(after, ID_MAX))?
+    q.bind(2, rows)?
+    q.bind(3, if surface is .App { 1 } else { 0 })?
+    let events: Vec<EventRow> = []
+    let seq = after
+    while q.step()? {
+        seq = q.int(0)
+        events.push(EventRow { seq, chat: q.int(1), kind: q.str(2), target: q.int(3), revision: q.int(4) })
+    }
+    if events.len() < rows { seq = std.num.max(seq, returned(s.sql.last_seq)?) }
+    Changes { events, seq, store: s.id.clone() }
+}
+
+/// The newest `rows` pending proposals for `chat`, oldest first.
+pub fn Store.drafts(s: Store, chat: u64, rows: u64) -> Drafts needs { SqliteSys } fails { SqlError, Refusal } {
+    s.sql.begin_read.exec()?
+    defer abandon(s)
+    let _ = open_chat(s, .App, chat)?
+    let q = s.sql.drafts
+    defer q.reset()
+    q.bind(1, chat)?
+    q.bind(2, rows)?
+    let drafts: Vec<DraftRow> = []
+    while q.step()? {
+        drafts.push(DraftRow { id: q.int(0), chat: q.int(1), agent: q.str(2), body: q.str(3), revision: q.int(4) })
+    }
+    Drafts { drafts }
+}
+
+/// Records one event. It names rows and revisions, never what they say.
+priv fn note(s: Store, chat: u64, kind: str, target: u64, revision: u64) needs { SqliteSys } fails { SqlError } {
+    let q = s.sql.add_event
+    q.bind(1, chat)?
+    q.bind_text(2, kind)?
+    q.bind(3, target)?
+    q.bind(4, revision)?
+    q.exec()?
+}
+
+/// The one integer an `INSERT ... RETURNING` or `UPDATE ... RETURNING` answers.
+priv fn returned(q: Stmt) -> u64 needs { SqliteSys } fails { SqlError } {
+    defer q.reset()
+    // Stepping again after SQLITE_DONE would restart a write that matched no rows.
+    if !q.step()? { return 0 }
+    let value = q.int(0)
+    while q.step()? {}
+    value
+}
+
+/// Runs a write whose only parameter is the chat.
+priv fn on_chat(q: Stmt, chat: u64) needs { SqliteSys } fails { SqlError } {
+    q.bind(1, chat)?
+    q.exec()?
+}
+
+/// Adds one message inside an open write: the message, the chat's next revision, every other
+/// pending proposal going stale, and one event. One with a duration is a voice clip.
+priv fn append(s: Store, chat: u64, sender: str, body: str, mine: bool, duration: u64, now: u64) -> Sent needs { SqliteSys } fails { SqlError } {
+    let clock = s.sql.last_ts
+    clock.bind(1, chat)?
+    // A clock behind the archive must not date a reply before what it answers.
+    let ts = std.num.max(now, returned(clock)?)
+    let add = s.sql.add_message
+    add.bind(1, chat)?
+    add.bind_text(2, sender)?
+    add.bind_text(3, body)?
+    add.bind(4, ts)?
+    add.bind(5, if mine { 1 } else { 0 })?
+    add.bind(6, duration)?
+    let id = returned(add)?
+    let advance = s.sql.advance
+    advance.bind(1, chat)?
+    advance.bind(2, if mine { 0 } else { 1 })?
+    let revision = returned(advance)?
+    on_chat(s.sql.stale_drafts, chat)?
+    note(s, chat, "message", id, revision)?
+    Sent { id, revision }
+}
+
+/// Appends the user's own message, as an answer to `reply_to` when it names one they can see.
+priv fn answer_to(s: Store, r: Request, duration: u64, now: u64) -> Sent needs { SqliteSys } fails { SqlError, Refusal } {
+    if r.reply_to != 0 {
+        try { let _ = message_in(s, r.chat, r.reply_to)? } catch {
+            Refusal.NotFound => fail .ReplyGone,
+            why => fail why,
+        }
+    }
+    let sent = append(s, r.chat, ME, r.body, true, duration, now)?
+    if r.reply_to != 0 { save_details(s, sent.id, "", 0, 0, r.reply_to)? }
+    sent
+}
+
+/// Clear only the editor the sender saw. A newer edit in another window belongs to its author.
+/// The revision a send clears is kept, so a window still showing it can tell it was sent.
+pub fn Store.send(s: Store, r: Request, now: u64) -> (Sent, u64) needs { SqliteSys } fails { SqlError, Refusal } {
+    if !r.store.is_empty() && r.store != s.id { fail .StoreChanged }
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let found = live_chat(s, .App, r.chat)?
+    if !is_field(r.body, BODY_MAX) { fail .BadBody }
+    if found.revision != r.revision { fail .Stale }
+    let sent = answer_to(s, r, 0, now)?
+    let cleared = if r.store.is_empty() { 0 } else { discard(s, r.chat, r.editor_revision)? }
+    if cleared != 0 {
+        let mark = s.sql.mark_sent
+        mark.bind(1, r.chat)?
+        mark.bind(2, r.editor_revision)?
+        mark.exec()?
+    }
+    s.sql.commit.exec()?
+    (sent, cleared)
+}
+
+/// Empties the saved draft of `chat` if it is still at `revision`. Answers the draft's next
+/// revision, or 0 when there was nothing to empty.
+priv fn discard(s: Store, chat: u64, revision: u64) -> u64 needs { SqliteSys } fails { SqlError } {
+    if revision == 0 || revision > ID_MAX { return 0 }
+    let q = s.sql.clear_composer
+    q.bind(1, chat)?
+    q.bind(2, revision)?
+    returned(q)?
+}
+
+/// Sends a message that stands for a file only the app holds, under the app's `key` for it: a voice
+/// clip when it has a duration, and otherwise text. The body is a label either way, never what was said.
+/// Asking again for the same message answers the first one, so a lost reply is safe to retry.
+pub fn Store.attach(s: Store, r: Request, now: u64) -> Sent needs { SqliteSys } fails { SqlError, Refusal } {
+    if r.store != s.id { fail .StoreChanged }
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let found = live_chat(s, .App, r.chat)?
+    // A label is a file's name. A path would put where it lives into the archive.
+    if !is_field(r.body, BODY_MAX) || r.body.contains("/") { fail .BadBody }
+    if !is_token(r.key) { fail .BadKey }
+    if r.duration > DURATION_MAX { fail .BadRequest }
+    if !r.caption.is_empty() {
+        if r.duration != 0 { fail .BadRequest }
+        // Together they are one message's words, so a page stays bounded.
+        if !is_field(r.caption, BODY_MAX - r.body.len()) { fail .BadBody }
+    }
+    let before = s.sql.attached
+    defer before.reset()
+    before.bind_text(1, r.key)?
+    if before.step()? {
+        if before.int(1) != r.chat || before.str(2) != r.body || before.int(3) != r.duration || before.int(4) != r.reply_to || before.str(5) != r.caption { fail .KeyConflict }
+        return Sent { id: before.int(0), revision: found.revision }
+    }
+    if found.revision != r.revision { fail .Stale }
+    let sent = answer_to(s, r, r.duration, now)?
+    let tag = s.sql.add_attachment
+    tag.bind(1, sent.id)?
+    tag.bind_text(2, r.key)?
+    tag.exec()?
+    if !r.caption.is_empty() {
+        if r.reply_to == 0 { save_details(s, sent.id, "", 0, 0, 0)? }
+        let add = s.sql.add_caption
+        add.bind(1, sent.id)?
+        add.bind_text(2, r.body)?
+        add.bind_text(3, r.caption)?
+        add.exec()?
+    }
+    before.reset()
+    s.sql.commit.exec()?
+    sent
+}
+
+/// Sends a poll or an event: a text message with a card, under the app's `key` for it. Asking again
+/// for the same one answers the first, whatever was done to it since.
+pub fn Store.publish(s: Store, r: Request, poll: bool, now: u64) -> Sent needs { SqliteSys } fails { SqlError, Refusal } {
+    if r.store != s.id { fail .StoreChanged }
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let found = live_chat(s, .App, r.chat)?
+    let card = if poll { Card { poll: .Some(r.poll()?) } } else { Card { event: .Some(r.event()?) } }
+    if !is_token(r.key) { fail .BadKey }
+    let before = s.sql.published
+    defer before.reset()
+    before.bind_text(1, r.key)?
+    if before.step()? {
+        if before.int(1) != r.chat || before.str(2) != r.body || before.int(3) != r.reply_to || card_at(before, 4).fresh() != card { fail .KeyConflict }
+        return Sent { id: before.int(0), revision: found.revision }
+    }
+    if !poll && r.starts <= now { fail .BadRequest }
+    if found.revision != r.revision { fail .Stale }
+    let sent = answer_to(s, r, 0, now)?
+    if r.reply_to == 0 { save_details(s, sent.id, "", 0, 0, 0)? }
+    let add = s.sql.add_card
+    add.bind(1, sent.id)?
+    add.bind_text(2, r.key)?
+    add.bind_text(3, std.json.encode(card))?
+    add.exec()?
+    before.reset()
+    s.sql.commit.exec()?
+    sent
+}
+
+/// Records a simulated message from the phone. It answers to no revision: it already happened.
+pub fn Store.incoming(s: Store, chat: u64, sender: str, body: str, now: u64) -> Sent needs { SqliteSys } fails { SqlError, Refusal } {
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let _ = live_chat(s, .App, chat)?
+    if !is_field(sender, NAME_MAX) { fail .BadSender }
+    if !is_field(body, BODY_MAX) { fail .BadBody }
+    let sent = append(s, chat, sender, body, false, 0, now)?
+    s.sql.commit.exec()?
+    sent
+}
+
+/// Records an agent's proposal. The chat itself does not move.
+///
+/// `key`, when not empty, is the caller's name for this one proposal. Asking again with the same
+/// key and the same proposal answers the first one's id whatever became of it, and does nothing
+/// else, so a caller that never heard back can safely ask again.
+pub fn Store.propose(s: Store, surface: Surface, chat: u64, agent: str, body: str, revision: u64, key: str) -> Proposed needs { SqliteSys } fails { SqlError, Refusal } {
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let found = live_chat(s, surface, chat)?
+    if !is_field(agent, NAME_MAX) { fail .BadAgent }
+    if !is_field(body, BODY_MAX) { fail .BadBody }
+    if !key.is_empty() {
+        if !is_key(key) { fail .BadKey }
+        if earlier(s, agent, key, chat, revision, body)? is .Some(id) { return Proposed { id } }
+    }
+    if found.revision != revision { fail .Stale }
+    let add = s.sql.add_draft
+    add.bind(1, chat)?
+    add.bind_text(2, agent)?
+    add.bind_text(3, body)?
+    add.bind(4, revision)?
+    let id = returned(add)?
+    if !key.is_empty() {
+        let name = s.sql.add_key
+        name.bind_text(1, agent)?
+        name.bind_text(2, key)?
+        name.bind(3, id)?
+        name.exec()?
+    }
+    note(s, chat, "draft", id, revision)?
+    s.sql.commit.exec()?
+    Proposed { id }
+}
+
+/// The proposal `agent` already made under `key`, if any. The key stands for one proposal, so the
+/// rest of the request has to be the same one, as far as the archive still knows it: the text of a
+/// proposal can go with the messages it repeats.
+priv fn earlier(s: Store, agent: str, key: str, chat: u64, revision: u64, body: str) -> Option<u64> needs { SqliteSys } fails { SqlError, Refusal } {
+    let q = s.sql.keyed_draft
+    defer q.reset()
+    q.bind_text(1, agent)?
+    q.bind_text(2, key)?
+    if !q.step()? { return .None }
+    if q.int(1) != chat || q.int(2) != revision || (q.str(3) != body && q.str(3) != "") { fail .KeyConflict }
+    .Some(q.int(0))
+}
+
+/// The proposal `agent` made under `key`, as it stands now. The pair is a name, not a credential:
+/// it says what was proposed to anyone who can already read the chat, and nothing about one that
+/// has since been restricted.
+pub fn Store.proposal(s: Store, surface: Surface, agent: str, key: str) -> Proposal needs { SqliteSys } fails { SqlError, Refusal } {
+    if !is_field(agent, NAME_MAX) { fail .BadAgent }
+    if !is_key(key) { fail .BadKey }
+    s.sql.begin_read.exec()?
+    defer abandon(s)
+    let q = s.sql.keyed_draft
+    defer q.reset()
+    q.bind_text(1, agent)?
+    q.bind_text(2, key)?
+    if !q.step()? { fail .NotFound }
+    let _ = open_chat(s, surface, q.int(1))?
+    Proposal { id: q.int(0), chat: q.int(1), agent: agent.clone(), body: q.str(3), revision: q.int(2), state: q.str(4) }
+}
+
+struct Draft { chat: u64, revision: u64, body: str }
+
+/// The pending proposal `id`. One that a newer message overtook answers `stale`.
+priv fn pending(s: Store, id: u64) -> Draft needs { SqliteSys } fails { SqlError, Refusal } {
+    let q = s.sql.draft
+    defer q.reset()
+    q.bind(1, std.num.min(id, ID_MAX))?
+    if !q.step()? { fail .NotFound }
+    let state = q.str(2)
+    if state == "stale" { fail .Stale }
+    if state != "pending" { fail .NotPending }
+    Draft { chat: q.int(0), revision: q.int(1), body: q.str(3) }
+}
+
+priv fn settle(s: Store, id: u64, state: str) needs { SqliteSys } fails { SqlError } {
+    let q = s.sql.settle_draft
+    q.bind(1, id)?
+    q.bind_text(2, state)?
+    q.exec()?
+}
+
+/// Turns down proposal `id`.
+pub fn Store.dismiss(s: Store, id: u64) needs { SqliteSys } fails { SqlError, Refusal } {
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let draft = pending(s, id)?
+    let chat = open_chat(s, .App, draft.chat)?
+    settle(s, id, "dismissed")?
+    note(s, draft.chat, "dismiss", id, chat.revision)?
+    s.sql.commit.exec()?
+}
+
+/// Sends proposal `id` word for word as the user, once, if both it and the approver saw the chat as
+/// it stands.
+pub fn Store.approve(s: Store, id: u64, revision: u64, now: u64) -> Sent needs { SqliteSys } fails { SqlError, Refusal } {
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let draft = pending(s, id)?
+    let chat = live_chat(s, .App, draft.chat)?
+    if chat.revision != revision || chat.revision != draft.revision { fail .Stale }
+    settle(s, id, "accepted")?
+    let sent = append(s, draft.chat, ME, draft.body, true, 0, now)?
+    s.sql.commit.exec()?
+    sent
+}
+
+/// A message may arrive between drawing the last frame and acknowledging it.
+/// A zero revision preserves the explicit mark-all action for local tools.
+/// A mark made by hand outlives this: only `manage` takes it off.
+pub fn Store.read(s: Store, chat: u64, revision: u64) needs { SqliteSys } fails { SqlError, Refusal } {
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let found = open_chat(s, .App, chat)?
+    if revision != 0 && found.revision != revision { fail .Stale }
+    if found.unread == 0 { return }
+    on_chat(s.sql.clear_unread, chat)?
+    let newest = s.sql.last_visible
+    newest.bind(1, chat)?
+    note(s, chat, "read", returned(newest)?, found.revision)?
+    s.sql.commit.exec()?
+}
+
+/// Private editor state never becomes a message, proposal, preview, or event.
+pub fn Store.resume(s: Store) -> WindowState needs { SqliteSys } fails { SqlError } {
+    s.sql.begin_read.exec()?
+    defer abandon(s)
+    let chat = returned(s.sql.last_chat)?
+    let q = s.sql.composers
+    defer q.reset()
+    let composers: Vec<ComposerRow> = []
+    while q.step()? {
+        composers.push(ComposerRow { chat: q.int(0), body: q.str(1), revision: q.int(2), sent_revision: some(q.int(3)) })
+    }
+    s.sql.commit.exec()?
+    WindowState { store: s.id.clone(), chat, composers }
+}
+
+pub fn Store.remember(s: Store, store: str, chat: u64) needs { SqliteSys } fails { SqlError, Refusal } {
+    if store != s.id { fail .StoreChanged }
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let _ = open_chat(s, .App, chat)?
+    let q = s.sql.remember
+    q.bind(1, chat)?
+    q.exec()?
+    s.sql.commit.exec()?
+}
+
+priv fn compare_composer(q: Stmt, chat: u64, body: str) -> (u64, bool) needs { SqliteSys } fails { SqlError } {
+    defer q.reset()
+    q.bind(1, chat)?
+    if q.step()? { return (q.int(1), q.str(0) == body) }
+    (0, body.is_empty())
+}
+
+/// The editor has its own revision. A new message must not invalidate an unsent reply.
+/// Remember cleared rows so a second window cannot silently bring old text back.
+pub fn Store.compose(s: Store, store: str, chat: u64, revision: u64, body: str) -> Saved needs { SqliteSys } fails { SqlError, Refusal } {
+    if store != s.id { fail .StoreChanged }
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let _ = open_chat(s, .App, chat)?
+    if body.len() > COMPOSER_MAX { fail .BadBody }
+    let (version, same) = compare_composer(s.sql.composer, chat, body)?
+    if same { return Saved { revision: version } }
+    if revision != version { fail .Stale }
+    let write = s.sql.save_composer
+    write.bind(1, chat)?
+    write.bind_text(2, body)?
+    let next = returned(write)?
+    s.sql.commit.exec()?
+    Saved { revision: next }
+}
+
+/// Adds an empty chat that exists only here.
+pub fn Store.create(s: Store, store: str, title: str, kind: str) -> Created needs { SqliteSys } fails { SqlError, Refusal } {
+    if store != s.id { fail .StoreChanged }
+    if !is_field(title, NAME_MAX) { fail .BadBody }
+    if kind != "direct" && kind != "group" { fail .BadRequest }
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    if returned(s.sql.count_chats)? >= DIRECTORY_MAX { fail .ChatLimit }
+    let add = s.sql.add_chat
+    add.bind_text(1, title)?
+    add.bind_text(2, kind)?
+    let chat = returned(add)?
+    note(s, chat, "read", FLAGGED, 1)?
+    s.sql.commit.exec()?
+    Created { chat }
+}
+
+/// Does what the user asked of one chat, if they saw it as it stands. Whatever takes something away
+/// from its readers also moves the chat on, so nothing written against the old view can be sent.
+/// Asking for what is already so changes nothing and records nothing.
+pub fn Store.manage(s: Store, r: Request, now: u64) -> Managed needs { SqliteSys } fails { SqlError, Refusal } {
+    if r.store != s.id { fail .StoreChanged }
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    let found = chat_of(s, .App, r.chat)?
+    if found.restricted || (found.flags.locked && r.action != "unlock") { fail .Restricted }
+    if found.flags.blocked && r.action is "react" | "edit" | "pinMessage" | "vote" | "respond" | "cancelEvent" { fail .Blocked }
+    let flags = found.flags
+    let target = FLAGGED
+    match r.action {
+        "pin" | "unpin" => { flags.pinned = r.action == "pin" },
+        "archive" | "unarchive" => { flags.archived = r.action == "archive" },
+        "favorite" | "unfavorite" => { flags.favorite = r.action == "favorite" },
+        "unread" | "read" => { flags.manual = r.action == "unread" },
+        "mute" => {
+            if r.until <= now || r.until > ID_MAX { fail .BadRequest }
+            flags.muted_until = r.until
+        },
+        "unmute" => { flags.muted_until = 0 },
+        "block" | "unblock" => {
+            flags.blocked = r.action == "block"
+            target = ACCESS
+        },
+        "lock" | "unlock" => {
+            flags.locked = r.action == "lock"
+            target = ACCESS
+        },
+        "delete" => {
+            flags.removed = true
+            target = ACCESS
+        },
+        "clear" => {
+            flags.manual = false
+            target = ERASED
+        },
+        "react" => {
+            if !r.body.is_empty() && !is_emoji(r.body) { fail .BadBody }
+            target = ERASED
+        },
+        "edit" => {
+            if !is_field(r.body, BODY_MAX) { fail .BadBody }
+            target = ERASED
+        },
+        "pinMessage" => {
+            if r.until <= now || r.until > ID_MAX { fail .BadRequest }
+            target = ERASED
+        },
+        "rename" => { if !is_field(r.body, NAME_MAX) { fail .BadBody } },
+        "respond" => {
+            if !(r.body is "going" | "maybe" | "declined" | "") { fail .BadBody }
+            target = ERASED
+        },
+        "deleteMessage" | "unpinMessage" | "vote" | "cancelEvent" => { target = ERASED },
+        "star" | "unstar" => { target = STARRED },
+        _ => fail .BadRequest,
+    }
+    if found.revision != r.revision { fail .Stale }
+    let changed = flags != found.flags
+    let discarded: u64 = 0
+    match r.action {
+        "star" | "unstar" => {
+            let on = r.action == "star"
+            changed = mark(s, r.chat, r.id, on)?
+            target = STARRED + r.id * 2 + if on { 1 } else { 0 }
+        },
+        "read" => {
+            changed = changed || found.unread != 0
+            on_chat(s.sql.clear_unread, r.chat)?
+        },
+        "react" | "edit" | "pinMessage" | "unpinMessage" => { changed = alter(s, r, now)? },
+        "vote" | "respond" | "cancelEvent" => { changed = answer_card(s, r)? },
+        "rename" => {
+            let q = s.sql.rename
+            q.bind(1, r.chat)?
+            q.bind_text(2, r.body)?
+            changed = returned(q)? != 0
+        },
+        "deleteMessage" => {
+            erase_one(s, r.chat, r.id)?
+            changed = true
+        },
+        "clear" | "delete" => {
+            discarded = erase(s, r.chat, r.editor_revision)?
+            changed = true
+        },
+        _ => (),
+    }
+    if !changed { return Managed { revision: found.revision } }
+    let revision = record(s, r.chat, found, flags, target, r.action is "lock" | "block" | "clear" | "delete" | "deleteMessage" | "edit" | "cancelEvent")?
+    s.sql.commit.exec()?
+    Managed { revision, editor_revision: some(discarded) }
+}
+
+/// Saves the flags of a `chat` that was `found` and records one event for what was done to it. If
+/// that `moves` the chat on, its proposals go stale. Answers its revision.
+priv fn record(s: Store, chat: u64, found: Chat, flags: Flags, target: u64, moves: bool) -> u64 needs { SqliteSys } fails { SqlError } {
+    if flags != found.flags { set_flags(s, chat, flags)? }
+    let revision = found.revision
+    if moves {
+        let advance = s.sql.advance
+        advance.bind(1, chat)?
+        advance.bind(2, 0)?
+        revision = returned(advance)?
+        on_chat(s.sql.stale_drafts, chat)?
+    }
+    note(s, chat, "read", target, revision)?
+    revision
+}
+
+/// A chat that an action on all of them would change: the messages it would lose, whether it holds
+/// unsent text, and that editor's revision.
+@derive(Copy)
+struct Reached { chat: u64, messages: u64, drafted: bool, editor: u64 }
+
+/// The chats `action` would change. One that is locked, restricted or removed is never among them,
+/// and nothing here says that it was passed over.
+priv fn reach(s: Store, action: str) -> Vec<Reached> needs { SqliteSys } fails { SqlError } {
+    let q = s.sql.reach
+    defer q.reset()
+    q.bind_text(1, action)?
+    let chats: Vec<Reached> = []
+    while q.step()? { chats.push(Reached { chat: q.int(0), messages: q.int(1), drafted: q.int(2) != 0, editor: q.int(3) }) }
+    chats
+}
+
+/// Names the state `action` would find, so an equal token means nothing it depends on has changed.
+/// The first number grows with every message and everything a person does to a chat, but not with
+/// what an agent proposes. The second grows with every change to unsent text, which `archive` keeps.
+/// Neither can come round again.
+priv fn token_of(s: Store, action: str) -> str needs { SqliteSys } fails { SqlError } {
+    let changed = returned(s.sql.last_change)?
+    let typed = if action == "archive" { 0 } else { returned(s.sql.typed)? }
+    "$action.$changed.$typed"
+}
+
+priv fn is_for_all(action: str) -> bool { action is "archive" | "clear" | "delete" }
+
+/// Adds up what `action` changes in `chats`, all it can reach.
+priv fn total(s: Store, action: str, chats: Vec<Reached>) -> ManagedAll needs { SqliteSys } fails { SqlError } {
+    let out = ManagedAll { seq: 0 }
+    for c in chats {
+        out.affected_chats += 1
+        out.affected_messages += c.messages
+        if c.drafted { out.affected_drafts += 1 }
+    }
+    if action != "archive" { out.affected_stars = returned(s.sql.count_stars)? }
+    out
+}
+
+/// What `r.action` on every chat would change, for a person to agree to before `manage_all`.
+pub fn Store.preview_all(s: Store, r: Request) -> Preview needs { SqliteSys } fails { SqlError, Refusal } {
+    if r.store != s.id { fail .StoreChanged }
+    if !is_for_all(r.action) { fail .BadRequest }
+    s.sql.begin_read.exec()?
+    defer abandon(s)
+    let token = token_of(s, r.action)?
+    let all = total(s, r.action, reach(s, r.action)?)?
+    Preview {
+        token, affected_chats: all.affected_chats, affected_messages: all.affected_messages,
+        affected_stars: all.affected_stars, affected_drafts: all.affected_drafts,
+    }
+}
+
+/// Does to every chat what `manage` does to one, or to none of them, if all is still as it was in
+/// the preview that gave `r.token`. The same token again answers what it did the first time.
+pub fn Store.manage_all(s: Store, r: Request) -> ManagedAll needs { SqliteSys } fails { SqlError, Refusal } {
+    if r.store != s.id { fail .StoreChanged }
+    if !is_for_all(r.action) || r.token.is_empty() { fail .BadRequest }
+    s.sql.begin_write.exec()?
+    defer abandon(s)
+    // A token agreed to one action, so it can't ask after another.
+    if !r.token.starts_with("${r.action}.") { fail .Stale }
+    let before = s.sql.swept
+    defer before.reset()
+    before.bind_text(1, r.token)?
+    if before.step()? {
+        return ManagedAll {
+            affected_chats: before.int(0), affected_messages: before.int(1), affected_stars: before.int(2),
+            affected_drafts: before.int(3), seq: before.int(4),
+        }
+    }
+    if r.token != token_of(s, r.action)? { fail .Stale }
+    let chats = reach(s, r.action)?
+    let done = total(s, r.action, chats)?
+    if done.affected_drafts != 0 && !r.discard_drafts { fail .Draft }
+    let erases = r.action != "archive"
+    // `erase` looks through all the stars there are for each chat, so leave it none to look through.
+    if erases { s.sql.unstar_all.exec()? }
+    for c in chats {
+        let found = chat_of(s, .App, c.chat)?
+        let flags = found.flags
+        let target = match r.action {
+            "archive" => {
+                flags.archived = true
+                FLAGGED
+            },
+            "clear" => {
+                flags.manual = false
+                ERASED
+            },
+            _ => {
+                flags.removed = true
+                ACCESS
+            },
+        }
+        if erases { let _ = erase(s, c.chat, c.editor)? }
+        let _ = record(s, c.chat, found, flags, target, erases)?
+    }
+    done.seq = returned(s.sql.last_seq)?
+    // Nothing done leaves nothing to remember, and this token stays good.
+    if chats.is_empty() { return done }
+    before.reset()
+    let add = s.sql.add_sweep
+    add.bind_text(1, r.token)?
+    let counts = [done.affected_chats, done.affected_messages, done.affected_stars, done.affected_drafts, done.seq]
+    for i in 0..counts.len() { add.bind(i.to_i32() + 2, counts[i])? }
+    add.exec()?
+    s.sql.commit.exec()?
+    done
+}
+
+priv fn set_flags(s: Store, chat: u64, flags: Flags) needs { SqliteSys } fails { SqlError } {
+    let q = s.sql.set_flags
+    q.bind(1, chat)?
+    let bits = [flags.pinned, flags.archived, flags.manual, flags.blocked, flags.locked, flags.favorite, flags.removed]
+    for i in 0..bits.len() { q.bind(i.to_i32() + 2, if bits[i] { 1 } else { 0 })? }
+    q.bind(9, flags.muted_until)?
+    q.exec()?
+}
+
+/// Puts a star on visible message `id` of `chat` or takes it off, and says whether that did anything.
+priv fn mark(s: Store, chat: u64, id: u64, on: bool) -> bool needs { SqliteSys } fails { SqlError, Refusal } {
+    // Past this an event could not name the message.
+    if id > (ID_MAX - STARRED) / 2 - 1 { fail .NotFound }
+    let _ = message_in(s, chat, id)?
+    let q = if on { s.sql.star } else { s.sql.unstar }
+    q.bind(1, id)?
+    returned(q)? != 0
+}
+
+/// Visible message `id` of `chat`.
+priv fn message_in(s: Store, chat: u64, id: u64) -> MessageRow needs { SqliteSys } fails { SqlError, Refusal } {
+    let q = s.sql.visible
+    defer q.reset()
+    q.bind(1, std.num.min(id, ID_MAX))?
+    q.bind(2, chat)?
+    if !q.step()? { fail .NotFound }
+    message_at(q, .App)
+}
+
+priv fn save_details(s: Store, id: u64, reaction: str, edited_at: u64, pinned_until: u64, reply_to: u64) needs { SqliteSys } fails { SqlError } {
+    let q = s.sql.save_details
+    q.bind(1, id)?
+    q.bind_text(2, reaction)?
+    q.bind(3, edited_at)?
+    q.bind(4, pinned_until)?
+    q.bind(5, reply_to)?
+    q.exec()?
+}
+
+/// Does what `r.action` says to one visible message, and says whether that did anything.
+priv fn alter(s: Store, r: Request, now: u64) -> bool needs { SqliteSys } fails { SqlError, Refusal } {
+    let m = message_in(s, r.chat, r.id)?
+    let reaction = m.reaction.clone()
+    let edited_at = m.edited_at ?? 0
+    let pinned_until = m.pinned_until ?? 0
+    match r.action {
+        "react" => {
+            if reaction == r.body { return false }
+            reaction = r.body.clone()
+        },
+        "edit" => {
+            if !m.mine || m.kind != "text" || !m.attachment.is_empty() || m.poll is .Some(_) || m.event is .Some(_) { fail .NotEditable }
+            if now > m.ts + EDIT_SECONDS { fail .EditExpired }
+            if m.body == r.body { return false }
+            let q = s.sql.edit_message
+            q.bind(1, m.id)?
+            q.bind_text(2, r.body)?
+            q.exec()?
+            unsay(s, r.chat, m.body)?
+            // As in append: a clock behind the archive must not date an edit before its message.
+            edited_at = std.num.max(now, m.ts)
+        },
+        "pinMessage" => {
+            if pinned_until == r.until { return false }
+            let q = s.sql.pinned
+            q.bind(1, r.chat)?
+            q.bind(2, now)?
+            q.bind(3, m.id)?
+            if returned(q)? >= PINS_MAX { fail .PinLimit }
+            pinned_until = r.until
+        },
+        _ => {
+            // One that ran out is already off.
+            if pinned_until <= now { return false }
+            pinned_until = 0
+        },
+    }
+    save_details(s, m.id, reaction, edited_at, pinned_until, m.reply_to ?? 0)?
+    true
+}
+
+/// Records the user's answer to a poll or event, or calls their own event off, and says whether that
+/// changed anything.
+priv fn answer_card(s: Store, r: Request) -> bool needs { SqliteSys } fails { SqlError, Refusal } {
+    let m = message_in(s, r.chat, r.id)?
+    let card = Card { poll: m.poll.clone(), event: m.event.clone() }
+    let next = card.clone()
+    if r.action == "vote" {
+        let .Some(poll) = card.poll.clone() else { fail .WrongKind }
+        let choices = r.choices.clone()
+        choices.sort()
+        if !poll.multiple && choices.len() > 1 { fail .BadRequest }
+        for i in 0..choices.len() {
+            if choices[i] >= poll.options.len() || (i > 0 && choices[i] == choices[i - 1]) { fail .BadRequest }
+        }
+        poll.choices = choices
+        next.poll = .Some(poll)
+    } else {
+        let .Some(event) = card.event.clone() else { fail .WrongKind }
+        if r.action == "respond" {
+            if event.cancelled { fail .EventCancelled }
+            event.response = r.body.clone()
+        } else {
+            if !m.mine { fail .NotEditable }
+            event.cancelled = true
+        }
+        next.event = .Some(event)
+    }
+    if next == card { return false }
+    let q = s.sql.save_card
+    q.bind(1, m.id)?
+    q.bind_text(2, std.json.encode(next))?
+    q.exec()?
+    true
+}
+
+/// Takes words the user withdrew out of the proposal they came from. An accepted one repeats the
+/// message it became, so it keeps them only while the chat still shows them somewhere.
+priv fn unsay(s: Store, chat: u64, body: str) needs { SqliteSys } fails { SqlError } {
+    let q = s.sql.redact_draft
+    q.bind(1, chat)?
+    q.bind_text(2, body)?
+    q.exec()?
+}
+
+/// Hides visible message `id` of `chat`. The unread are the newest that came in, as many as the
+/// count says, so the count drops only if this was one of them.
+priv fn erase_one(s: Store, chat: u64, id: u64) needs { SqliteSys } fails { SqlError, Refusal } {
+    let m = message_in(s, chat, id)?
+    let q = s.sql.delete_message
+    q.bind(1, id)?
+    q.exec()?
+    let lower = s.sql.lower_unread
+    lower.bind(1, chat)?
+    lower.bind(2, id)?
+    lower.exec()?
+    let star = s.sql.unstar
+    star.bind(1, id)?
+    star.exec()?
+    unsay(s, chat, m.body)?
+    if !m.caption.is_empty() { unsay(s, chat, m.caption)? }
+}
+
+/// Hides everything said in `chat`. A saved draft is the user's own unsent work, so it goes only if
+/// they saw this version of it. Answers the draft's next revision, or 0 when there was none.
+priv fn erase(s: Store, chat: u64, editor_revision: u64) -> u64 needs { SqliteSys } fails { SqlError, Refusal } {
+    let discarded = discard(s, chat, editor_revision)?
+    let (_, empty) = compare_composer(s.sql.composer, chat, "")?
+    if !empty { fail .Draft }
+    on_chat(s.sql.unstar_chat, chat)?
+    on_chat(s.sql.delete_messages, chat)?
+    on_chat(s.sql.clear_unread, chat)?
+    on_chat(s.sql.redact_drafts, chat)?
+    discarded
+}

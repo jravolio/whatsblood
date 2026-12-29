@@ -1,0 +1,268 @@
+/// Who may ask for attention, and how quietly: small banners inside the window, a sound and the
+/// Dock count. Nothing here asks macOS for anything, moves the keyboard or keeps a message's words.
+namespace desktop
+
+/// One set of switches for people and one for groups.
+@derive(std.Json, Copy)
+pub struct Alerts {
+    direct: bool = true
+    group: bool = true
+    /// Unset until chosen. Until then the one sound switch Fio used to have speaks for both.
+    direct_sound: Option<bool> = .None
+    group_sound: Option<bool> = .None
+}
+
+pub fn Alerts.on(a: Alerts, group: bool) -> bool { if group { a.group } else { a.direct } }
+
+/// What the sound switch shows. `old` is the switch that spoke for both.
+priv fn sound_on(a: Alerts, group: bool, old: bool) -> bool { (if group { a.group_sound } else { a.direct_sound }) ?? old }
+
+pub fn Alerts.owns(field: str) -> bool {
+    field == "directAlerts" || field == "directSound" || field == "groupAlerts" || field == "groupSound"
+}
+
+/// Turns one switch over. False when nothing changed: a source that is off has no sound to choose.
+pub fn Alerts.flip(mut a: Alerts, field: str, old: bool) -> bool {
+    match field {
+        "directAlerts" => a.direct = !a.direct
+        "groupAlerts" => a.group = !a.group
+        "directSound" => { if !a.direct { return false }; a.direct_sound = .Some(!sound_on(a, false, old)) }
+        "groupSound" => { if !a.group { return false }; a.group_sound = .Some(!sound_on(a, true, old)) }
+        _ => return false
+    }
+    true
+}
+
+/// Takes only the switch the person just used. Another window may have changed the rest.
+pub fn Alerts.update(mut a: Alerts, field: str, from: Alerts) {
+    match field {
+        "directAlerts" => a.direct = from.direct
+        "groupAlerts" => a.group = from.group
+        "directSound" => a.direct_sound = from.direct_sound
+        "groupSound" => a.group_sound = from.group_sound
+        _ => {}
+    }
+}
+
+priv const SHOW_MS: u64 = 6000
+/// How long a banner stays after the pointer leaves it.
+priv const LINGER_MS: u64 = 2000
+/// A window nobody is using waits this long, so a chat being read in another window never flashes here.
+priv const SETTLE_MS: u64 = 800
+/// A burst of messages makes one sound.
+priv const RING_GAP_MS: u64 = 2000
+priv const MOST: u64 = 3
+
+/// Only which chat. Its name and words are read from the chat list as it is drawn, so an erased or
+/// hidden message has nothing left here.
+@derive(Copy)
+pub struct Notice { chat: u64, from_ms: u64, until_ms: u64 }
+
+pub struct Notices {
+    /// Newest first.
+    up: Vec<Notice> = []
+    /// How many were on screen at the last look.
+    shown: u64 = 0
+    ring: bool = false
+    rang_ms: u64 = 0
+}
+
+/// Whether a chat may ask for attention at all.
+pub fn Fio.may_alert(s: Fio, c: WireChat, a: Alerts) -> bool {
+    !c.restricted && !c.locked && !c.archived && c.muted_until <= std.num.max(s.now, 0).to_u64() && a.on(c.kind == "group")
+}
+
+/// Chats waiting, for the Dock.
+pub fn Fio.dock_count(s: Fio, a: Alerts) -> u64 {
+    let n: u64 = 0
+    for c in s.chats { if (c.unread > 0 || c.manual) && s.may_alert(c, a) { n += 1 } }
+    n
+}
+
+/// Whether `next`, from a chat list that just came, holds a message the list on screen does not.
+/// A read that is still on its way can bring an old count back, so the revision has to move too.
+priv fn Fio.arrived(s: Fio, next: WireChat) -> bool {
+    if next.unread == 0 || next.preview_mine || next.blocked { return false }
+    if s.chat(next.id) is .Some(c) {
+        return !c.restricted && next.revision > c.revision && (next.unread > c.unread || next.ts > c.ts)
+    }
+    // A chat that was not listed: new, or back after it was removed.
+    next.ts + 60 > std.num.max(s.now, 0).to_u64()
+}
+
+/// Something else has the window: a menu, a sheet, the shortcuts, a recording or a file about to go.
+priv fn Fio.occupied(s: Fio) -> bool {
+    s.help || s.menu.up() || s.media.recording || s.media.sending || !s.media.clip.key.is_empty()
+}
+
+/// Compares a chat list that just came with the one on screen, before it takes its place.
+pub fn Notices.arrive(mut n: Notices, s: Fio, next: Vec<WireChat>, a: Alerts) {
+    // The first list is what was already waiting, not news.
+    if s.chats.is_empty() { return }
+    let quiet = s.occupied() || s.secondary && !s.active
+    for k in 0..next.len() {
+        // The list has the newest first, and so do the banners.
+        let c = next[next.len() - 1 - k]
+        if s.active && c.id == s.open || !s.may_alert(c, a) || !s.arrived(c) { continue }
+        // The microphone would pick it up.
+        if sound_on(a, c.kind == "group", s.prefs.sounds) && !s.media.recording { n.ring = true }
+        // The open chat shows the message itself.
+        if !quiet && c.id != s.open { n.raise(c.id, if s.active { s.ms } else { s.ms + SETTLE_MS }) }
+    }
+}
+
+/// A chat has one banner. More from it keeps that one up longer, where it is.
+priv fn Notices.raise(mut n: Notices, chat: u64, from_ms: u64) {
+    let until_ms = from_ms + SHOW_MS
+    for i in 0..n.up.len() { if n.up[i].chat == chat { n.up[i].until_ms = until_ms; return } }
+    let older = std.mem.take(mut n.up)
+    n.up.push(Notice { chat, from_ms, until_ms })
+    n.up.append_move(move older)
+    if n.up.len() > MOST { n.up.truncate(MOST) }
+}
+
+/// Takes down what is over: read, muted, hidden or simply old. True when the picture changed.
+/// `over` is the control under the pointer, and holds the banner it belongs to.
+pub fn Notices.tend(mut n: Notices, s: Fio, a: Alerts, over: ui.Id) -> bool {
+    if n.up.is_empty() && n.shown == 0 { return false }
+    for i in 0..n.up.len() {
+        let id = notice_id(n.up[i].chat)
+        if over == id || over == id.child("close") { n.up[i].until_ms = std.num.max(n.up[i].until_ms, s.ms + LINGER_MS) }
+    }
+    let had = n.up.len()
+    let clear = s.occupied() || s.secondary && !s.active
+    n.up.retain { x => !clear && s.ms < x.until_ms && s.stands(x.chat, a) }
+    let shown: u64 = 0
+    for x in n.up { if x.from_ms <= s.ms { shown += 1 } }
+    let changed = had != n.up.len() || shown != n.shown
+    n.shown = shown
+    changed
+}
+
+priv fn Fio.stands(s: Fio, chat: u64, a: Alerts) -> bool {
+    if s.chat(chat) is .Some(c) { chat != s.open && c.unread > 0 && !c.blocked && s.may_alert(c, a) } else { false }
+}
+
+pub fn Notices.drop(mut n: Notices, chat: u64) { n.up.retain { x => x.chat != chat } }
+
+/// True once for each sound to make.
+pub fn Notices.take_ring(mut n: Notices, ms: u64) -> bool {
+    let due = n.ring && (n.rang_ms == 0 || ms >= n.rang_ms + RING_GAP_MS)
+    n.ring = false
+    if due { n.rang_ms = ms }
+    due
+}
+
+/// Goes to the chat a banner is about, in a list that shows it.
+pub fn Fio.open_notice(mut s: Fio, chat: u64) {
+    if s.chat(chat) is .None { return }
+    let listed = false
+    for i in s.order() { if s.chats[i].id == chat { listed = true } }
+    if s.find.open || !listed { s.set_section("inbox") }
+    s.show(chat)
+    s.acts.push(.FocusComposer)
+}
+
+// What it looks like
+
+pub fn notice_id(chat: u64) -> ui.Id { ui.key("root").child("notices").index(chat) }
+
+priv const NOTICE_W: f32 = 344.0
+priv const NOTICE_FACE: f32 = 36.0
+
+/// Under the conversation's title, at the right, where a Mac puts its own.
+pub fn banners(s: Fio, n: Notices, mut v: ui.View<Msg>) {
+    if n.shown == 0 { return }
+    let w = std.num.min(NOTICE_W, s.main_w() - 32.0)
+    v.col("notices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: s.w - w - 16.0, top: 64.0 } }) { mut v =>
+        for x in n.up {
+            if x.from_ms > s.ms { continue }
+            if s.chat(x.chat) is .Some(c) { banner(s, mut v, c, w) }
+        }
+    }
+}
+
+priv fn banner(s: Fio, mut v: ui.View<Msg>, c: WireChat, w: f32) {
+    let l = s.look
+    let card = v.style(ui.Style {
+        bg: paint(if l.dark { 0x242626 } else { 0xFAFAFA }), hover_bg: paint(if l.dark { 0x2C2E2E } else { 0xF3F3F3 }), pressed_bg: paint(l.chosen)
+        border: paint(if l.dark { 0x393939 } else { 0xD5D5D5 }), border_w: 0.8, radius: 16.0, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.22
+        animate: true, fade_enter: true, fade_exit: true, enter_dy: -12.0
+    })
+    let group = c.kind == "group"
+    let words = if s.prefs.previews && !c.preview.is_empty() { one_line(c.preview) } else { s.tr("Nova mensagem", "New message") }
+    v.row_ix(c.id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 64.0 }, gap: 10.0, align: .Center, pad: ui.Insets { left: 14.0, right: 8.0 }, style: card }) { mut v =>
+        s.contact_photo(mut v, "face", c, NOTICE_FACE)
+        let room = w - NOTICE_FACE - 28.0 - 14.0 - 8.0 - 2.0 * 10.0 - 1.0
+        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            let name = plain(ui.FACE_SEMIBOLD)
+            let body = plain(ui.FACE_REGULAR)
+            say(mut v, "name", fit(mut v, c.title, name, room), name, l.ink)
+            say(mut v, "body", fit(mut v, words, body, room), body, l.soft)
+            v.describe_live_polite()
+        }
+        disc(mut v, l, "close", "xmark", s.tr("Dispensar", "Dismiss"), .Bare, 28.0, .Menu { name: "closeNotice", chat: c.id, id: 0 })
+    }
+    v.on_click(.Menu { name: "openNotice", chat: c.id, id: 0 })
+    v.describe_click_label(if group { s.tr("Nova mensagem em ${c.title}: $words", "New message in ${c.title}: $words") } else { s.tr("Nova mensagem de ${c.title}: $words", "New message from ${c.title}: $words") })
+}
+
+/// A track and its knob. The row around it says what it is and takes the click.
+pub fn switch_mark(mut v: ui.View<Msg>, l: Look, on: bool) {
+    let rail = v.style(ui.Style { bg: paint(if on { 0x22BA61 } else if l.dark { 0x656565 } else { 0xC0C0C0 }), corners: .Capsule })
+    let knob = v.style(ui.Style { bg: paint(0xFFFFFF), corners: .Circle, shadow_blur: 2.0, shadow_alpha: 0.14 })
+    v.row("switch", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 20.0 }, style: rail, align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+        v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob })
+    }
+}
+
+/// The settings page.
+pub fn notice_page(s: Fio, a: Alerts, mut v: ui.View<Msg>) {
+    let (show, sound) = (s.tr("Mostrar notificações", "Show notifications"), s.tr("Som", "Sound"))
+    for group in [false, true] {
+        let (key, alerts, rings) = if group { ("groups", "groupAlerts", "groupSound") } else { ("people", "directAlerts", "directSound") }
+        let title = if group { s.tr("Notificações de grupos", "Group notifications") } else { s.tr("Notificações de mensagens", "Message notifications") }
+        section(s, mut v, key, title) { mut v =>
+            switch_row(s, mut v, alerts, show, a.on(group), true, false)
+            switch_row(s, mut v, rings, sound, sound_on(a, group, s.prefs.sounds), a.on(group), true)
+        }
+        gap_h(mut v, "after$key", 24.0)
+    }
+    section(s, mut v, "dock", s.tr("Ícone no Dock", "Dock icon")) { mut v =>
+        switch_row(s, mut v, "badges", s.tr("Contagem de não lidas", "Unread count"), s.prefs.badges, true, false)
+    }
+    v.col("note", ui.Box { pad: ui.Insets.xy(15.0, 12.0) }) { mut v =>
+        say_fill(mut v, "text", s.tr("As notificações aparecem dentro do WhatsBlood, enquanto ele está aberto. Ao desativar mensagens ou grupos, eles também saem da contagem no Dock. Conversas silenciadas, arquivadas e trancadas nunca notificam.", "Notifications appear inside WhatsBlood while it is open. Turning off messages or groups also takes them out of the Dock count. Muted, archived and locked chats never notify you."), typed(12.5, 17.0, ui.FACE_REGULAR), s.look.soft)
+    }
+}
+
+priv fn section(s: Fio, mut v: ui.View<Msg>, key: str, title: str, rows: |mut ui.View<Msg>| -> ()) {
+    let l = s.look
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.row("title", ui.Box { pad: ui.Insets.xy(15.0, 0.0) }) { mut v =>
+            say(mut v, "t", title, typed(12.5, 17.0, ui.FACE_SEMIBOLD), l.soft)
+            v.describe_heading()
+        }
+        let st = group_style(mut v, l)
+        v.col("rows", ui.Box { style: st }) { mut v => rows(mut v) }
+    }
+}
+
+/// A switch that means nothing now is dimmed and takes no click.
+priv fn switch_row(s: Fio, mut v: ui.View<Msg>, key: str, text: str, on: bool, live: bool, separator: bool) {
+    let l = s.look
+    let clear = wash(l.ink, 0.0)
+    let st = v.style(if live { ui.Style { bg: clear, hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), radius: 9.0 } } else { ui.Style { opacity: 0.4 } })
+    v.col(key, ui.Box { style: st, h: .Fixed { pt: 42.0 } }) { mut v =>
+        if separator {
+            v.col("line", ui.Box { pad: ui.Insets { left: 15.0 } }) { mut v => rule(mut v, "r", if l.dark { 0x484848 } else { 0xE4E4E6 }) }
+        }
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 15.0, pad: ui.Insets { left: 15.0, right: 10.0 } }) { mut v =>
+            say_fill(mut v, "label", text, typed(13.5, 18.0, ui.FACE_MEDIUM), l.ink)
+            switch_mark(mut v, l, on)
+        }
+    }
+    if !live { return }
+    v.on_click(action(key))
+    v.describe_click_label(if on { s.tr("$text, ativado", "$text, on") } else { s.tr("$text, desativado", "$text, off") })
+}

@@ -1,0 +1,319 @@
+namespace desktop
+
+/// How the mock engine treats its one connection after reading the request line.
+priv enum WireMock {
+    Reply { text: str }
+    Pieces { text: str, step: u64 }
+    Silent { hold_ns: u64 }
+    CloseUnread
+}
+
+/// Serves one connection on `listener` and returns the request it read, LF included.
+priv fn wire_mock(listener: std.os.Fd, plan: WireMock) -> str needs { std.os.Libc } fails { std.os.Errno, std.Malformed } {
+    let fd = std.os.unix_accept(listener)?
+    defer std.os.close_quiet(move fd)
+    if plan is .CloseUnread { return "" }
+    let got = std.bytes.Bytes.new()
+    while std.bytes.find_byte(got, 0, got.len(), '\n') == got.len() {
+        if got.read_from_fd_upto(fd, 4096)? == 0 { break }
+    }
+    match plan {
+        .Reply(text) => {
+            let _ = wire_mock_write(fd, std.bytes.of_str(text))?
+        },
+        .Pieces { text, step } => {
+            let bytes = std.bytes.of_str(text)
+            let at: u64 = 0
+            while at < bytes.len() {
+                let end = std.num.min(at + step, bytes.len())
+                if !wire_mock_write(fd, bytes[at..end])? { break }
+                at = end
+                wire_nap(2_000_000)
+            }
+        },
+        .Silent(hold_ns) => wire_nap(hold_ns),
+        .CloseUnread => {},
+    }
+    got.to_str()?
+}
+
+/// False once the client has hung up, which it may do before the whole answer is out.
+priv fn wire_mock_write(fd: std.os.Fd, bytes: [u8]) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    try {
+        std.os.send_all(fd, bytes)?
+        true
+    } catch {
+        std.os.Errno { code } if code == std.os.EPIPE => false,
+        e => fail e,
+    }
+}
+
+priv fn wire_nap(ns: u64) needs { std.os.Libc } {
+    let fds = std.os.poll_batch(-1, 0)
+    let _ = (std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), (ns / 1_000_000).to_i32())) ?? 0
+}
+
+priv struct WireSeen {
+    request: str
+    result: WireResult
+    /// The client's own time, without the mock's.
+    took_ns: u64
+}
+
+/// One `wire_call_within` against a mock engine on a real socket.
+priv fn wire_round(request: WireRequest, plan: WireMock, timeout_ns: u64) -> WireSeen needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { std.os.Errno, std.Malformed, std.sys.IoError } {
+    let dir = std.r#test.TempDir.new_in("/tmp", "fiowire")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let path = dir.join("s")?
+    let listener = std.os.unix_listen(path, 4)?
+    defer std.os.close_quiet(move listener)
+    let (seen, (result, took_ns)) = all {
+        wire_mock(listener, plan)?,
+        {
+            let start = std.perf.now_ns()
+            let got = wire_call_within(path, request, timeout_ns)
+            (got, std.perf.now_ns() - start)
+        },
+    }
+    WireSeen { request: seen, result, took_ns }
+}
+
+priv fn wire_reply(request: WireRequest, text: str) -> WireSeen needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { std.os.Errno, std.Malformed, std.sys.IoError } {
+    wire_round(request, .Reply(text.clone()), WIRE_TIMEOUT_NS)?
+}
+
+test "wire_encode leaves out zero and empty fields" {
+    assert wire_encode(WireRequest { op: "chats" }).to_str()? == "{\"op\":\"chats\"}\n"
+    let all_set = WireRequest {
+        op: "x", chat: 1, id: 2, body: "b", sender: "s", query: "q", after: 3, before: 4, revision: 5, limit: 6, agent: "a", store: "t", editor_revision: 7,
+    }
+    assert wire_encode(all_set).to_str()?
+        == "{\"op\":\"x\",\"chat\":1,\"id\":2,\"body\":\"b\",\"sender\":\"s\",\"query\":\"q\",\"after\":3,\"before\":4,\"revision\":5,\"limit\":6,\"agent\":\"a\",\"store\":\"t\",\"editor_revision\":7}\n"
+}
+
+priv fn decoded(line: str) -> WireMessage {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(line)
+    wire_decode(bytes).messages[0].clone()
+}
+
+test "a message's reaction, edit, pin and quote are read when present, and a send names what it answers" {
+    let head = "{\"ok\":true,\"messages\":[{\"id\":7,\"chat\":1,\"sender\":\"You\",\"body\":\"ok\",\"kind\":\"text\",\"ts\":9,\"mine\":true,\"duration\":0"
+    let plain = decoded("$head}]}")
+    assert plain.reaction == "" && plain.edited_at == 0 && plain.pinned_until == 0 && plain.reply_to == 0 && plain.quote == "" && !plain.quote_mine
+    let full = decoded("$head,\"reaction\":\"👍\",\"edited_at\":10,\"pinned_until\":11,\"reply_to\":5,\"quote\":\"hi\",\"quote_sender\":\"You\",\"quote_mine\":true}]}")
+    assert full.reaction == "👍" && full.edited_at == 10 && full.pinned_until == 11 && full.reply_to == 5 && full.quote == "hi" && full.quote_sender == "You" && full.quote_mine
+    assert wire_encode(WireRequest { op: "send", chat: 1, body: "b", reply_to: 5 }).to_str()? == "{\"op\":\"send\",\"chat\":1,\"body\":\"b\",\"reply_to\":5}\n"
+}
+
+test "wire_encode keeps hostile text inside its string and on one line" {
+    let body = "\"},\n\r\t\\ \u{0} \u{1f} caf\u{e9} \u{1F600} {\"op\":\"approve\"}"
+    let line = wire_encode(WireRequest { op: "send", chat: 1, body: body.clone(), revision: 1 })
+    let end = line.len() - 1
+    assert std.bytes.find_byte(line, 0, line.len(), '\n') == end
+    let root = std.json.Cursor.new(line.view_of()[0..end])
+    assert root.field("op")?.as_str()? == "send"
+    assert root.field("body")?.as_str()? == body
+    assert root.field("revision")?.as_u64()? == 1
+}
+
+@timeout(ms: 20000)
+test "wire_call reads chats" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let seen = wire_reply(
+            WireRequest { op: "chats", limit: 100 },
+            "{\"ok\":true,\"chats\":[{\"id\":1,\"title\":\"Marina Costa\",\"kind\":\"direct\",\"unread\":0,\"restricted\":false,\"has_gap\":false,\"revision\":1,\"preview\":\"at\\u00e9 j\\u00e1\",\"ts\":1798440000,\"pending\":2},{\"id\":3,\"title\":\"Locked\",\"kind\":\"group\",\"unread\":2,\"restricted\":true,\"has_gap\":true,\"revision\":7,\"preview\":\"\",\"ts\":0}],\"extra\":{\"n\":[1]}}\n",
+        )?
+        assert seen.request == "{\"op\":\"chats\",\"limit\":100}\n"
+        let r = seen.result
+        assert r.ok && r.error == "" && r.chats.len() == 2 && r.messages.is_empty()
+        assert r.chats[0].title == "Marina Costa" && r.chats[0].preview == "at\u{e9} j\u{e1}" && r.chats[0].ts == 1_798_440_000
+        assert r.chats[0].pending == 2 && r.chats[1].pending == 0
+        assert r.chats[1].restricted && r.chats[1].has_gap && r.chats[1].unread == 2 && r.chats[1].revision == 7
+    }
+}
+
+@timeout(ms: 20000)
+test "wire_call reads messages, events, drafts and write receipts" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let m = wire_reply(
+            WireRequest { op: "messages", chat: 1, before: 200, limit: 50 },
+            "{\"ok\":true,\"messages\":[{\"id\":123,\"chat\":1,\"sender\":\"You\",\"body\":\"a\\nb\",\"kind\":\"voice\",\"ts\":9,\"mine\":true,\"duration\":14}],\"revision\":4,\"has_more\":true,\"has_gap\":true}\n",
+        )?
+        assert m.request == "{\"op\":\"messages\",\"chat\":1,\"before\":200,\"limit\":50}\n"
+        assert m.result.revision == 4 && m.result.has_more && m.result.has_gap
+        assert m.result.messages[0].body == "a\nb" && m.result.messages[0].mine && m.result.messages[0].duration == 14
+        let e = wire_reply(
+            WireRequest { op: "changes" },
+            "{\"ok\":true,\"events\":[{\"seq\":1,\"chat\":1,\"kind\":\"draft\",\"target\":8,\"revision\":1}],\"seq\":1}\n",
+        )?
+        assert e.result.seq == 1 && e.result.events[0].kind == "draft" && e.result.events[0].target == 8
+        let d = wire_reply(
+            WireRequest { op: "drafts", chat: 1 },
+            "{\"ok\":true,\"drafts\":[{\"id\":8,\"chat\":1,\"agent\":\"Research\",\"body\":\"hi\",\"revision\":1}]}\n",
+        )?
+        assert d.result.drafts[0].agent == "Research" && d.result.drafts[0].id == 8
+        let a = wire_reply(WireRequest { op: "approve", id: 8, revision: 1 }, "{\"ok\":true,\"id\":100001,\"revision\":2}\n")?
+        assert a.result.ok && a.result.id == 100_001 && a.result.revision == 2 && a.result.editor_revision == 0
+        let s = wire_reply(WireRequest { op: "send", chat: 1, revision: 2, body: "b", store: "ab12", editor_revision: 3 }, "{\"ok\":true,\"id\":100002,\"revision\":3,\"editor_revision\":4}\n")?
+        assert s.request == "{\"op\":\"send\",\"chat\":1,\"body\":\"b\",\"revision\":2,\"store\":\"ab12\",\"editor_revision\":3}\n"
+        assert s.result.revision == 3 && s.result.editor_revision == 4
+    }
+}
+
+@timeout(ms: 20000)
+test "wire_call saves a reply byte for byte and reads it back" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let body = "  Levo o vinho \u{1F377}\n\nte ligo às 19h \t"
+        let s = wire_reply(WireRequest { op: "compose", store: "ab12", chat: 5, revision: 3, body: body.clone() }, "{\"ok\":true,\"revision\":4}\n")?
+        let root = std.json.Cursor.new(std.bytes.of_str(s.request)[0..s.request.len() - 1])
+        assert root.field("body")?.as_str()? == body && root.field("store")?.as_str()? == "ab12" && root.field("revision")?.as_u64()? == 3
+        assert s.result.ok && s.result.revision == 4
+        let cleared = wire_reply(WireRequest { op: "compose", store: "ab12", chat: 5, revision: 4 }, "{\"ok\":true,\"revision\":5}\n")?
+        assert cleared.request == "{\"op\":\"compose\",\"chat\":5,\"revision\":4,\"store\":\"ab12\"}\n"
+        let r = wire_reply(WireRequest { op: "resume" },
+            "{\"ok\":true,\"store\":\"ab12\",\"chat\":5,\"composers\":[{\"chat\":5,\"body\":\" a\\n\",\"revision\":4},{\"chat\":1,\"body\":\"\",\"revision\":2}]}\n")?
+        assert r.result.store == "ab12" && r.result.chat == 5 && r.result.composers.len() == 2
+        assert r.result.composers[0].body == " a\n" && r.result.composers[1].body.is_empty() && r.result.composers[1].revision == 2
+    }
+}
+
+@timeout(ms: 20000)
+test "wire_call passes on the engine's error code and nothing else" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let r = wire_reply(WireRequest { op: "messages", chat: 3 }, "{\"ok\":false,\"error\":\"restricted\",\"id\":5}\n")?.result
+        assert !r.ok && r.error == "restricted" && r.id == 0
+    }
+}
+
+@timeout(ms: 30000)
+test "wire_call answers bad_response for anything but the contract's JSON" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let bad: Vec<str> = [
+            "\n",
+            "hello\n",
+            "[]\n",
+            "{}\n",
+            "{\"ok\":1}\n",
+            "{\"ok\":false}\n",
+            "{\"ok\":true} {}\n",
+            "{\"ok\":true,\"chats\":null}\n",
+            "{\"ok\":true,\"chats\":[{\"id\":1}]}\n",
+            "{\"ok\":true,\"seq\":-1}\n",
+            "{\"ok\":true,\"seq\":18446744073709551616}\n",
+        ]
+        for text in bad {
+            let r = wire_reply(WireRequest { op: "chats" }, text)?.result
+            std.test.assert_eq(text, r.error, "bad_response")
+            assert !r.ok
+        }
+    }
+}
+
+@timeout(ms: 30000)
+test "wire_call reads 100 messages of 4000 fully escaped bytes" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let text = std.bytes.Bytes.new()
+        text.push_str("{\"ok\":true,\"messages\":[")
+        for i in 0..100 {
+            if i > 0 { text.push_str(",") }
+            text.push_str("{\"id\":${i + 1},\"chat\":2,\"sender\":\"Ana\",\"body\":\"")
+            for _ in 0..4000 { text.push_str("\\u0001") }
+            text.push_str("\",\"kind\":\"text\",\"ts\":1,\"mine\":false,\"duration\":0}")
+        }
+        text.push_str("]}\n")
+        assert text.len() > 2_400_000
+        let r = wire_reply(WireRequest { op: "messages", chat: 2, limit: 100 }, text.to_str()?)?.result
+        assert r.ok && r.messages.len() == 100
+        for m in r.messages { assert m.body.len() == 4000 }
+        assert r.messages[99].id == 100 && r.messages[99].body.byte(3999) == 1
+    }
+}
+
+@timeout(ms: 30000)
+test "wire_call stops reading past its response limit" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let text = std.bytes.Bytes.new()
+        for _ in 0..(WIRE_MAX_RESPONSE / 8 + 65_536) { text.push_str("xxxxxxxx") }
+        let r = wire_reply(WireRequest { op: "chats" }, text.to_str()?)?.result
+        assert !r.ok && r.error == "bad_response"
+    }
+}
+
+@timeout(ms: 20000)
+test "wire_call joins an answer that arrives in pieces" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let r = wire_round(
+            WireRequest { op: "read", chat: 1 },
+            .Pieces { text: "{\"ok\":true,\"error\":\"caf\u{e9}\",\"id\":7}\n", step: 3 },
+            WIRE_TIMEOUT_NS,
+        )?.result
+        assert r.ok && r.id == 7 && r.error == ""
+    }
+}
+
+@timeout(ms: 20000)
+test "wire_call is offline when the engine closes early" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let cut = wire_reply(WireRequest { op: "chats" }, "{\"ok\":true}")?.result
+        assert !cut.ok && cut.error == "offline"
+        // Longer than a socket buffer, so the client is still writing when the peer goes away.
+        let body = "x".repeat(60_000)
+        let gone = wire_round(WireRequest { op: "send", chat: 1, body }, .CloseUnread, WIRE_TIMEOUT_NS)?.result
+        assert !gone.ok && gone.error == "offline"
+    }
+}
+
+@timeout(ms: 20000)
+test "wire_call gives up on a silent engine at its deadline" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let seen = wire_round(WireRequest { op: "chats" }, .Silent(600_000_000), 200_000_000)?
+        assert !seen.result.ok && seen.result.error == "offline"
+        assert seen.took_ns >= 200_000_000 && seen.took_ns < 500_000_000
+    }
+}
+
+@timeout(ms: 20000)
+test "wire_call shares one deadline across slow pieces" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        // 200 pieces 2 ms apart outlast the deadline though each one arrives well inside it.
+        let text = "{\"ok\":true,\"error\":\"${"x".repeat(177)}\"}\n"
+        let seen = wire_round(WireRequest { op: "chats" }, .Pieces { text, step: 1 }, 20_000_000)?
+        assert !seen.result.ok && seen.result.error == "offline"
+        assert seen.took_ns >= 20_000_000 && seen.took_ns < 200_000_000
+    }
+}
+
+test "wire_call is offline without a usable socket" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "fiowire")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let stale = dir.join("stale")?
+        std.os.close(std.os.unix_listen(stale, 1)?)?
+        let paths: Vec<str> = ["", dir.join("missing")?, stale, "/tmp/${"x".repeat(200)}"]
+        for path in paths {
+            let r = wire_call(path, WireRequest { op: "chats" })
+            assert !r.ok && r.error == "offline"
+        }
+    }
+}
+
+test "wire_encode fits a 4000 byte body of escapes in the contract's limit" {
+    let line = wire_encode(WireRequest { op: "send", chat: 1, body: "\u{1}".repeat(4000), revision: 1 })
+    assert line.len() > 24_000 && line.len() <= WIRE_MAX_REQUEST
+}
+
+test "wire_decode refuses text that is not UTF-8" {
+    let line = std.bytes.Bytes.new()
+    line.push_str("{\"ok\":false,\"error\":\"")
+    line.push_byte(255)
+    line.push_str("\"}")
+    assert wire_decode(line).error == "bad_response"
+}
+
+test "wire_call refuses a request over the contract's limit without connecting" {
+    provide { std.sys.Host, std.os.Libc } {
+        let r = wire_call("/nonexistent", WireRequest { op: "send", chat: 1, body: "x".repeat(WIRE_MAX_REQUEST) })
+        assert !r.ok && r.error == "request_too_large"
+    }
+}

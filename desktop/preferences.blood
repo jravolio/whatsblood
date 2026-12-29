@@ -1,0 +1,92 @@
+/// Search destinations are pages. Typing a destructive action never performs it.
+namespace desktop
+
+/// The UI edits an independent copy. A failed read rolls back the edit, even on first launch.
+pub struct PreferenceCache {
+    saved: Preferences = Preferences {
+        read:false, previews:false, badges:false, spell:false, alerts:Alerts { direct:false, group:false }
+    }
+}
+
+pub fn PreferenceCache.accept(mut cache: PreferenceCache, move loaded: Option<Preferences>) -> Preferences {
+    if move loaded is .Some(p) { cache.saved = move p }
+    cache.saved.clone()
+}
+
+pub fn decode_preferences(data: [u8]) -> Option<Preferences> {
+    let p = try { std.json.decode_bytes<Preferences>(data)? } catch { std.json.Bad { .. } => return .None }
+    if p.theme != "system" && p.theme != "light" && p.theme != "dark" { return .None }
+    if p.language != "system" && p.language != "pt" && p.language != "en" { return .None }
+    .Some(move p)
+}
+
+pub fn Fio.option_value(s: Fio, key: str) -> str {
+    if s.menu.name=="profile" {
+        if key=="name" { return s.prefs.name.clone() }
+        if key=="about" { return s.prefs.about.clone() }
+    }
+    if key=="display" && s.menu.name=="chats" {
+        return match s.prefs.theme {
+            "light" => s.tr("Clara","Light")
+            "dark" => s.tr("Escura","Dark")
+            _ => s.tr("Igual ao sistema","System default")
+        }
+    }
+    if s.menu.name=="account" && key=="language" {
+        return match s.prefs.language {
+            "pt" => "Português (Brasil)"
+            "en" => "English"
+            _ => s.tr("Idioma do Mac","Mac language")
+        }
+    }
+    if s.menu.name=="account" && key=="profile" { return s.prefs.name.clone() }
+    if s.menu.name=="privacy" && (key=="locked" || key=="blocked") {
+        let n:u64=0
+        for c in s.chats { if key=="locked" && c.locked || key=="blocked" && c.blocked && !c.restricted { n+=1 } }
+        return "$n"
+    }
+    ""
+}
+
+priv fn Fio.keywords(s: Fio, key: str) -> str {
+    match key {
+        "chats" => s.tr("Salvar em Downloads | Baixar | Verificar ortografia | Arquivar todas as conversas | Limpar todas as conversas | Apagar todas as conversas | Rascunhos",
+            "Save to Downloads | Check spelling | Archive all chats | Clear all chats | Delete all chats | Drafts")
+        "privacy" => s.tr("Mostrar prévias das mensagens | Marcar como lidas ao visualizar | Leitura | Agentes", "Show message previews | Mark as read when viewed | Agents")
+        "notifications" => s.tr("Mostrar notificações | Som | Ícone no Dock | Contagem de não lidas | Notificações de grupos | Notificações de mensagens",
+            "Show notifications | Sound | Dock icon | Unread count | Group notifications | Message notifications")
+        "storage" => s.tr("Mídia | Fotos | Vídeos | Arquivos | Documentos | Áudio | Espaço","Media | Photos | Videos | Files | Documents | Audio | Space")
+        "helpPage" => s.tr("Atalhos do teclado | Sobre o WhatsBlood | Versão", "Keyboard shortcuts | About WhatsBlood | Version")
+        "display" => s.tr("Igual ao sistema | Escura | Clara | Modo escuro", "System default | Dark | Light | Dark mode")
+        "profile" => s.tr("Nome | Recado | Alterar foto", "Name | About | Change photo")
+        "language" => "Português | English"
+        "animations" => s.tr("Reproduzir GIFs automaticamente", "Autoplay GIFs")
+        _ => ""
+    }
+}
+
+pub fn Fio.settings_matches(s: Fio, text: str) -> Vec<Choice> {
+    let query = fold(text.trim())
+    let rows = s.settings_items()
+    if query.is_empty() { return rows }
+    let more = [
+        item("profile",s.tr("Editar perfil","Edit profile"),"person.crop.circle")
+        item("language",s.tr("Idioma do app","App language"),"globe")
+        item("display",s.tr("Aparência do app","App appearance"),"circle.lefthalf.filled")
+        item("animations",s.tr("Animações","Animations"),"play.circle")
+        item("chatTheme",s.tr("Tema padrão das conversas","Default chat theme"),"paintbrush")
+        item("chatBubble",s.tr("Balão de conversa","Chat bubble"),"bubble.right")
+        item("chatWall",s.tr("Papel de parede","Wallpaper"),"photo")
+        item("selectExport",s.tr("Exportar conversa","Export chat"),"square.and.arrow.up")
+        item("locked",s.tr("Conversas trancadas","Locked chats"),"lock")
+        item("blocked",s.tr("Contatos bloqueados","Blocked contacts"),"nosign")
+    ]
+    for c in more { rows.push(c.clone()) }
+    let shown:Vec<Choice>=[]
+    for c in rows {
+        if fold(c.text).contains(query) || fold(s.keywords(c.key)).contains(query) {
+            shown.push(Choice { group:false, ..c.clone() })
+        }
+    }
+    shown
+}

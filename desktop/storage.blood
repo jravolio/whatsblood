@@ -1,0 +1,621 @@
+/// What Fio keeps on this Mac, by kind, by chat and file by file. The archive says which files visible
+/// messages hold, and `storage.m` how large each one is. Nothing here changes a file.
+///
+/// A file that no visible message holds only ever adds to one figure, without a name or a count, and the
+/// words beside it are always the same. So the pages never tell that a locked chat is there.
+namespace desktop
+
+pub extern service Disk {
+    fn scan(home: [u8]) = "fio_ui_storage_scan";
+    fn found(mut out: [u64]) -> u64 = "fio_ui_storage_found";
+    fn files(mut keys: [u8], mut facts: [u64]) -> u64 = "fio_ui_storage_files";
+}
+
+@derive(Copy, Eq)
+pub enum FileKind { Photo, Video, Audio, Document }
+
+@derive(Copy, Eq)
+pub enum FileFilter { All, Only(FileKind), Missing }
+
+@derive(Copy)
+pub struct DiskFile { kind: FileKind, bytes: u64 }
+
+/// `store` is every file of Fio's, `files` the ones a message can hold, by key.
+pub struct DiskFacts { archive: u64, store: u64, files: Map<str, DiskFile> }
+
+pub enum DiskAnswer { Waiting, Failed, Measured(DiskFacts) }
+
+/// A file that a message holds. `here` is false when it is no longer on this Mac.
+pub struct StoredFile {
+    chat: u64
+    id: u64
+    ts: u64
+    title: str
+    voice: bool
+    kind: FileKind
+    bytes: u64
+    here: bool
+}
+
+priv const FILES_SHOWN: u64 = 50
+/// A reading that takes longer than this says so. Most are done before.
+priv const PATIENCE_MS: u64 = 300
+/// A busy archive is read again this long after the last time, at the earliest.
+priv const REREAD_MS: u64 = 2000
+
+pub struct Storage {
+    /// A storage page is up and was read, or is being read.
+    on: bool = false
+    gen: u64 = 0
+    listing: bool = false
+    scanning: bool = false
+    /// Something changed since. What is here stays until the next reading is whole.
+    stale: bool = false
+    /// When the last reading began, and then when it ended.
+    read_ms: u64 = 0
+    ready: bool = false
+    error: str = ""
+    archive: u64 = 0
+    store: u64 = 0
+    /// Largest first.
+    files: Vec<StoredFile> = []
+    held: Vec<WireMessage> = []
+    disk: Option<DiskFacts> = .None
+    filter: FileFilter = .All
+    newest: bool = false
+    shown: u64 = FILES_SHOWN
+}
+
+@derive(Copy)
+pub struct Tally { count: u64 = 0, bytes: u64 = 0 }
+
+@derive(Copy)
+pub struct ChatTally { chat: u64, size: Tally }
+
+/// What the pages show, for the chats that may be seen now. `kinds` is in the order of `FileKind`.
+pub struct StorageReport {
+    kinds: Vec<Tally>
+    files: Tally = Tally {}
+    missing: u64 = 0
+    other: u64 = 0
+    total: u64 = 0
+    /// Largest first.
+    chats: Vec<ChatTally> = []
+}
+
+// Reading
+
+/// Reads while a storage page is up, and forgets it all when none is. Returns what to ask the archive.
+pub fn Storage.turn(mut d: Storage, open: bool, home: str, ms: u64) -> Option<WireRequest> needs { Disk } {
+    if !open {
+        if d.on || d.ready || !d.error.is_empty() { let _ = std.mem.replace(mut d, Storage { gen: d.gen + 1 }) }
+        return .None
+    }
+    let ask: Option<WireRequest> = .None
+    if d.due(ms) {
+        ask = .Some(d.begin())
+        d.read_ms = ms
+        Disk.scan(home)
+    }
+    if d.scanning { d.measured(read_disk(), ms) }
+    ask
+}
+
+pub fn Storage.busy(d: Storage) -> bool { d.listing || d.scanning }
+
+pub fn Storage.due(d: Storage, ms: u64) -> bool { !d.on || d.stale && !d.busy() && ms >= d.read_ms + REREAD_MS }
+
+pub fn Storage.begin(mut d: Storage) -> WireRequest {
+    d.on = true
+    d.gen += 1
+    d.listing = true
+    d.scanning = true
+    d.stale = false
+    d.error = ""
+    d.held.clear()
+    d.disk = .None
+    storage_request(0)
+}
+
+priv fn storage_request(before: u64) -> WireRequest { WireRequest { op: "media", limit: PAGE, before } }
+
+/// Takes a page of messages and returns the request for the next one.
+pub fn Storage.answered(mut d: Storage, gen: u64, move r: WireResult, ms: u64) -> Option<WireRequest> {
+    if gen != d.gen || !d.listing { return .None }
+    if !r.ok { d.fail(r.error, ms); return .None }
+    let before = if r.messages.is_empty() { 0 } else { r.messages[r.messages.len() - 1].id }
+    let more = r.has_more && before != 0
+    for m in move r.messages { if !m.attachment.is_empty() { d.held.push(m) } }
+    if more { return .Some(storage_request(before)) }
+    d.listing = false
+    d.join(ms)
+    .None
+}
+
+pub fn Storage.measured(mut d: Storage, move answer: DiskAnswer, ms: u64) {
+    if !d.scanning { return }
+    match move answer {
+        .Waiting => {}
+        .Failed => d.fail("storage", ms)
+        .Measured(facts) => {
+            d.disk = .Some(facts)
+            d.scanning = false
+            d.join(ms)
+        }
+    }
+}
+
+priv fn Storage.fail(mut d: Storage, error: str, ms: u64) {
+    d.error = error.clone()
+    d.listing = false
+    d.scanning = false
+    d.ready = false
+    d.files.clear()
+    d.held.clear()
+    d.disk = .None
+    d.read_ms = ms
+}
+
+priv fn Storage.join(mut d: Storage, ms: u64) {
+    if d.busy() { return }
+    let .Some(disk) = std.mem.replace(mut d.disk, .None) else { return }
+    d.files.clear()
+    for m in std.mem.take(mut d.held) {
+        let voice = m.kind == "voice"
+        let (kind, title) = storage_named(m.body)
+        let file = StoredFile { chat: m.chat, id: m.id, ts: m.ts, title, voice, kind: if voice { .Audio } else { kind }, bytes: 0, here: false }
+        if disk.files.lookup(m.attachment) is .Some(found) {
+            file.here = true
+            file.bytes = found.bytes
+            if !voice { file.kind = found.kind }
+        }
+        d.files.push(move file)
+    }
+    d.files.sort_by { a, b => b.bytes.cmp(a.bytes).then(b.id.cmp(a.id)) }
+    d.archive = disk.archive
+    d.store = disk.store
+    d.ready = true
+    d.read_ms = ms
+}
+
+/// What the symbol before a file's name says it is, and the name. See `glyph_of` in `clips.m`.
+priv fn storage_named(body: str) -> (FileKind, str) {
+    for (glyph, kind) in [("📷 ", FileKind.Photo), ("🎥 ", .Video), ("🎵 ", .Audio), ("🎙 ", .Audio), ("📎 ", .Document)] {
+        if body.starts_with(glyph) { return (kind, body[glyph.len()..body.len()].clone()) }
+    }
+    (.Document, body.clone())
+}
+
+/// Drops what `chat` said, now, and reads again. For a chat that was locked, cleared or deleted.
+pub fn Storage.forget(mut d: Storage, chat: u64) {
+    d.files = [f.clone() for f in d.files if f.chat != chat]
+    d.held.clear()
+    d.disk = .None
+    d.listing = false
+    d.scanning = false
+    d.on = false
+}
+
+priv fn read_disk() -> DiskAnswer needs { Disk } {
+    let out: Vec<u64> = [0, 0, 0]
+    let code = Disk.found(mut out)
+    if code == 0 { return .Waiting }
+    if code != 1 { return .Failed }
+    let count = out[2]
+    let keys: Vec<u8> = Vec.filled(count * 32, 0)
+    let facts: Vec<u64> = Vec.filled(count * 2, 0)
+    if Disk.files(mut keys, mut facts) != count { return .Failed }
+    let files: Map<str, DiskFile> = Map.new()
+    for i in 0..count {
+        let kind: FileKind = match facts[i * 2] { 1 => .Photo, 2 => .Video, 3 => .Audio, _ => .Document }
+        files.insert(std.text.from_utf8_lossy(keys.view_of()[i * 32..i * 32 + 32]), DiskFile { kind, bytes: facts[i * 2 + 1] })
+    }
+    .Measured(DiskFacts { archive: out[0], store: out[1], files })
+}
+
+// Wiring
+
+/// The archive answered a page of reading `gen`.
+pub fn Fio.sized(mut s: Fio, gen: u64, move r: WireResult) {
+    if s.storage.answered(gen, move r, s.ms) is .Some(next) { s.ask(.Sizes { gen }, next) }
+}
+
+/// `chat` was locked, cleared, deleted or lost a message. What it said leaves the pages now.
+pub fn Fio.storage_drop(mut s: Fio, chat: u64) { if s.storage.on || s.storage.ready { s.storage.forget(chat) } }
+
+/// Something changed in the archive. The figures stay until the next reading is whole.
+pub fn Fio.storage_changed(mut s: Fio) { if s.storage.on { s.storage.stale = true } }
+
+/// The disk is still being read, or the page is about to say it is calculating.
+pub fn Storage.waiting(d: Storage, ms: u64) -> bool { d.scanning || d.on && !d.ready && d.error.is_empty() && ms < d.read_ms + PATIENCE_MS }
+
+/// Changes whenever the page has to be drawn again.
+pub fn Storage.face(d: Storage, ms: u64) -> u64 {
+    let late = d.on && !d.ready && d.error.is_empty() && ms >= d.read_ms + PATIENCE_MS
+    let bits: u64 = (if d.on { 1 } else { 0 }) + (if d.ready { 2 } else { 0 }) + (if d.busy() { 4 } else { 0 }) + (if d.error.is_empty() { 0 } else { 8 }) + (if late { 16 } else { 0 })
+    d.gen * 32 + bits + d.files.len() * 1024
+}
+
+/// What a page lists, as `rows` has it, that matches what was typed in its search field. A file
+/// matches by its name or its chat's.
+pub fn Storage.matching(d: Storage, s: Fio, chat: u64) -> Vec<u64> {
+    let rows = d.rows(s.chats, chat)
+    let query = fold(s.menu.field.value.trim())
+    if query.is_empty() { return rows }
+    [i for i in rows if fold(s.file_title(d.files[i])).contains(query) || chat == 0 && s.chat_called(d.files[i].chat, query)]
+}
+
+priv fn Fio.chat_called(s: Fio, chat: u64, query: str) -> bool { if s.chat(chat) is .Some(c) { fold(c.title).contains(query) } else { false } }
+
+// Counting
+
+/// The chats whose messages may be seen.
+priv fn storage_seen(chats: Vec<WireChat>) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for c in chats { if !c.restricted && !c.locked { let _ = out.insert(c.id) } }
+    out
+}
+
+priv fn Tally.add(mut t: Tally, bytes: u64) { t.count += 1; t.bytes += bytes }
+
+pub fn Storage.report(d: Storage, chats: Vec<WireChat>) -> StorageReport {
+    let open = storage_seen(chats)
+    let r = StorageReport { kinds: Vec.filled(4, Tally {}) }
+    let at: Map<u64, u64> = Map.new()
+    for f in d.files {
+        if !open.contains(f.chat) { continue }
+        if !f.here { r.missing += 1; continue }
+        r.files.add(f.bytes)
+        r.kinds[file_kind_index(f.kind)].add(f.bytes)
+        let i = at.lookup(f.chat) ?? r.chats.len()
+        if i == r.chats.len() { at.insert(f.chat, i); r.chats.push(ChatTally { chat: f.chat, size: Tally {} }) }
+        r.chats[i].size.add(f.bytes)
+    }
+    r.chats.sort_by { a, b => b.size.bytes.cmp(a.size.bytes).then(a.chat.cmp(b.chat)) }
+    r.other = d.store.saturating_sub(r.files.bytes)
+    r.total = d.archive + r.files.bytes + r.other
+    r
+}
+
+priv fn file_kind_index(kind: FileKind) -> u64 { match kind { .Photo => 0, .Video => 1, .Audio => 2, .Document => 3 } }
+
+/// Which of `files` a page lists, in its order. `chat` 0 is every chat.
+pub fn Storage.rows(d: Storage, chats: Vec<WireChat>, chat: u64) -> Vec<u64> { d.picked(chats, chat, d.filter) }
+
+pub fn Storage.picked(d: Storage, chats: Vec<WireChat>, chat: u64, filter: FileFilter) -> Vec<u64> {
+    let open = storage_seen(chats)
+    let out: Vec<u64> = []
+    for i in 0..d.files.len() {
+        let f = d.files[i]
+        if chat != 0 && f.chat != chat || !open.contains(f.chat) { continue }
+        let fits = match filter { .All => f.here, .Only(kind) => f.here && f.kind == kind, .Missing => !f.here }
+        if fits { out.push(i) }
+    }
+    if d.newest { out.sort_by { a, b => d.files[b].ts.cmp(d.files[a].ts).then(d.files[b].id.cmp(d.files[a].id)) } }
+    out
+}
+
+/// As Finder writes a size: a thousand to the step.
+pub fn bytes_text(n: u64, pt: bool) -> str {
+    if n == 0 { return "Zero KB" }
+    if n == 1 { return "1 byte" }
+    if n < 1000 { return "$n bytes" }
+    if n < 999_500 { return "${(n + 500) / 1000} KB" }
+    let point = if pt { "," } else { "." }
+    if n < 999_950_000 {
+        let tenths = (n + 50_000) / 100_000
+        return "${tenths / 10}$point${tenths % 10} MB"
+    }
+    let parts = (n + 5_000_000) / 10_000_000
+    "${parts / 100}$point${parts % 100 / 10}${parts % 10} GB"
+}
+
+// Choosing
+
+pub fn Panel.storage(p: Panel) -> bool { p.name == "storage" || p.name == "storageFiles" || p.name == "storageChats" || p.name == "storageChat" }
+
+priv fn file_filter_id(f: FileFilter) -> u64 { match f { .All => 1, .Only(kind) => 2 + file_kind_index(kind), .Missing => 6 } }
+
+priv fn file_filter_of(id: u64) -> FileFilter {
+    match id { 2 => .Only(.Photo), 3 => .Only(.Video), 4 => .Only(.Audio), 5 => .Only(.Document), 6 => .Missing, _ => .All }
+}
+
+/// Carries out a choice made on these pages. True when that was all of it, and false when a page is
+/// still to open.
+pub fn Storage.command(mut d: Storage, name: str, id: u64) -> bool {
+    match name {
+        "storageKind" => { d.filter = file_filter_of(id); d.shown = FILES_SHOWN; true }
+        "storageOrder" => { d.newest = !d.newest; d.shown = FILES_SHOWN; true }
+        "storageMore" => { d.shown += FILES_SHOWN; true }
+        "storageRetry" => { d.on = false; true }
+        "storageFiles" | "storageChat" => { d.filter = file_filter_of(id); d.shown = FILES_SHOWN; false }
+        _ => false
+    }
+}
+
+// The pages
+
+pub fn Fio.storage_heading(s: Fio, name: str) -> str {
+    match name {
+        "storageFiles" => s.tr("Revisar arquivos", "Review files")
+        "storageChats" => s.tr("Uso por conversa", "Usage by chat")
+        "storageChat" => s.tr("Arquivos da conversa", "Files in this chat")
+        _ => s.tr("Armazenamento e dados", "Storage and data")
+    }
+}
+
+priv fn Fio.kind_label(s: Fio, kind: FileKind) -> str {
+    match kind {
+        .Photo => s.tr("Fotos", "Photos")
+        .Video => s.tr("Vídeos", "Videos")
+        .Audio => s.tr("Áudio", "Audio")
+        .Document => s.tr("Documentos", "Documents")
+    }
+}
+
+priv fn file_kind_symbol(kind: FileKind) -> str { match kind { .Photo => "photo", .Video => "video", .Audio => "waveform", .Document => "doc" } }
+
+/// Blue, orange, aqua, yellow and pink, told apart in this order by people with any colour vision. The
+/// name and the size beside each say the same.
+priv const PART_LIGHT: [u32; 6] = [0x257DE0, 0xF47230, 0x00B894, 0xF2A600, 0xEE7FAC, 0xA9ACAB]
+priv const PART_DARK: [u32; 6] = [0x338CED, 0xE76624, 0x00A888, 0xD28E05, 0xE24D8B, 0x8A8A8A]
+
+priv fn storage_ink(l: Look, i: u64) -> u32 { if l.dark { PART_DARK[i] } else { PART_LIGHT[i] } }
+
+priv fn Fio.items_text(s: Fio, n: u64) -> str { if n == 1 { "1 item" } else { s.tr("$n itens", "$n items") } }
+
+pub fn Fio.file_title(s: Fio, f: StoredFile) -> str {
+    if !f.voice { return f.title.clone() }
+    let said = s.tr("Mensagem de voz", "Voice message")
+    if f.title.is_empty() { said } else { "$said · ${f.title}" }
+}
+
+/// Draws the storage page that is open. False when it is another page.
+pub fn storage_view(s: Fio, d: Storage, mut v: ui.View<Msg>) -> bool {
+    if !s.menu.storage() { return false }
+    if !d.error.is_empty() {
+        empty_tip(s, mut v, "externaldrive.badge.exclamationmark", s.tr("Não foi possível calcular", "Couldn’t measure storage"),
+            if d.error == "offline" { s.tr("O arquivo local não respondeu.", "The local archive didn’t answer.") } else { s.tr("O WhatsBlood não conseguiu ler a pasta de dados neste Mac.", "WhatsBlood couldn’t read its data folder on this Mac.") })
+        v.row("buttons", ui.Box { justify: .Center }) { mut v => push(mut v, s.look, "retry", s.tr("Tentar de novo", "Try again"), .Filled, action("storageRetry")) }
+        return true
+    }
+    if !d.ready {
+        if d.on && s.ms >= d.read_ms + PATIENCE_MS { empty_tip(s, mut v, "externaldrive", s.tr("Calculando…", "Calculating…"), s.tr("Lendo o tamanho dos arquivos neste Mac.", "Reading file sizes on this Mac.")) }
+        return true
+    }
+    match s.menu.name {
+        "storage" => storage_summary(s, d, mut v)
+        "storageChats" => storage_chats_page(s, d, mut v)
+        _ => storage_files_page(s, d, mut v)
+    }
+    true
+}
+
+/// How wide each part of a bar is, with the gaps between them left out of `room`. A part too small to
+/// see gets 4 points, from the largest.
+pub fn bar_widths(parts: Vec<u64>, room: f32) -> Vec<f32> {
+    let (sum, shown, top): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..parts.len() {
+        sum += parts[i]
+        if parts[i] > 0 { shown += 1 }
+        if parts[i] > parts[top] { top = i }
+    }
+    let out: Vec<f32> = Vec.filled(parts.len(), 0.0)
+    if sum == 0 { return out }
+    let left = room - 2.0 * (shown - 1).to_f32()
+    let used: f32 = 0.0
+    for i in 0..parts.len() {
+        if parts[i] == 0 || i == top { continue }
+        out[i] = std.num.max(4.0, (left.to_f64() * parts[i].to_f64() / sum.to_f64()).to_f32())
+        used += out[i]
+    }
+    out[top] = left - used
+    out
+}
+
+priv fn storage_summary(s: Fio, d: Storage, mut v: ui.View<Msg>) {
+    let l = s.look
+    let r = d.report(s.chats)
+    let parts: Vec<u64> = [r.kinds[0].bytes, r.kinds[1].bytes, r.kinds[2].bytes, r.kinds[3].bytes, d.archive, r.other]
+    let st = group_style(mut v, l)
+    v.col("usage", ui.Box { style: st }) { mut v =>
+        v.col("top", ui.Box { pad: ui.Insets { left: 16.0, right: 16.0, top: 16.0, bottom: 16.0 } }) { mut v =>
+            say(mut v, "total", bytes_text(r.total, s.pt), typed(26.0, 32.0, ui.FACE_SEMIBOLD), l.ink)
+            say(mut v, "of", s.tr("usados pelo WhatsBlood neste Mac", "used by WhatsBlood on this Mac"), plain(ui.FACE_REGULAR), l.soft)
+            gap_h(mut v, "gap", 16.0)
+            let widths = bar_widths(parts, 408.0)
+            v.row("bar", ui.Box { h: .Fixed { pt: 8.0 }, gap: 2.0 }) { mut v =>
+                for i in 0..widths.len() {
+                    if widths[i] == 0.0 { continue }
+                    let ink = v.style(ui.Style { bg: paint(storage_ink(l, i)), radius: 3.0 })
+                    v.rect("part$i", ui.Box { w: .Fixed { pt: widths[i] }, h: .Fixed { pt: 8.0 }, style: ink })
+                }
+            }
+            v.decorative()
+        }
+        for (i, kind) in [(0u64, FileKind.Photo), (1, .Video), (2, .Audio), (3, .Document)] {
+            let t = r.kinds[i]
+            storage_part(s, mut v, i, s.kind_label(kind), if t.count == 0 { "" } else { s.items_text(t.count) }, t.bytes, t.count > 0, .Menu { name: "storageFiles", chat: 0, id: i + 2 })
+        }
+        storage_part(s, mut v, 4, s.tr("Conversas", "Chats"), "", d.archive, true, action("history"))
+        storage_part(s, mut v, 5, s.tr("Outros", "Other"), "", r.other, false, .Nothing)
+    }
+    gap_h(mut v, "between", 22.0)
+    let items: Vec<Choice> = [
+        Choice { count: r.files.count, ..item("storageFiles", s.storage_heading("storageFiles"), "folder") }
+        item("storageChats", s.storage_heading("storageChats"), "bubble.left.and.bubble.right")
+        item("media", s.tr("Mídia", "Media"), "photo.stack")
+    ]
+    groups(s, mut v, items)
+    if r.missing > 0 {
+        gap_h(mut v, "lost", 22.0)
+        let lost = group_style(mut v, l)
+        v.col("missing", ui.Box { style: lost }) { mut v => storage_missing(s, mut v, r.missing) }
+    }
+    v.col("note", ui.Box { pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+        say_fill(mut v, "text", s.tr("Outros reúne a foto do perfil e o que nenhuma conversa visível usa, como anexos de conversas trancadas ou apagadas. O tamanho do app não entra na conta.", "Other covers your profile photo and anything no visible chat uses, such as attachments from locked or deleted chats. The app itself isn’t counted."),
+            typed(12.5, 17.0, ui.FACE_REGULAR), l.soft)
+    }
+}
+
+priv fn storage_row_style(mut v: ui.View<Msg>, l: Look) -> ui.StyleId { v.style(ui.Style { hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), radius: 9.0 }) }
+
+priv fn storage_next(mut v: ui.View<Msg>, l: Look) { v.system_symbol("next", "chevron.right", 14.0, 10.0, 1, .Color { color: ui.Color.from_rgb(l.faint, 1.0) }) }
+
+priv fn storage_line(mut v: ui.View<Msg>, l: Look, left: f32) {
+    v.col("line", ui.Box { pad: ui.Insets { left } }) { mut v => rule(mut v, "r", if l.dark { 0x484848 } else { 0xE4E4E6 }) }
+}
+
+priv fn storage_part(s: Fio, mut v: ui.View<Msg>, i: u64, label: str, count: str, bytes: u64, opens: bool, move msg: Msg) {
+    let l = s.look
+    let size = bytes_text(bytes, s.pt)
+    let st = if opens { storage_row_style(mut v, l) } else { v.style(ui.Style {}) }
+    v.col("kind$i", ui.Box { style: st, h: .Fixed { pt: 42.0 } }) { mut v =>
+        storage_line(mut v, l, 40.0)
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 14.0, pad: ui.Insets { left: 16.0, right: 10.0 } }) { mut v =>
+            let dot = v.style(ui.Style { bg: paint(storage_ink(l, i)), radius: 3.0 })
+            v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: dot })
+            say_fill(mut v, "label", label, typed(13.5, 18.0, ui.FACE_MEDIUM), l.ink)
+            if !count.is_empty() { say(mut v, "n", count, plain(ui.FACE_REGULAR), l.soft) }
+            v.row("room", ui.Box { w: .Fixed { pt: 62.0 }, justify: .End }) { mut v => say(mut v, "size", size, plain(ui.FACE_REGULAR), if bytes == 0 { l.soft } else { l.ink }) }
+            if opens { storage_next(mut v, l) } else { v.spacer("next", .Fixed { pt: 14.0 }, .Fixed { pt: 14.0 }) }
+        }
+    }
+    if opens {
+        v.on_click(move msg)
+        v.describe_click_label(if count.is_empty() { "$label, $size" } else { "$label, $count, $size" })
+    }
+}
+
+priv fn storage_missing(s: Fio, mut v: ui.View<Msg>, n: u64) {
+    let l = s.look
+    let label = s.tr("Fora deste Mac", "Not on this Mac")
+    let st = storage_row_style(mut v, l)
+    v.row("open", ui.Box { style: st, h: .Fixed { pt: 42.0 }, align: .Center, gap: 15.0, pad: ui.Insets { left: 15.0, right: 10.0 } }) { mut v =>
+        v.system_symbol("icon", "questionmark.folder", 26.0, 16.0, 1, .Color { color: ui.Color.from_rgb(l.ink, 1.0) })
+        say_fill(mut v, "label", label, typed(13.5, 18.0, ui.FACE_MEDIUM), l.ink)
+        say(mut v, "n", s.items_text(n), plain(ui.FACE_REGULAR), l.soft)
+        storage_next(mut v, l)
+    }
+    v.on_click(.Menu { name: "storageFiles", chat: 0, id: 6 })
+    v.describe_click_label("$label, ${s.items_text(n)}")
+}
+
+priv fn storage_files_page(s: Fio, d: Storage, mut v: ui.View<Msg>) {
+    let l = s.look
+    let chat = if s.menu.name == "storageChat" { s.menu.chat } else { 0 }
+    let rows = d.matching(s, chat)
+    let kinds: Vec<Chip> = []
+    let on = file_filter_id(d.filter)
+    for (id, label) in [(1u64, s.tr("Todos", "All")), (2, s.kind_label(.Photo)), (3, s.kind_label(.Video)), (4, s.kind_label(.Audio)), (5, s.kind_label(.Document)), (6, s.tr("Ausentes", "Missing"))] {
+        // Only offered where there is something to find.
+        if id == 6 && on != 6 && d.picked(s.chats, chat, .Missing).is_empty() { continue }
+        kinds.push(Chip { key: "k$id", label: label.clone(), on: on == id, msg: .Menu { name: "storageKind", chat: 0, id } })
+    }
+    chips(mut v, l, "kinds", 440.0, kinds)
+    gap_h(mut v, "under", 16.0)
+    if rows.is_empty() {
+        storage_none(s, mut v)
+        return
+    }
+    let bytes: u64 = 0
+    for i in rows { bytes += d.files[i].bytes }
+    let title = if chat != 0 && s.chat(chat) is .Some(c) { "${s.chat_name(mut v, c)} · " } else { "" }
+    v.row("sum", ui.Box { align: .Center, h: .Fixed { pt: 28.0 }, pad: ui.Insets { left: 12.0 } }) { mut v =>
+        let count = s.items_text(rows.len())
+        say_fill(mut v, "text", if on == 6 { "$title$count" } else { "$title$count · ${bytes_text(bytes, s.pt)}" }, plain(ui.FACE_REGULAR), l.soft)
+        if on != 6 { push(mut v, l, "order", if d.newest { s.tr("Mais recentes", "Newest first") } else { s.tr("Maiores primeiro", "Largest first") }, .Quiet, action("storageOrder")) }
+    }
+    gap_h(mut v, "above", 8.0)
+    let st = group_style(mut v, l)
+    v.col("files", ui.Box { style: st }) { mut v =>
+        for n in 0..std.num.min(rows.len(), d.shown) { storage_file(s, mut v, d.files[rows[n]], chat == 0, n > 0) }
+    }
+    if rows.len() > d.shown {
+        gap_h(mut v, "before", 8.0)
+        v.row("rest", ui.Box { justify: .Center }) { mut v => push(mut v, l, "more", s.tr("Mostrar mais", "Show more"), .Quiet, action("storageMore")) }
+    }
+    if on == 6 {
+        v.col("note", ui.Box { pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+            say_fill(mut v, "text", s.tr("As mensagens continuam nas conversas, mas estes arquivos não estão na pasta do WhatsBlood.", "The messages are still in their chats, but these files aren’t in WhatsBlood’s folder."), typed(12.5, 17.0, ui.FACE_REGULAR), l.soft)
+        }
+    }
+}
+
+/// With its number when another chat has the same name.
+priv fn Fio.chat_name(s: Fio, mut v: ui.View<Msg>, c: WireChat) -> str {
+    let title = fit(mut v, c.title, plain(ui.FACE_REGULAR), 170.0)
+    if s.namesakes(c.title) > 1 { "$title #${c.id}" } else { title }
+}
+
+priv fn storage_file(s: Fio, mut v: ui.View<Msg>, f: StoredFile, name_chat: bool, line: bool) {
+    let l = s.look
+    let bold = typed(13.0, 17.0, ui.FACE_SEMIBOLD)
+    let title = s.file_title(f)
+    let size = if f.here { bytes_text(f.bytes, s.pt) } else { s.tr("Ausente", "Missing") }
+    let from = if name_chat && s.chat(f.chat) is .Some(c) { "${s.chat_name(mut v, c)} · ${s.brief(f.ts)}" } else { s.brief(f.ts) }
+    let st = storage_row_style(mut v, l)
+    v.col("file${f.id}", ui.Box { h: .Fixed { pt: 57.0 }, style: st }) { mut v =>
+        if line { storage_line(mut v, l, 60.0) }
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v =>
+            let tile = v.style(ui.Style { bg: paint(if l.dark { 0x454545 } else { 0xEEEEF0 }), radius: 8.0 })
+            v.row("tile", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
+                v.system_symbol("icon", if f.here { file_kind_symbol(f.kind) } else { "questionmark" }, 24.0, 15.0, 1, .Color { color: ui.Color.from_rgb(l.ink, 1.0) })
+            }
+            v.col("lines", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                say(mut v, "title", fit(mut v, title, bold, 262.0), bold, l.ink)
+                say(mut v, "from", from, plain(ui.FACE_REGULAR), l.soft)
+            }
+            say(mut v, "size", size, plain(ui.FACE_REGULAR), if f.here { l.ink } else { l.soft })
+            storage_next(mut v, l)
+        }
+    }
+    v.on_click(.Menu { name: "goto", chat: f.chat, id: f.id })
+    v.describe_click_label("$title, $size, $from")
+}
+
+/// Nothing to list: none at all, or none that matches the search.
+priv fn storage_none(s: Fio, mut v: ui.View<Msg>) {
+    if !s.menu.field.value.trim().is_empty() { empty_tip(s, mut v, "magnifyingglass", s.tr("Nenhum resultado", "No results"), s.tr("Tente pesquisar outro nome.", "Try searching for a different name.")); return }
+    empty_tip(s, mut v, "folder", s.tr("Nenhum arquivo", "No files"), s.tr("Os anexos e as gravações das conversas aparecem aqui.", "Attachments and recordings from your chats appear here."))
+}
+
+priv fn storage_chats_page(s: Fio, d: Storage, mut v: ui.View<Msg>) {
+    let l = s.look
+    let r = d.report(s.chats)
+    let query = fold(s.menu.field.value.trim())
+    if !query.is_empty() { r.chats = [t for t in r.chats if s.chat_called(t.chat, query)] }
+    if r.chats.is_empty() {
+        storage_none(s, mut v)
+        return
+    }
+    let st = group_style(mut v, l)
+    v.col("chats", ui.Box { style: st }) { mut v =>
+        for i in 0..r.chats.len() {
+            let t = r.chats[i]
+            let .Some(c) = s.chat(t.chat) else { continue }
+            let bold = typed(13.0, 17.0, ui.FACE_SEMIBOLD)
+            let title = fit(mut v, c.title, bold, 262.0)
+            let count = s.items_text(t.size.count)
+            let size = bytes_text(t.size.bytes, s.pt)
+            let row = storage_row_style(mut v, l)
+            v.col("chat${c.id}", ui.Box { h: .Fixed { pt: 57.0 }, style: row }) { mut v =>
+                if i > 0 { storage_line(mut v, l, 60.0) }
+                v.row("content", ui.Box { h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v =>
+                    s.contact_photo(mut v, "face", c, 34.0)
+                    v.col("lines", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                        say(mut v, "title", title, bold, l.ink)
+                        say(mut v, "count", if s.namesakes(c.title) > 1 { "$count · #${c.id}" } else { count.clone() }, plain(ui.FACE_REGULAR), l.soft)
+                    }
+                    say(mut v, "size", size, plain(ui.FACE_REGULAR), l.ink)
+                    storage_next(mut v, l)
+                }
+            }
+            v.on_click(.Menu { name: "storageChat", chat: c.id, id: 1 })
+            v.describe_click_label("${c.title}, $count, $size")
+        }
+    }
+    v.col("note", ui.Box { pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+        say_fill(mut v, "text", s.tr("Soma os anexos e as gravações de cada conversa. As mensagens de texto ficam em Conversas.", "Adds up each chat’s attachments and recordings. Text messages are counted under Chats."), typed(12.5, 17.0, ui.FACE_REGULAR), l.soft)
+    }
+}

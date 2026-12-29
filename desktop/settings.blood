@@ -1,0 +1,309 @@
+/// A Mac-style settings sheet, fixed heading and search above independently scrolling page content.
+namespace desktop
+
+@derive(std.Json)
+pub struct Preferences {
+    name: str = "Alex"
+    about: str = "Um dia de cada vez"
+    theme: str = "system"
+    language: str = "system"
+    paper: bool = true
+    tint: str = "green"
+    wall: str = "green"
+    rooms: Vec<RoomStyle> = []
+    previews: bool = true
+    read: bool = true
+    badges: bool = true
+    sounds: bool = false
+    alerts: Alerts = Alerts {}
+    spell: bool = true
+    downloads: bool = false
+    gifs: bool = true
+}
+
+/// A window only owns the field the person just changed. The other fields may be newer on disk.
+pub fn Preferences.update_field(mut p: Preferences, field: str, current: Preferences) {
+    match field {
+        "name" => p.name = current.name.clone()
+        "about" => p.about = current.about.clone()
+        "themeAuto" | "themeLight" | "themeDark" => p.theme = current.theme.clone()
+        "languageAuto" | "languagePt" | "languageEn" => p.language = current.language.clone()
+        "paper" => p.paper = current.paper
+        "badges" => p.badges = current.badges
+        "previews" => p.previews = current.previews
+        "spelling" => p.spell = current.spell
+        "downloads" => p.downloads = current.downloads
+        "gifs" => p.gifs = current.gifs
+        "autoRead" => p.read = current.read
+        _ => if Alerts.owns(field) { p.alerts.update(field, current.alerts) } else { p.update_style(field, current) }
+    }
+}
+
+pub fn Fio.settings_items(s: Fio) -> Vec<Choice> {
+    [
+        item("favorites", s.tr("Favoritos", "Favorites"), "heart")
+        item("stars", s.tr("Favoritas", "Starred"), "star")
+        Choice { group: true, key:"history", text: s.tr("Histórico de conversas", "Chat history"), icon: "arrow.triangle.2.circlepath" }
+        Choice { group: true, key:"account", text: s.tr("Conta", "Account"), icon: "key" }
+        item("privacy", s.tr("Privacidade", "Privacy"), "lock")
+        item("chats", s.tr("Conversas", "Chats"), "bubble.left")
+        item("appearance", s.tr("Aparência", "Appearance"), "paintpalette")
+        item("notifications", s.tr("Notificações", "Notifications"), "bell")
+        item("storage", s.tr("Armazenamento e dados", "Storage and data"), "externaldrive")
+        Choice { group: true, key: "helpPage", text:s.tr("Ajuda e feedback", "Help and feedback"), icon:"questionmark.circle" }
+    ]
+}
+
+pub fn Fio.heading(s: Fio) -> str {
+    if !s.menu.caption.is_empty() { return s.menu.caption.clone() }
+    if s.menu.styling() { return s.style_heading() }
+    for i in s.settings_items() { if i.key == s.menu.name { return i.text.clone() } }
+    match s.menu.name {
+        "settings" => s.tr("Configurações", "Settings")
+        "display" => s.tr("Aparência", "Appearance")
+        "animations" => s.tr("Animações", "Animations")
+        "profile" => s.tr("Perfil", "Profile")
+        "removePhoto" => s.tr("Remover foto", "Remove photo")
+        "name" => s.tr("Nome", "Name")
+        "about" => s.tr("Recado", "About")
+        "selectExport" => s.tr("Exportar conversa", "Export chat")
+        "selectClear" => s.tr("Limpar conversa", "Clear chat")
+        "selectDelete" => s.tr("Apagar conversa", "Delete chat")
+        "chooseFavorite" => s.tr("Adicionar favorito", "Add favorite")
+        "new" => s.tr("Nova conversa", "New chat")
+        "newGroup" => s.tr("Novo grupo", "New group")
+        "newContact" => s.tr("Novo contato", "New contact")
+        "calls" => s.tr("Ligações", "Calls")
+        "updates" => s.tr("Atualizações", "Updates")
+        "communities" => s.tr("Comunidades", "Communities")
+        "locked" => s.tr("Trancadas", "Locked chats")
+        "blocked" => s.tr("Contatos bloqueados", "Blocked contacts")
+        "media" => s.tr("Mídia", "Media")
+        "mediaHere" => s.tr("Mídia, links e docs", "Media, links and docs")
+        "starsHere" => s.tr("Mensagens favoritas", "Starred messages")
+        "pinsHere" => s.tr("Mensagens fixadas", "Pinned messages")
+        "rename" => s.tr("Editar nome", "Edit name")
+        "editMessage" => s.tr("Editar mensagem", "Edit message")
+        "ai" => "Meta AI"
+        "contact" => if s.chat(s.menu.chat) is .Some(c) && c.kind == "group" { s.tr("Dados do grupo", "Group info") } else { s.tr("Dados do contato", "Contact info") }
+        "clear" => s.tr("Limpar conversa", "Clear chat")
+        "delete" => s.tr("Apagar conversa", "Delete chat")
+        "deleteMessage" => s.tr("Apagar para mim", "Delete for me")
+        "block" => s.tr("Bloquear contato", "Block contact")
+        "lock" => s.tr("Trancar conversa", "Lock chat")
+        "export" => s.tr("Exportar conversa", "Export chat")
+        "forward" => s.tr("Encaminhar para", "Forward to")
+        "messageInfo" => s.tr("Dados da mensagem", "Message info")
+        "language" => s.tr("Idioma do app", "App language")
+        "archiveAll" | "clearAll" | "deleteAll" => s.sweep_title()
+        "storageFiles" | "storageChats" | "storageChat" => s.storage_heading(s.menu.name)
+        "mic" => s.tr("Mensagem de voz", "Voice message")
+        "file" => s.tr("Anexo", "Attachment")
+        "shareContact" => s.tr("Compartilhar contato", "Share contact")
+        "poll" => s.tr("Enquete", "Poll")
+        "event" => s.tr("Evento", "Event")
+        "card" => s.card_kind(s.menu.chat, s.menu.id)
+        "cancelEvent" => s.tr("Cancelar evento", "Cancel event")
+        _ => "WhatsBlood"
+    }
+}
+
+pub fn Panel.searchable(p: Panel) -> bool {
+    match p.name {
+        "settings" | "favorites" | "locked" | "blocked" | "new" | "forward" | "shareContact" | "communities" | "chooseFavorite" | "selectClear" | "selectDelete" | "selectExport" => true
+        "storageFiles" | "storageChats" | "storageChat" => true
+        _ => false
+    }
+}
+
+pub fn Panel.editable(p: Panel) -> bool {
+    match p.name {
+        "name" | "about" | "newGroup" | "newContact" | "rename" | "editMessage" => true
+        _ => false
+    }
+}
+
+pub fn sheet(s: Fio, mut v: ui.View<Msg>) {
+    let l = s.look
+    let h = std.num.min(if s.menu.name == "editMessage" { s.edit_h(mut v) } else { 640.0 }, s.h - 32.0)
+    let st = v.style(ui.Style { bg: paint(if l.dark { 0x1F1F1F } else { 0xF5F5F7 }), border_w: 0.9, border: paint(if l.dark { 0x3B3B3B } else { 0xCDCDCD }), radius: 16.0, shadow_blur: 36.0, shadow_dy: 10.0, shadow_alpha: 0.28 })
+    v.col("sheet", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("card", ui.Box { w:.Fixed { pt: 480.0 }, h: .Fixed { pt: h }, style: st }) { mut v =>
+            v.stack("heading", ui.Box { h:.Fixed { pt:56.0 } }) { mut v =>
+                v.row("title", ui.Box { h:.Fill, align:.Center, justify:.Center }) { mut v =>
+                    say(mut v, "name", s.heading(), typed(14.0, 20.0, ui.FACE_BOLD), if l.dark { 0xDFDFDF } else { l.ink })
+                }
+                v.row("buttons", ui.Box { align:.Center, h:.Fill, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    if s.sweep.step is .Working { return }
+                    if s.menu.trail.is_empty() { disc(mut v, l, "close", "xmark", s.label(.Close), .Float, 36.0, action("close")) }
+                    else { disc(mut v, l, "back", "chevron.left", s.tr("Voltar","Back"), .Float, 36.0, action("back")) }
+                    v.spacer("middle", .Fill, .Fill)
+                    if !s.menu.trail.is_empty() { disc(mut v, l, "close", "xmark", s.label(.Close), .Bare, 36.0, action("close")) }
+                }
+            }
+            if s.menu.searchable() {
+                v.col("box", ui.Box { pad: ui.Insets { left:12.0, right:12.0, top:10.0, bottom:8.0 } }) { mut v =>
+                    panel_field(s, mut v, s.label(.Search), true)
+                }
+            }
+            rule(mut v, "divider", if l.dark { 0x343434 } else { 0xDFDFDF })
+            v.scroll("body${s.menu.name}", ui.Box { w:.Fill, h:.Fill }) { mut v =>
+                v.col("page", ui.Box { pad: ui.Insets { left:20.0, right:20.0, top:if s.menu.name == "settings" { 1.0 } else { 18.0 }, bottom:28.0 } }) { mut v =>
+                    if s.menu.name == "settings" { preferences(s, mut v) }
+                    else { panel_page(s, mut v) }
+                }
+            }
+        }
+        v.on_click(.Nothing)
+    }
+    if s.menu.thumb > 0.0 {
+        let thumb = v.style(ui.Style { bg:wash(if l.dark { 0xFFFFFF } else { 0x000000 }, if l.dark { 0.50 } else { 0.34 }), corners:.Capsule })
+        v.col("scrollMark", ui.Box { pad:ui.Insets { left:s.w/2.0+231.0, top:s.menu.thumb_y } }) { mut v =>
+            v.rect("track", ui.Box { w:.Fixed { pt:7.0 }, h:.Fixed { pt:s.menu.thumb }, style:thumb })
+            v.decorative()
+        }
+    }
+}
+
+/// Follow the presented page, including a partial scroll and a live search that shortens it.
+pub fn Stage.fit_indicator(mut g: Stage) -> bool {
+    let body = ui.key("root").child("sheet").child("card").child("body${g.app.menu.name}")
+    let .Some(box) = g.w.rect_of(body) else { return false }
+    let .Some(page) = g.w.rect_of(body.child("page")) else { return false }
+    let (length,y): (f32,f32) = (0.0,0.0)
+    if page.h > box.h + 1.0 {
+        let track = box.h - 6.0
+        length = std.num.max(26.0,track * box.h / page.h)
+        let offset = std.num.clamp(box.y-page.y,0.0,page.h-box.h)
+        y = box.y + 2.0 + offset * (track-length)/(page.h-box.h)
+    }
+    if length == g.app.menu.thumb && y == g.app.menu.thumb_y { return false }
+    g.app.menu.thumb = length
+    g.app.menu.thumb_y = y
+    true
+}
+
+pub fn panel_field(s: Fio, mut v: ui.View<Msg>, hint: str, search: bool) {
+    let l = s.look
+    let st = v.style(ui.Style { bg:paint(if l.dark { 0x171717 } else { 0xE9E9EB }), corners:.Capsule })
+    v.row("input", ui.Box { style: st, h: .Fixed { pt: 36.0 }, align: .Center, gap:3.0, pad:ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        if search { v.system_symbol("find", "magnifyingglass", 18.0, 13.0, 1, .Color { color: ui.Color.from_rgb(l.faint, 1.0) }) }
+        let clear = wash(l.ink, 0.0)
+        let field = v.style(ui.Style { bg: clear, hover_bg:clear, pressed_bg:clear, font: plain(ui.FACE_REGULAR), color: paint(if s.menu.field.value.is_empty() { l.soft } else { l.ink }), caret_ink:paint(l.accent), pad:ui.Insets.xy(3.0, 6.0) })
+        v.text_field("field", hint, s.menu.field, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style:field }, { move c => Msg.MenuEdit(move c) })
+        v.on_key(.Escape, ui.Mods {}, .Escape)
+        if !search { v.on_key(.Enter, ui.Mods {}, action("save")) }
+        if search && !s.menu.field.value.is_empty() { push_symbol(mut v, l, "clear", "xmark.circle.fill", s.tr("Limpar pesquisa", "Clear search"), 18.0, 26.0, action("clearSearch")) }
+    }
+}
+
+pub fn group_style(mut v: ui.View<Msg>, l: Look) -> ui.StyleId {
+    v.style(ui.Style { bg:paint(if l.dark { 0x323232 } else { 0xFFFFFF }), radius: 11.0 })
+}
+
+priv fn profile_card(s: Fio, mut v: ui.View<Msg>) {
+    let l = s.look
+    let st = group_style(mut v, l)
+    v.row("profile", ui.Box { style: st, h: .Fixed { pt:92.0 }, align: .Center, gap:16.0, pad: ui.Insets.xy(16.0,0.0) }) { mut v =>
+        v.stack("portrait",ui.Box { w:.Fixed { pt:48.0 }, h:.Fixed { pt:48.0 } }) { mut v =>
+            s.owner_photo(mut v, 48.0)
+            let dot = v.style(ui.Style { bg:paint(if l.dark { 0x171717 } else { 0xEEEEF0 }), corners:.Circle })
+            v.col("tail",ui.Box { pad:ui.Insets { left:53.0, top:39.0 } }) { mut v =>
+                v.rect("small",ui.Box { w:.Fixed { pt:4.5 }, h:.Fixed { pt:4.5 }, style:dot })
+            }
+            v.col("point",ui.Box { pad:ui.Insets { left:59.0, top:41.0 } }) { mut v =>
+                v.rect("large",ui.Box { w:.Fixed { pt:9.0 }, h:.Fixed { pt:9.0 }, style:dot })
+            }
+        }
+        s.owner_button(mut v)
+        v.col("text", ui.Box { gap:3.0 }) { mut v =>
+            let font = typed(16.0, 21.0, ui.FACE_MEDIUM)
+            let bio = typed(14.5, 18.0, ui.FACE_MEDIUM)
+            say(mut v, "name", fit(mut v, s.prefs.name, font, 320.0), font, l.ink)
+            let bubble = v.style(ui.Style { bg:paint(if l.dark { 0x171717 } else { 0xEEEEF0 }), corners:.Capsule, border:paint(if l.dark { 0x454545 } else { 0xDDDDDD }), border_w: 1.0 })
+            v.row("bio", ui.Box { w:.Hug, h:.Fixed { pt:28.0 }, pad:ui.Insets.xy(10.0,0.0), align:.Center, style:bubble }) { mut v =>
+                say(mut v, "status", fit(mut v, s.prefs.about, bio, 303.0), bio, l.ink)
+            }
+        }
+    }
+    v.on_click(action("profile"))
+    v.describe_click_label(s.tr("Editar perfil", "Edit profile"))
+}
+
+pub fn edit_portrait(s: Fio, mut v: ui.View<Msg>) {
+    v.col("profile",ui.Box { align:.Center, gap:7.0 }) { mut v =>
+        v.stack("portrait",ui.Box { w:.Fixed { pt:112.0 }, h:.Fixed { pt:112.0 } }) { mut v =>
+            s.owner_photo(mut v,112.0)
+        }
+        s.owner_button(mut v)
+        push(mut v,s.look,"changePhoto",s.tr("Alterar foto","Change photo"),.Quiet,action("changePhoto"))
+    }
+}
+
+priv fn preferences(s: Fio, mut v: ui.View<Msg>) {
+    let query = fold(s.menu.field.value.trim())
+    let profile = query.is_empty() || fold("${s.prefs.name} ${s.tr("Perfil", "Profile")}").contains(query)
+    if profile { profile_card(s, mut v) }
+    let shown = s.settings_matches(query)
+    if shown.is_empty() && !profile { empty_tip(s, mut v, "magnifyingglass", s.tr("Nenhum resultado", "No results"), s.tr("Tente pesquisar outro nome.", "Try searching for a different name.")) }
+    if profile && !shown.is_empty() { gap_h(mut v, "above", 41.5) }
+    groups(s, mut v, shown)
+}
+
+pub fn groups(s: Fio, mut v: ui.View<Msg>, items: Vec<Choice>) {
+    let start: u64 = 0
+    for i in 0..items.len() {
+        if i+1 < items.len() && !items[i+1].group { continue }
+        if start > 0 { gap_h(mut v, "gap$start", if s.menu.name == "settings" { 41.5 } else { 22.0 }) }
+        let st = group_style(mut v, s.look)
+        v.col("g$start", ui.Box { style: st }) { mut v =>
+            for j in start..i+1 { settings_row(s, mut v, items[j], j != start) }
+        }
+        if s.menu.name=="chats" && items[i].key=="downloads" {
+            v.col("downloadsNote",ui.Box { pad:ui.Insets { left:15.0, right:15.0, top:7.0, bottom:3.0 } }) { mut v =>
+                say_fill(mut v,"text",s.tr("Ao salvar uma foto, vídeo ou arquivo, o WhatsBlood sugere a pasta Downloads. Você confirma cada cópia.", "When you save a photo, video or file, WhatsBlood suggests your Downloads folder. You confirm each copy."),typed(12.5,17.0,ui.FACE_REGULAR),s.look.soft)
+            }
+        }
+        start = i+1
+    }
+}
+
+pub fn settings_row(s: Fio, mut v: ui.View<Msg>, c: Choice, separator: bool) {
+    let l = s.look
+    let icons = s.menu.name=="settings" || s.menu.name=="contact" || s.menu.name=="helpPage"
+    let value = s.option_value(c.key)
+    let button = s.menu.name=="chats" && (c.key.ends_with("All") || c.key=="selectExport") || c.key=="removePhoto"
+    let st = v.style(ui.Style { hover_bg:paint(l.chosen), pressed_bg:paint(l.chosen), radius: 9.0 })
+    let ink = if c.danger { if l.dark { 0xFF8388 } else { 0xB41C35 } } else if button { l.accent } else { l.ink }
+    v.col(c.key, ui.Box { style: st, h:.Fixed { pt: 42.0 } }) { mut v =>
+        if separator {
+            v.col("line", ui.Box { pad:ui.Insets { left:if icons { 56.0 } else { 15.0 } } }) { mut v => rule(mut v, "r", if l.dark { 0x484848 } else { 0xE4E4E6 }) }
+        }
+        v.row("content", ui.Box { h:.Fill, align:.Center, gap:15.0, pad:ui.Insets { left:15.0, right:10.0 } }) { mut v =>
+            if icons { v.system_symbol("icon", c.icon, 26.0, 16.0, 1, .Color { color:ui.Color.from_rgb(ink, 1.0) }) }
+            say_fill(mut v, "label", c.text, typed(13.5,18.0,ui.FACE_MEDIUM), ink)
+            if !value.is_empty() {
+                let font=typed(13.5,18.0,ui.FACE_REGULAR)
+                say(mut v,"value",fit(mut v,value,font,247.0),font,l.soft)
+            }
+            if c.count > 0 { say(mut v, "n", "${c.count}", plain(ui.FACE_REGULAR), l.soft) }
+            if c.toggle {
+                switch_mark(mut v, l, c.check)
+            } else if c.check || !button && s.menu.name!="language" && s.menu.name!="display" {
+                v.system_symbol("next", if c.check { "checkmark" } else if c.out { "arrow.up.right" } else { "chevron.right" }, 14.0, 10.0, 1, .Color { color:ui.Color.from_rgb(if c.check { l.accent } else { l.faint }, 1.0) })
+            }
+        }
+    }
+    v.on_click(action(c.key))
+    v.describe_click_label(if c.toggle { if c.check { s.tr("${c.text}, ativado", "${c.text}, on") } else { s.tr("${c.text}, desativado", "${c.text}, off") } } else if !value.is_empty() { "${c.text}, $value" } else if c.check { s.tr("${c.text}, selecionada","${c.text}, selected") } else { c.text.clone() })
+}
+
+pub fn empty_tip(s: Fio, mut v: ui.View<Msg>, symbol: str, heading: str, detail: str) {
+    let l = s.look
+    v.col("empty", ui.Box { gap:10.0, align:.Center, pad:ui.Insets { top:47.0, bottom:30.0, left:22.0, right:22.0 } }) { mut v =>
+        v.system_symbol("icon", symbol, 54.0, 33.0, 1, .Color { color:ui.Color.from_rgb(l.faint, 1.0) })
+        let title = v.style(ui.Style { font:typed(16.0,21.0,ui.FACE_SEMIBOLD), color:paint(l.ink) })
+        v.text("title", heading, title)
+        say_fill(mut v, "message", detail, plain(ui.FACE_REGULAR), l.soft)
+    }
+}

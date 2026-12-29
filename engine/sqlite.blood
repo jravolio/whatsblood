@@ -1,0 +1,162 @@
+/// Embedded SQLite, bound directly: the few C entry points the engine needs, behind a connection and
+/// a statement that never hand a C pointer to the rest of the program.
+namespace fiod
+
+const SQLITE_OK: i32 = 0
+const SQLITE_BUSY: i32 = 5
+const SQLITE_LOCKED: i32 = 6
+const SQLITE_ROW: i32 = 100
+const SQLITE_DONE: i32 = 101
+/// `SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX`: an absent archive is an error, never a new file.
+const OPEN_EXISTING: i32 = 32770
+const PREPARE_PERSISTENT: u32 = 1
+/// `SQLITE_TRANSIENT`: SQLite copies the bytes before the call returns.
+const TRANSIENT: u64 = 18446744073709551615
+const UTF8: u8 = 1
+
+/// The C functions. Handles travel as `u64`, which every supported 64-bit ABI passes as a pointer.
+pub extern service SqliteSys {
+    fn open(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2";
+    fn close(db: u64) -> i32 = "sqlite3_close_v2";
+    fn busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout";
+    fn prepare(db: u64, @ptr sql: [u8], len: i32, flags: u32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v3";
+    fn step(stmt: u64) -> i32 = "sqlite3_step";
+    fn reset(stmt: u64) -> i32 = "sqlite3_reset";
+    fn clear(stmt: u64) -> i32 = "sqlite3_clear_bindings";
+    fn finalize(stmt: u64) -> i32 = "sqlite3_finalize";
+    fn bind_int(stmt: u64, at: i32, value: i64) -> i32 = "sqlite3_bind_int64";
+    fn bind_text(stmt: u64, at: i32, @ptr text: [u8], len: u64, release: u64, encoding: u8) -> i32 = "sqlite3_bind_text64";
+    fn column_int(stmt: u64, at: i32) -> i64 = "sqlite3_column_int64";
+    fn column_text(stmt: u64, at: i32) -> u64 = "sqlite3_column_text";
+    fn column_bytes(stmt: u64, at: i32) -> i32 = "sqlite3_column_bytes";
+    fn autocommit(db: u64) -> i32 = "sqlite3_get_autocommit";
+    fn copy(@ptr mut into: [u8], from: u64, len: std.ffi.CSize) -> u64 = "memcpy";
+}
+
+/// A result code SQLite refused a call with.
+@derive(Copy, Eq, Show)
+pub struct SqlError {
+    pub code: i32,
+}
+
+/// Whether another connection held the lock, so the same request may succeed later.
+pub fn SqlError.is_busy(e: SqlError) -> bool {
+    let primary = e.code & 255
+    primary == SQLITE_BUSY || primary == SQLITE_LOCKED
+}
+
+/// One prepared statement, owned by the `Conn` that prepared it.
+@derive(Copy)
+pub struct Stmt {
+    priv raw: u64,
+}
+
+/// One open connection and every statement prepared on it.
+pub struct Sqlite {
+    priv raw: u64,
+    priv stmts: Vec<u64>,
+}
+
+priv fn accept(code: i32) fails { SqlError } {
+    if code != SQLITE_OK { fail SqlError { code } }
+}
+
+/// Opens the existing archive at `path`.
+pub fn Sqlite.open(path: str, busy_ms: i32) -> Sqlite needs { SqliteSys } fails { SqlError, std.Malformed } {
+    let raw: u64 = 0
+    let code = provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path)?
+        SqliteSys.open(name, mut raw, OPEN_EXISTING, 0)
+    }
+    if code != SQLITE_OK {
+        let _ = SqliteSys.close(raw)
+        fail SqlError { code }
+    }
+    let _ = SqliteSys.busy_timeout(raw, busy_ms)
+    Sqlite { raw, stmts: [] }
+}
+
+/// Finalizes every statement and closes the connection.
+pub fn Sqlite.close(move db: Sqlite) needs { SqliteSys } {
+    for stmt in db.stmts {
+        let _ = SqliteSys.finalize(stmt)
+    }
+    let _ = SqliteSys.close(db.raw)
+}
+
+/// Compiles `sql` for the life of the connection.
+pub fn Sqlite.prepare(mut db: Sqlite, sql: str) -> Stmt needs { SqliteSys } fails { SqlError } {
+    let stmt: u64 = 0
+    accept(SqliteSys.prepare(db.raw, sql, sql.len().to_i32(), PREPARE_PERSISTENT, mut stmt, 0))?
+    db.stmts.push(stmt)
+    Stmt { raw: stmt }
+}
+
+/// Runs one statement that needs no parameters, ignoring any row it returns.
+pub fn Sqlite.run(db: Sqlite, sql: str) needs { SqliteSys } fails { SqlError } {
+    let raw: u64 = 0
+    accept(SqliteSys.prepare(db.raw, sql, sql.len().to_i32(), 0, mut raw, 0))?
+    let stmt = Stmt { raw }
+    let failed = loop {
+        match try stmt.step() {
+            .Ok(true) => continue,
+            .Ok(false) => break Option<SqlError>.None,
+            .Err(e) => break .Some(e),
+        }
+    }
+    let _ = SqliteSys.finalize(raw)
+    if failed is .Some(e) { fail e }
+}
+
+pub fn Sqlite.in_transaction(db: Sqlite) -> bool needs { SqliteSys } { SqliteSys.autocommit(db.raw) == 0 }
+
+/// Advances to the next row; `false` once there are none left.
+pub fn Stmt.step(s: Stmt) -> bool needs { SqliteSys } fails { SqlError } {
+    let code = SqliteSys.step(s.raw)
+    if code == SQLITE_ROW { return true }
+    if code != SQLITE_DONE { fail SqlError { code } }
+    false
+}
+
+/// Releases the row, its locks and its bindings, so the statement can run again.
+pub fn Stmt.reset(s: Stmt) needs { SqliteSys } {
+    let _ = SqliteSys.reset(s.raw)
+    let _ = SqliteSys.clear(s.raw)
+}
+
+/// Runs a statement for its effect and resets it, whatever happened.
+pub fn Stmt.exec(s: Stmt) needs { SqliteSys } fails { SqlError } {
+    defer s.reset()
+    while s.step()? {}
+}
+
+pub fn Stmt.bind(s: Stmt, at: i32, value: u64) needs { SqliteSys } fails { SqlError } {
+    accept(SqliteSys.bind_int(s.raw, at, value.to_i64()))?
+}
+
+pub fn Stmt.bind_text(s: Stmt, at: i32, text: str) needs { SqliteSys } fails { SqlError } {
+    accept(SqliteSys.bind_text(s.raw, at, text, text.len(), TRANSIENT, UTF8))?
+}
+
+/// Column `at` as an unsigned integer; the schema holds no negative ones, and one reads as 0.
+pub fn Stmt.int(s: Stmt, at: i32) -> u64 needs { SqliteSys } {
+    let value = SqliteSys.column_int(s.raw, at)
+    if value < 0 { 0 } else { value.to_u64() }
+}
+
+/// Copies column `at` into `into`, replacing what it held.
+pub fn Stmt.text(s: Stmt, at: i32, mut into: std.bytes.Bytes) needs { SqliteSys } {
+    into.clear()
+    let from = SqliteSys.column_text(s.raw, at)
+    let len = SqliteSys.column_bytes(s.raw, at).to_u64()
+    if from == 0 || len == 0 { return }
+    into.resize(len, 0)
+    let _ = SqliteSys.copy(mut into.slice_mut(0, len), from, std.ffi.CSize.from_u64(len))
+}
+
+/// Column `at` as text, with any byte that is not UTF-8 replaced.
+pub fn Stmt.str(s: Stmt, at: i32) -> str needs { SqliteSys } {
+    let bytes = std.bytes.Bytes.new()
+    s.text(at, mut bytes)
+    std.bytes.Bytes.into_str_lossy(move bytes)
+}

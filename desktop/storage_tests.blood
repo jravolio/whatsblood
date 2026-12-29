@@ -1,0 +1,377 @@
+/// What the storage pages count, and what they never say. Shares its helpers with `model_tests.blood`.
+namespace desktop
+
+priv fn file_key(n: u64) -> str { "${"00000000000000000000000000000000"[0..31]}$n" }
+
+/// A message in `chat` that holds file `n`.
+priv fn holding(id: u64, chat: u64, n: u64, title: str) -> WireMessage {
+    WireMessage { attachment: file_key(n), kind: if title.starts_with("🎙") { "voice" } else { "text" }, ..row(id, chat, title, true) }
+}
+
+/// Files 1 to 5 of 1 MB to 5 MB, 1 kB of others, and an archive of 2 MB. File 6 is not there.
+priv fn some_disk() -> DiskFacts {
+    let files: Map<str, DiskFile> = Map.new()
+    for (n, kind) in [(1u64, FileKind.Photo), (2, .Video), (3, .Audio), (4, .Document), (5, .Photo)] { files.insert(file_key(n), DiskFile { kind, bytes: n * 1_000_000 }) }
+    DiskFacts { archive: 2_000_000, store: 15_001_000, files }
+}
+
+/// Newest first, as the archive lists them. Chat 2 holds three files, and one message is only a link.
+priv fn some_media() -> Vec<WireMessage> {
+    [holding(60, 2, 5, "📷 beach.jpg"), row(59, 1, "https://example.com", false), holding(58, 2, 4, "📎 plan.pdf"), holding(57, 1, 3, "🎙 0:14"),
+     holding(56, 6, 2, "🎥 party.mov"), holding(55, 2, 1, "📷 map.png"), holding(54, 1, 6, "📎 lost.pdf")]
+}
+
+priv fn answer_media(messages: Vec<WireMessage>, more: bool) -> WireResult { WireResult { messages: messages.clone(), has_more: more, ..good() } }
+
+/// Everything read once.
+priv fn measured() -> Storage {
+    let d = Storage {}
+    let _ = d.begin()
+    d.measured(.Measured(some_disk()), 100)
+    let _ = d.answered(d.gen, answer_media(some_media(), false), 100)
+    d
+}
+
+priv fn listed_files(d: Storage, chats: Vec<WireChat>, chat: u64) -> Vec<u64> { [d.files[i].id for i in d.rows(chats, chat)] }
+
+test "every byte is counted once, by kind and by chat" {
+    let r = measured().report(at_home().chats)
+    assert r.kinds[0].count == 2 && r.kinds[0].bytes == 6_000_000
+    assert r.kinds[1].count == 1 && r.kinds[1].bytes == 2_000_000
+    assert r.kinds[2].count == 1 && r.kinds[2].bytes == 3_000_000
+    assert r.kinds[3].count == 1 && r.kinds[3].bytes == 4_000_000
+    assert r.other == 1000 && r.files.count == 5 && r.files.bytes == 15_000_000 && r.missing == 1
+    assert r.total == 17_001_000
+    assert r.chats.len() == 3 && r.chats[0].chat == 2 && r.chats[0].size.bytes == 10_000_000 && r.chats[0].size.count == 3
+    // The missing file still belongs to its chat, and takes no room there.
+    assert r.chats[1].chat == 1 && r.chats[1].size.count == 1 && r.chats[1].size.bytes == 3_000_000 && r.chats[2].chat == 6
+}
+
+test "a chat that is locked, restricted or gone only adds to the one unnamed figure" {
+    for how in ["locked", "restricted", "gone"] {
+        let d = measured()
+        let chats = at_home().chats.clone()
+        if how == "gone" { chats = [c.clone() for c in chats if c.id != 2] }
+        for i in 0..chats.len() { if chats[i].id == 2 { if how == "locked" { chats[i].locked = true } else { chats[i].restricted = true } } }
+        let r = d.report(chats)
+        std.test.assert_eq(how, r.other, 10_001_000)
+        assert r.total == 17_001_000 && r.files.count == 2 && r.kinds[0].count == 0 && r.kinds[3].count == 0 && r.chats.len() == 2
+        assert listed_files(d, chats, 0) == [57, 56] && listed_files(d, chats, 2).is_empty()
+        d.filter = .Missing
+        assert listed_files(d, chats, 0) == [54]
+    }
+}
+
+test "forgetting a chat drops what it said at once and reads again" {
+    let d = measured()
+    d.forget(2)
+    assert [f.id for f in d.files] == [57, 56, 54] && d.ready && d.due(100)
+    // What was being read may name it too, so that answer no longer counts.
+    let e = Storage {}
+    let _ = e.begin()
+    let old = e.gen
+    let _ = e.answered(old, answer_media(some_media(), true), 0)
+    e.forget(2)
+    assert e.held.is_empty() && e.due(0)
+    let _ = e.begin()
+    assert e.answered(old, answer_media(some_media(), false), 0) is .None && e.held.is_empty() && e.listing
+}
+
+test "files list by size or by date, by kind and by chat" {
+    let chats = at_home().chats.clone()
+    let d = measured()
+    assert listed_files(d, chats, 0) == [60, 58, 57, 56, 55]
+    assert listed_files(d, chats, 2) == [60, 58, 55]
+    assert d.command("storageOrder", 0) && listed_files(d, chats, 0) == [60, 58, 57, 56, 55]
+    d.files[4].ts = 9_000_000_000
+    assert listed_files(d, chats, 0) == [55, 60, 58, 57, 56]
+    assert d.command("storageOrder", 0) && listed_files(d, chats, 0) == [60, 58, 57, 56, 55]
+    let want: Vec<Vec<u64>> = [[60, 58, 57, 56, 55], [60, 55], [56], [57], [58], [54]]
+    for i in 0..want.len() {
+        assert d.command("storageKind", i + 1)
+        std.test.assert_eq("filter $i", listed_files(d, chats, 0), want[i])
+    }
+    assert d.command("storageKind", 1)
+    // Whether a chat has missing files, whatever its page shows now.
+    assert d.picked(chats, 1, .Missing) == [5] && d.picked(chats, 2, .Missing).is_empty()
+}
+
+test "a page opens on what was chosen, from its start" {
+    let d = measured()
+    assert d.command("storageMore", 0) && d.shown == 100
+    assert !d.command("storageFiles", 3) && d.filter == FileFilter.Only(.Video) && d.shown == 50
+    assert !d.command("storageChat", 0) && d.filter == FileFilter.All
+    assert !d.command("storageFiles", 6) && d.filter == FileFilter.Missing
+    for name in ["storage", "storageChats", "media", "goto", "back", "close", "storageElse"] { assert !d.command(name, 0) && d.filter == FileFilter.Missing }
+    assert d.command("storageRetry", 0) && d.due(0) && d.filter == FileFilter.Missing
+}
+
+test "the whole archive is read a page at a time, in either order, and shown at the end" {
+    for disk_first in [true, false] {
+        let d = Storage {}
+        assert d.due(0) && !d.ready
+        let first = d.begin()
+        assert first.op == "media" && first.before == 0 && first.limit == PAGE && first.chat == 0 && d.busy() && !d.due(9999)
+        if disk_first { d.measured(.Measured(some_disk()), 50) }
+        let page = some_media()
+        let next = d.answered(d.gen, answer_media([page[i].clone() for i in 0..3], true), 60) ?? WireRequest { op: "none" }
+        assert next.op == "media" && next.before == 58 && next.limit == PAGE && !d.ready
+        assert d.answered(d.gen, answer_media([page[i].clone() for i in 3..7], false), 70) is .None
+        if !disk_first { assert !d.ready && d.busy(); d.measured(.Measured(some_disk()), 80) }
+        assert d.ready && !d.busy() && d.files.len() == 6 && d.report(at_home().chats).total == 17_001_000
+        // An answer nobody waits for any more changes nothing.
+        assert d.answered(d.gen, answer_media([], false), 90) is .None && d.files.len() == 6
+    }
+}
+
+test "a change reads again later, keeps the figures meanwhile, and cannot do so without rest" {
+    let d = measured()
+    assert !d.due(1_000_000)
+    d.stale = true
+    assert !d.due(101) && !d.due(2099) && d.due(2100)
+    let _ = d.begin()
+    d.stale = true
+    assert d.ready && d.busy() && !d.due(5000) && d.report(at_home().chats).total == 17_001_000
+    let _ = d.answered(d.gen, answer_media([], false), 5000)
+    d.measured(.Measured(DiskFacts { archive: 5, store: 0, files: Map.new() }), 5000)
+    assert d.report(at_home().chats).total == 5 && d.files.is_empty() && !d.due(5001) && d.due(7000)
+}
+
+test "a failure is said and shows no figure" {
+    for part in ["disk", "engine"] {
+        let d = measured()
+        let _ = d.begin()
+        if part == "disk" { d.measured(.Failed, 0) } else { let _ = d.answered(d.gen, WireResult { error: "offline" }, 0) }
+        assert !d.error.is_empty() && !d.ready && !d.busy() && d.files.is_empty()
+        // The other half arriving late can't make half a page out of it.
+        d.measured(.Measured(some_disk()), 0)
+        let _ = d.answered(d.gen, answer_media(some_media(), false), 0)
+        assert !d.ready && !d.error.is_empty()
+        let _ = d.begin()
+        assert d.error.is_empty() && d.busy()
+    }
+    // An empty page that promises more would never end.
+    let d = Storage {}
+    let _ = d.begin()
+    assert d.answered(d.gen, answer_media([], true), 0) is .None && !d.listing
+}
+
+test "sizes read as Finder has them" {
+    for (n, pt, en) in [
+        (0u64, "Zero KB", "Zero KB"), (1, "1 byte", "1 byte"), (999, "999 bytes", "999 bytes"), (1000, "1 KB", "1 KB"), (1499, "1 KB", "1 KB"), (1500, "2 KB", "2 KB"),
+        (999_499, "999 KB", "999 KB"), (999_500, "1,0 MB", "1.0 MB"), (1_249_999, "1,2 MB", "1.2 MB"), (48_350_000, "48,4 MB", "48.4 MB"),
+        (999_949_999, "999,9 MB", "999.9 MB"), (999_950_000, "1,00 GB", "1.00 GB"), (12_345_678_901, "12,35 GB", "12.35 GB"),
+    ] {
+        std.test.assert_eq("$n", bytes_text(n, true), pt)
+        std.test.assert_eq("$n", bytes_text(n, false), en)
+    }
+}
+
+test "the bar gives every part its share, and the smallest one still shows" {
+    let w = bar_widths([0, 1, 1_000_000, 3_000_000], 404.0)
+    assert w[0] == 0.0 && w[1] == 4.0 && w[2] > 98.0 && w[2] < 101.0
+    let sum = w[1] + w[2] + w[3]
+    assert sum > 399.9 && sum < 400.1
+    assert bar_widths([0, 0], 404.0) == [0.0, 0.0] && bar_widths([0, 9], 404.0) == [0.0, 404.0]
+    let even = bar_widths([1, 1, 1, 1, 1, 1], 100.0)
+    for one in even { assert one > 14.9 && one < 15.1 }
+}
+
+test "a file is named without its symbol, and a recording by its length" {
+    let d = measured()
+    let s = at_home()
+    let said: Vec<str> = []
+    for f in d.files { said.push(s.file_title(f)) }
+    assert said == ["beach.jpg", "plan.pdf", "Voice message · 0:14", "party.mov", "map.png", "lost.pdf"]
+    s.pt = true
+    assert s.file_title(d.files[2]) == "Mensagem de voz · 0:14"
+    assert d.files[5].kind == FileKind.Document && !d.files[5].here && d.files[5].bytes == 0
+}
+
+// Wiring. `Storage.turn` needs the disk, so these do its part by hand.
+
+/// Settings, then Storage and data, read once from `some_disk` and `some_media`.
+priv fn on_storage() -> Fio {
+    let s = at_home()
+    s.choose("settings", 0, 0)
+    s.choose("storage", 0, 0)
+    s.ask(.Sizes { gen: s.storage.gen + 1 }, s.storage.begin())
+    s.storage.measured(.Measured(some_disk()), s.ms)
+    answer_storage(mut s, some_media())
+    s
+}
+
+/// Answers every page the storage pages asked for with `page`, all at once.
+priv fn answer_storage(mut s: Fio, page: Vec<WireMessage>) {
+    let jobs = std.mem.take(mut s.jobs)
+    for j in move jobs {
+        if j.request.op == "media" { answer(mut s, j.ticket, answer_media(page, false)) } else { s.jobs.push(move j) }
+    }
+}
+
+priv fn shown_files(s: Fio) -> Vec<u64> { [s.storage.files[i].id for i in s.storage.matching(s, if s.menu.name == "storageChat" { s.menu.chat } else { 0 })] }
+
+test "settings open storage, the archive is read page by page, and it is all one sheet" {
+    let s = at_home()
+    s.choose("settings", 0, 0)
+    s.choose("storage", 0, 0)
+    assert s.menu.storage() && s.menu.modal() && s.menu.parent() == "settings" && s.heading() == "Storage and data" && !s.menu.searchable()
+    let first = s.storage.begin()
+    s.ask(.Sizes { gen: s.storage.gen }, first)
+    let page = some_media()
+    let j = s.jobs.pop() ?? Job { ticket: .Create, request: WireRequest { op: "none" } }
+    assert j.ticket == Ticket.Sizes { gen: s.storage.gen } && j.request.op == "media" && j.request.chat == 0 && j.request.before == 0
+    answer(mut s, j.ticket, answer_media([page[i].clone() for i in 0..3], true))
+    let next = s.jobs.pop() ?? Job { ticket: .Create, request: WireRequest { op: "none" } }
+    assert next.ticket == j.ticket && next.request.op == "media" && next.request.before == 58 && s.jobs.is_empty()
+    answer(mut s, next.ticket, answer_media([page[i].clone() for i in 3..7], false))
+    assert s.jobs.is_empty() && !s.storage.ready && s.storage.scanning
+    s.storage.measured(.Measured(some_disk()), s.ms)
+    assert s.storage.ready && s.storage.report(s.chats).total == 17_001_000
+    // A page of an earlier reading finds nobody waiting for it.
+    answer(mut s, .Sizes { gen: s.storage.gen - 1 }, answer_media(some_media(), true))
+    assert s.jobs.is_empty() && s.storage.files.len() == 6
+}
+
+test "storage pages open on what was picked and go back the way they came" {
+    let s = on_storage()
+    s.choose("storageFiles", 0, 3)
+    assert s.menu.name == "storageFiles" && s.heading() == "Review files" && s.menu.searchable() && s.storage.filter == FileFilter.Only(.Video)
+    assert shown_files(s) == [56]
+    s.choose("storageKind", 0, 6)
+    assert s.menu.name == "storageFiles" && s.menu.id == 6 && shown_files(s) == [54]
+    s.choose("storageOrder", 0, 0)
+    assert s.storage.newest && s.menu.name == "storageFiles"
+    s.choose("back", 0, 0)
+    assert s.menu.name == "storage" && s.storage.ready && s.menu.trail.len() == 1
+    s.choose("storageChats", 0, 0)
+    s.choose("storageChat", 2, 1)
+    assert s.menu.name == "storageChat" && s.menu.chat == 2 && s.heading() == "Files in this chat" && shown_files(s) == [60, 58, 55]
+    s.choose("storageKind", 0, 5)
+    assert s.menu.chat == 2 && shown_files(s) == [58]
+    s.choose("back", 0, 0)
+    assert s.menu.name == "storageChats"
+    s.choose("storageChat", 2, 1)
+    s.choose("storageKind", 0, 2)
+    s.choose("back", 0, 0)
+    s.choose("back", 0, 0)
+    s.choose("storageFiles", 0, 4)
+    // Back from a page that changed the filter finds the one this page was left with.
+    assert s.storage.filter == FileFilter.Only(.Audio)
+    s.choose("back", 0, 0)
+    s.choose("back", 0, 0)
+    assert s.menu.name == "settings"
+    s.choose("close", 0, 0)
+    assert !s.menu.up() && !s.menu.storage()
+}
+
+test "a storage choice changes nothing when no storage page is up" {
+    let s = at_home()
+    s.choose("storageKind", 0, 6)
+    assert !s.menu.up() && s.menu.id == 0
+    s.choose("settings", 0, 0)
+    s.choose("storageKind", 0, 6)
+    assert s.menu.name == "settings" && s.menu.id == 0
+}
+
+test "searching storage finds a file by its name or its chat's, and back restores settings search" {
+    let s = at_home()
+    s.choose("settings", 0, 0)
+    s.menu.field.set("armaz")
+    s.pt = true
+    assert [c.key.clone() for c in s.settings_matches("armaz")] == ["storage"]
+    s.choose("storage", 0, 0)
+    s.ask(.Sizes { gen: s.storage.gen + 1 }, s.storage.begin())
+    s.storage.measured(.Measured(some_disk()), s.ms)
+    answer_storage(mut s, some_media())
+    s.choose("storageFiles", 0, 1)
+    assert s.menu.field.value.is_empty() && shown_files(s) == [60, 58, 57, 56, 55]
+    s.menu.field.set("PLAN")
+    assert shown_files(s) == [58]
+    s.menu.field.set("lisbon")
+    assert shown_files(s) == [60, 58, 55]
+    s.menu.field.set("mensagem de voz")
+    assert shown_files(s) == [57]
+    s.choose("back", 0, 0)
+    s.choose("back", 0, 0)
+    assert s.menu.name == "settings" && s.menu.field.value == "armaz"
+}
+
+test "a chat that is locked, cleared, deleted or loses a message leaves the pages at once" {
+    for how in ["lock", "clear", "delete", "deleteMessage", "lockedElsewhere", "erasedElsewhere", "gone"] {
+        let s = on_storage()
+        assert s.storage.ready && [f.id for f in s.storage.files if f.chat == 2].len() == 3
+        let revision = if s.chat(2) is .Some(c) { c.revision } else { 0 }
+        match how {
+            "lock" | "clear" | "delete" | "deleteMessage" => {
+                let edit: Change = match how { "lock" => .Lock, "clear" => .Clear, "delete" => .Delete, _ => .Drop }
+                s.changed(2, if how == "deleteMessage" { 60 } else { 0 }, edit, WireResult { revision: revision + 1, ..good() })
+            }
+            "lockedElsewhere" | "erasedElsewhere" => {
+                let target: u64 = 4503599627370496 + (if how == "lockedElsewhere" { 2 } else { 1 })
+                answer(mut s, .Changes, WireResult { seq: 9, store: "archive", events: [WireEvent { seq: 9, chat: 2, kind: "read", target, revision: revision + 1 }], ..good() })
+            }
+            _ => answer(mut s, .Chats, WireResult { chats: [c.clone() for c in s.chats if c.id != 2], ..good() })
+        }
+        std.test.assert_eq(how, [f.id for f in s.storage.files if f.chat == 2].len(), 0)
+        // The rest stays on screen while it is all read again.
+        assert s.storage.ready && s.storage.files.len() == 3 && s.storage.due(s.ms)
+    }
+}
+
+test "a reaction or a pin changes no figure until the next reading, which waits" {
+    let s = on_storage()
+    let revision = if s.chat(2) is .Some(c) { c.revision } else { 0 }
+    s.ms = 500
+    answer(mut s, .Changes, WireResult { seq: 9, store: "archive", events: [WireEvent { seq: 9, chat: 2, kind: "read", target: 4503599627370497, revision }], ..good() })
+    let ended = s.storage.read_ms
+    assert s.storage.files.len() == 6 && s.storage.stale && !s.storage.due(ended + 1999) && s.storage.due(ended + 2000)
+    // Nothing is marked when no page is up.
+    let t = at_home()
+    answer(mut t, .Changes, WireResult { seq: 9, store: "archive", events: [WireEvent { seq: 9, chat: 2, kind: "message", target: 1, revision: 9 }], ..good() })
+    assert !t.storage.stale
+}
+
+test "a reading that was on its way when a chat was locked can't bring it back" {
+    let s = at_home()
+    s.choose("settings", 0, 0)
+    s.choose("storage", 0, 0)
+    s.ask(.Sizes { gen: s.storage.gen + 1 }, s.storage.begin())
+    let late = s.jobs.pop() ?? Job { ticket: .Create, request: WireRequest { op: "none" } }
+    // Read before the lock, answered after it.
+    s.storage_drop(2)
+    s.ask(.Sizes { gen: s.storage.gen + 1 }, s.storage.begin())
+    answer(mut s, late.ticket, answer_media(some_media(), false))
+    s.storage.measured(.Measured(some_disk()), s.ms)
+    assert !s.storage.ready && s.storage.files.is_empty()
+    // The directory says chat 2 is locked by the time the new reading names it.
+    for i in 0..s.chats.len() { if s.chats[i].id == 2 { s.chats[i].restricted = true } }
+    answer_storage(mut s, some_media())
+    let r = s.storage.report(s.chats)
+    assert s.storage.ready && r.chats.len() == 2 && r.kinds[3].count == 0 && r.other == 10_001_000 && shown_files(s) == [57, 56]
+}
+
+test "the loop is told when to look again and when to draw" {
+    let d = Storage {}
+    assert !d.waiting(0) && d.face(0) == d.face(9999)
+    let _ = d.begin()
+    d.read_ms = 1000
+    assert d.waiting(1000) && d.face(1000) == d.face(1299) && d.face(1299) != d.face(1300)
+    d.measured(.Measured(some_disk()), 1100)
+    assert !d.scanning && d.waiting(1200) && !d.waiting(1300)
+    let before = d.face(1300)
+    let _ = d.answered(d.gen, answer_media(some_media(), false), 1300)
+    assert d.ready && !d.waiting(1400) && d.face(1400) != before
+}
+
+test "Escape leaves a storage page as Back does, and the figures stay" {
+    let s = on_storage()
+    s.choose("storageChats", 0, 0)
+    s.choose("storageChat", 6, 1)
+    s.choose("storageKind", 0, 6)
+    s.act(.Escape)
+    assert s.menu.name == "storageChats" && s.storage.ready && s.storage.files.len() == 6
+    s.act(.Escape)
+    s.act(.Escape)
+    assert s.menu.name == "settings"
+}

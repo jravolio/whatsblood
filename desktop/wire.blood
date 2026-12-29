@@ -1,0 +1,337 @@
+/// Typed client for the engine's application socket (docs/CONTRACT.md, docs/DESKTOP.md).
+/// One request and one response per connection, bounded in bytes and in time.
+namespace desktop
+
+@derive(std.Json)
+pub struct WireChat {
+    pub id: u64
+    pub title: str
+    pub kind: str
+    pub unread: u64
+    pub restricted: bool
+    pub has_gap: bool
+    pub revision: u64
+    pub preview: str
+    pub preview_caption: str = ""
+    pub ts: u64
+    pub pending: u64 = 0
+    pub pinned: bool = false
+    pub archived: bool = false
+    pub blocked: bool = false
+    pub locked: bool = false
+    pub favorite: bool = false
+    pub manual: bool = false
+    pub preview_mine: bool = false
+    pub muted_until: u64 = 0
+}
+
+/// `choices` are the person's own votes, as places in `options`. Nobody else's are known.
+@derive(std.Json, Eq)
+pub struct WirePoll {
+    pub options: Vec<str>
+    pub multiple: bool
+    pub choices: Vec<u64>
+}
+
+/// `response` is the person's own: `going`, `maybe`, `declined` or empty. `ends` 0 is open-ended.
+@derive(std.Json, Eq)
+pub struct WireInvite {
+    pub starts: u64
+    pub ends: u64
+    pub place: str
+    pub details: str
+    pub response: str
+    pub cancelled: bool
+}
+
+@derive(std.Json, Eq)
+pub struct WireMessage {
+    pub id: u64
+    pub chat: u64
+    pub sender: str
+    pub body: str
+    pub kind: str
+    pub ts: u64
+    pub mine: bool
+    pub duration: u64
+    pub starred: bool = false
+    pub attachment: str = ""
+    pub caption: str = ""
+    pub reaction: str = ""
+    pub edited_at: u64 = 0
+    /// May have passed. See `Fio.is_pinned`.
+    pub pinned_until: u64 = 0
+    /// The message this one answers. It outlives the quote, which goes when that one is deleted.
+    pub reply_to: u64 = 0
+    pub quote: str = ""
+    pub quote_caption: str = ""
+    pub quote_sender: str = ""
+    pub quote_mine: bool = false
+    pub poll: Option<WirePoll> = .None
+    pub event: Option<WireInvite> = .None
+}
+
+@derive(std.Json)
+pub struct WireEvent {
+    pub seq: u64
+    pub chat: u64
+    pub kind: str
+    pub target: u64
+    pub revision: u64
+}
+
+@derive(std.Json)
+pub struct WireDraft {
+    pub id: u64
+    pub chat: u64
+    pub agent: str
+    pub body: str
+    pub revision: u64
+}
+
+/// What a person left unsent in a chat. Only `resume` returns these.
+@derive(std.Json)
+pub struct WireComposer {
+    pub chat: u64
+    pub body: str
+    pub revision: u64
+    /// The newest revision a send used up. 0 when none has.
+    pub sent_revision: u64 = 0
+}
+
+pub struct WireRequest {
+    pub op: str
+    pub action: str = ""
+    pub key: str = ""
+    pub duration: u64 = 0
+    pub until: u64 = 0
+    pub chat: u64 = 0
+    pub id: u64 = 0
+    pub body: str = ""
+    pub caption: str = ""
+    pub sender: str = ""
+    pub query: str = ""
+    pub after: u64 = 0
+    pub before: u64 = 0
+    /// In a search: from this moment, included. With `until`, which is not, and a chat, `query` may be empty.
+    pub since: u64 = 0
+    pub revision: u64 = 0
+    pub limit: u64 = 0
+    pub agent: str = ""
+    pub store: str = ""
+    /// In a send, the saved reply it replaces.
+    pub editor_revision: u64 = 0
+    pub reply_to: u64 = 0
+    pub options: Vec<str> = []
+    pub multiple: bool = false
+    /// In a vote, the options chosen. None of them takes the vote back.
+    pub choices: Vec<u64> = []
+    pub starts: u64 = 0
+    pub ends: u64 = 0
+    pub place: str = ""
+    pub details: str = ""
+    /// From `previewAll`, for the `manageAll` it allows.
+    pub token: str = ""
+    pub discard_drafts: bool = false
+}
+
+/// `error` is empty exactly when `ok` is true.
+@derive(std.Json)
+pub struct WireResult {
+    pub ok: bool = false
+    pub error: str = ""
+    pub chats: Vec<WireChat> = []
+    pub messages: Vec<WireMessage> = []
+    pub events: Vec<WireEvent> = []
+    pub drafts: Vec<WireDraft> = []
+    pub composers: Vec<WireComposer> = []
+    pub store: str = ""
+    pub chat: u64 = 0
+    pub seq: u64 = 0
+    pub id: u64 = 0
+    pub revision: u64 = 0
+    /// Above 0 when a send also cleared the saved reply: the revision that left.
+    pub editor_revision: u64 = 0
+    pub has_more: bool = false
+    pub has_gap: bool = false
+    /// From a search by time: the oldest message in it, on any page. 0 when there is none.
+    pub first: u64 = 0
+    /// What an action on every chat would change or did.
+    pub token: str = ""
+    pub affected_chats: u64 = 0
+    pub affected_messages: u64 = 0
+    pub affected_stars: u64 = 0
+    pub affected_drafts: u64 = 0
+}
+
+/// The contract's request limit, counting the final LF.
+const WIRE_MAX_REQUEST: u64 = 65_536
+
+/// 100 messages of 4000 bytes, each byte escaped as `\u00XX`, are 2.4 MB before their other fields.
+const WIRE_MAX_RESPONSE: u64 = 4_194_304
+
+/// One private restore can contain 500 saved editors. A byte of control text may
+/// occupy six JSON bytes. Grow only as data arrives, with room for the row metadata.
+const WIRE_MAX_RESUME: u64 = 24 * 1024 * 1024
+
+const WIRE_READ_STEP: u64 = 65_536
+
+/// For the whole call: connect, write and read share it.
+const WIRE_TIMEOUT_NS: u64 = 2_000_000_000
+
+/// Changing every chat is one write, and a large archive may need longer for it.
+const WIRE_ALL_TIMEOUT_NS: u64 = 30_000_000_000
+
+/// Sends `request` to the engine listening at `socket` and waits for its answer, at most two
+/// seconds. Never fails: `ok` is false and `error` says why, with the engine's own code or
+///
+/// - `offline`: no connection, or no whole answer in time. A write (`send`, `approve`, ...) may
+///   still have happened, so reload before offering it again. It is never retried here.
+/// - `request_too_large`: over 64 KiB as JSON; nothing was sent.
+/// - `bad_response`: invalid JSON or a response over 4 MiB (24 MiB for private restore).
+pub fn wire_call(socket: str, request: WireRequest) -> WireResult needs { std.os.Libc } {
+    wire_call_within(socket, request, if request.op == "manageAll" { WIRE_ALL_TIMEOUT_NS } else { WIRE_TIMEOUT_NS })
+}
+
+priv fn wire_call_within(socket: str, request: WireRequest, timeout_ns: u64) -> WireResult needs { std.os.Libc } {
+    let line = wire_encode(request)
+    if line.len() > WIRE_MAX_REQUEST { return wire_error("request_too_large") }
+    let deadline = std.perf.now_ns() + timeout_ns
+    try {
+        let fd = std.os.unix_connect_nonblocking(socket)?
+        defer std.os.close_quiet(move fd)
+        wire_write(fd, line, deadline)?
+        let limit = if request.op == "resume" { WIRE_MAX_RESUME } else { WIRE_MAX_RESPONSE }
+        wire_decode(wire_read_line(fd, deadline, limit)?)
+    } catch {
+        std.os.Errno { code } if code == std.os.EMSGSIZE => wire_error("bad_response"),
+        std.os.Errno { code: _ } => wire_error("offline"),
+    }
+}
+
+priv fn wire_error(code: str) -> WireResult {
+    WireResult { ok: false, error: code.clone() }
+}
+
+/// `request` as one JSON line, without its zero and empty fields.
+priv fn wire_encode(request: WireRequest) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"op\":")
+    std.json.push_str(mut out, request.op)
+    wire_put_str(mut out, "action", request.action)
+    wire_put_str(mut out, "key", request.key)
+    wire_put_u64(mut out, "duration", request.duration)
+    wire_put_u64(mut out, "until", request.until)
+    wire_put_u64(mut out, "chat", request.chat)
+    wire_put_u64(mut out, "id", request.id)
+    wire_put_str(mut out, "body", request.body)
+    wire_put_str(mut out, "caption", request.caption)
+    wire_put_str(mut out, "sender", request.sender)
+    wire_put_str(mut out, "query", request.query)
+    wire_put_u64(mut out, "after", request.after)
+    wire_put_u64(mut out, "before", request.before)
+    wire_put_u64(mut out, "since", request.since)
+    wire_put_u64(mut out, "revision", request.revision)
+    wire_put_u64(mut out, "limit", request.limit)
+    wire_put_str(mut out, "agent", request.agent)
+    wire_put_str(mut out, "store", request.store)
+    wire_put_u64(mut out, "editor_revision", request.editor_revision)
+    wire_put_u64(mut out, "reply_to", request.reply_to)
+    if !request.options.is_empty() { out.push_str(",\"options\":"); out.push_str(std.json.encode(request.options)) }
+    if request.multiple { out.push_str(",\"multiple\":true") }
+    if !request.choices.is_empty() { out.push_str(",\"choices\":"); out.push_str(std.json.encode(request.choices)) }
+    wire_put_u64(mut out, "starts", request.starts)
+    wire_put_u64(mut out, "ends", request.ends)
+    wire_put_str(mut out, "place", request.place)
+    wire_put_str(mut out, "details", request.details)
+    wire_put_str(mut out, "token", request.token)
+    if request.discard_drafts { out.push_str(",\"discard_drafts\":true") }
+    out.push_str("}\n")
+    out
+}
+
+priv fn wire_put_u64(mut out: std.bytes.Bytes, key: str, value: u64) {
+    if value == 0 { return }
+    out.push_str(",\"")
+    out.push_str(key)
+    out.push_str("\":")
+    out.push_u64(value)
+}
+
+priv fn wire_put_str(mut out: std.bytes.Bytes, key: str, value: str) {
+    if value.is_empty() { return }
+    out.push_str(",\"")
+    out.push_str(key)
+    out.push_str("\":")
+    std.json.push_str(mut out, value)
+}
+
+priv fn wire_decode(line: std.bytes.Bytes) -> WireResult {
+    let result = try {
+        std.json.decode_bytes<WireResult>(line)?
+    } catch {
+        std.json.Bad { .. } => return wire_error("bad_response"),
+    }
+    if result.ok {
+        result.error = ""
+        return result
+    }
+    if result.error.is_empty() { wire_error("bad_response") } else { wire_error(result.error) }
+}
+
+/// Waits until `fd` reports any of `events` or an error; fails `ETIMEDOUT` at `deadline`.
+priv fn wire_wait(fd: std.os.Fd, events: i16, deadline: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    loop {
+        let now = std.perf.now_ns()
+        if now >= deadline { fail std.os.Errno { code: std.os.ETIMEDOUT } }
+        let timeout_ms = ((deadline - now) / 1_000_000 + 1).to_i32()
+        let fds = std.os.poll_batch(fd.borrow().raw_fd(), events)
+        let ready = try {
+            std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), timeout_ms)?
+        } catch {
+            std.os.Errno { code } if code == std.os.EINTR => 0,
+            e => fail e,
+        }
+        if ready > 0 { return }
+    }
+}
+
+priv fn wire_would_block(code: i32) -> bool { code == std.os.EAGAIN || code == std.os.EINTR }
+
+/// Use socket sends so a disconnected engine yields EPIPE on both Darwin and Linux.
+priv fn wire_write(fd: std.os.Fd, line: std.bytes.Bytes, deadline: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    let bytes = line.view_of()
+    let at: u64 = 0
+    while at < bytes.len() {
+        wire_wait(fd, std.os.POLLOUT, deadline)?
+        at += try {
+            std.os.send(fd, bytes[at..bytes.len()])?
+        } catch {
+            std.os.Errno { code } if wire_would_block(code) => 0,
+            e => fail e,
+        }
+    }
+}
+
+/// The bytes before the first LF. Fails `ECONNRESET` when the engine closes without one and
+/// `EMSGSIZE` past this operation's limit.
+priv fn wire_read_line(fd: std.os.Fd, deadline: u64, limit: u64) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let buf = std.bytes.Bytes.with_capacity(WIRE_READ_STEP)
+    loop {
+        wire_wait(fd, std.os.POLLIN, deadline)?
+        let seen = buf.len()
+        let ended = try {
+            buf.read_from_fd_upto(fd, WIRE_READ_STEP)? == 0
+        } catch {
+            std.os.Errno { code } if wire_would_block(code) => false,
+            e => fail e,
+        }
+        if buf.len() > limit { fail std.os.Errno { code: std.os.EMSGSIZE } }
+        let end = std.bytes.find_byte(buf, seen, buf.len(), '\n')
+        if end < buf.len() {
+            buf.truncate(end)
+            return buf
+        }
+        if ended { fail std.os.Errno { code: std.os.ECONNRESET } }
+    }
+}

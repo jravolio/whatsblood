@@ -1,0 +1,36 @@
+namespace fiod
+
+test "sqlite binds, steps and copies text" {
+    provide { SqliteSys } {
+        let db = Sqlite.open(":memory:", 50)?
+        db.run("CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
+        let put = db.prepare("INSERT INTO t(body) VALUES(?1)")?
+        put.bind_text(1, "olá, café ☕")?
+        put.exec()?
+        put.bind_text(1, "")?
+        put.exec()?
+        let get = db.prepare("SELECT id, body FROM t WHERE id=?1")?
+        get.bind(1, 1)?
+        assert get.step()?
+        assert get.int(0) == 1
+        assert get.str(1) == "olá, café ☕"
+        assert !get.step()?
+        get.reset()
+        get.bind(1, 2)?
+        assert get.step()?
+        assert get.str(1) == ""
+        get.reset()
+        db.close()
+    }
+}
+
+test "sqlite reports a missing archive and bad sql" {
+    provide { SqliteSys } {
+        let missing = try { let db = Sqlite.open("/nonexistent/fio.sqlite", 50)?; db.close(); 0 } catch { SqlError { code } => code, std.Malformed { .. } => -1 }
+        assert missing == 14
+        let db = Sqlite.open(":memory:", 50)?
+        let bad = try { db.run("SELECT * FROM nowhere")?; 0 } catch { SqlError { code } => code }
+        assert bad == 1
+        db.close()
+    }
+}

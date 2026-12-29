@@ -1,0 +1,299 @@
+/// Nothing is attached by picking a file. Send or Return in the caption editor confirms the preview.
+/// A lost reply leaves the same token available for an idempotent retry.
+namespace desktop
+
+pub struct Transfer {
+    clip: Clip = Clip {}
+    take: Take = Take {}
+    /// Once the send starts, its quote stays the same on every retry.
+    reply_to: u64 = 0
+    waiting: bool = false
+    recording: bool = false
+    level: u64 = 0
+    elapsed: u64 = 0
+    sending: bool = false
+    unsure: bool = false
+    stale: bool = false
+    /// The caption the last send carried. After an unanswered one, every retry carries it unchanged.
+    caption: str = ""
+}
+
+/// The engine's limit for a file's label and caption together.
+priv const FILE_WORDS: u64 = 4000
+
+/// Whether the attachment sheet has a caption editor: a picked file, not a recording.
+pub fn Fio.captioning(s: Fio) -> bool { s.menu.name == "file" && !s.media.clip.key.is_empty() && s.media.clip.ms == 0 }
+
+pub fn Fio.media_command(mut s: Fio, command: str, chat: u64, id: u64) -> bool {
+    if s.media.sending { return true }
+    if s.menu.name == "mic" { s.take_command(command); return true }
+    if command == "mic" { s.start_take(chat, false); return true }
+    if s.menu.name == "picture" {
+        if command == "close" || command == "back" {
+            let current = std.mem.replace(mut s.menu, Panel {})
+            s.menu = current.previous()
+        }
+        return true
+    }
+    if command == "picture" {
+        if s.menu.name != "mic" && s.menu.name != "file" { s.open_picture(chat) }
+        return true
+    }
+    if command == "changePhoto" {
+        s.acts.push(.Media(command.clone()))
+        return true
+    }
+    if command == "photoFile" || command == "document" {
+        let c = s.menu.chat
+        let r = s.menu.revision
+        s.menu = Panel { name:"file", chat:c, revision:r }
+        s.acts.push(.Media(command.clone()))
+        return true
+    }
+    if command == "previewFile" || command == "saveFile" {
+        if id > 0 { s.menu = Panel { name:"message", chat, id } }
+        if s.menu.name == "message" || s.menu.name == "file" { s.acts.push(.Media(command.clone())) }
+        return true
+    }
+    if s.menu.name != "file" { return false }
+    match command {
+        "close" | "back" => {
+            if command == "back" && !s.media.clip.key.is_empty() { return true }
+            s.acts.push(.Media("discard"))
+            s.menu = Panel {}
+        }
+        // Return in the caption editor.
+        "postClip" | "save" => s.post_clip()
+        _ => {}
+    }
+    true
+}
+
+pub fn Fio.post_clip(mut s: Fio) {
+    if s.media.sending || s.media.clip.key.is_empty() { return }
+    if s.menu.name != "file" && !(s.menu.name == "mic" && s.media.take.sealed) { return }
+    let target = s.menu.chat
+    if s.open != target || s.store_id().is_empty() { return }
+    if !s.media.unsure && s.thumbs.find(s.media.clip.key) is .Some(t) && t.state == ThumbState.Missing {
+        s.menu.detail = s.media_problem("missing")
+        return
+    }
+    if s.media.stale {
+        let .Some(c) = s.chat(target) else { return }
+        if c.revision == s.menu.revision { s.ask_chats(); return }
+        s.menu.revision = c.revision
+        s.media.stale = false
+    }
+    let caption = if s.media.clip.ms > 0 { "" } else { s.menu.words.trim().clone() }
+    if s.media.unsure && caption != s.media.caption {
+        // The engine may hold the first try. Only the same words can find it again instead of a second file.
+        s.menu.words = s.media.caption.clone()
+        s.acts.push(.Write { chat:EDITOR, text:s.media.caption.clone() })
+        s.menu.detail = s.tr("Este anexo pode já ter sido salvo, então a legenda voltou ao texto da primeira tentativa. Clique em Enviar para confirmar.", "This attachment may already be saved, so the caption went back to the first try’s text. Click Send to confirm.")
+        return
+    }
+    if s.media.clip.title.len() + caption.len() > FILE_WORDS {
+        s.menu.detail = s.tr("A legenda está longa demais. Encurte-a para enviar.", "The caption is too long. Shorten it to send.")
+        return
+    }
+    s.media.caption = caption.clone()
+    s.media.sending = true
+    s.menu.detail = ""
+    s.ask(.Attach { chat:target }, WireRequest { op:"attach", chat:target, revision:s.menu.revision,
+        store:s.store_id(), body:s.media.clip.title.clone(), key:s.media.clip.key.clone(),
+        duration:s.media.clip.ms/1000, caption, reply_to:s.media.reply_to })
+}
+
+pub fn Fio.playable(s: Fio, id: u64) -> bool {
+    let .Some(m) = s.message(s.open,id) else { return false }
+    m.kind == "voice" && (!m.attachment.is_empty() || s.voice.length_ms > 0)
+}
+
+pub fn Stage.restore_player(mut g: Stage) needs { Native, Clips } {
+    request_wave(g.home, "")
+    g.app.voice.clip = ""
+    g.app.voice.recorded_peaks.clear()
+    g.app.voice.clip_ms = 0
+    g.app.voice.length_ms = Native.voice_open(g.sample_voice)
+}
+
+/// A lost or moved recording must never fall back to playing audio from a different message.
+pub fn Stage.prepare_voice(mut g: Stage) -> bool needs { Native, Clips } {
+    let .Some(m) = g.app.message(g.app.open,g.app.voice.message) else { g.app.voice.playing = false; Native.voice_pause(); return false }
+    let key = m.attachment.clone()
+    if key == g.app.voice.clip { return true }
+    Native.voice_pause()
+    if key.is_empty() { g.restore_player(); return g.app.voice.length_ms > 0 }
+    let path = clip_file(g.home,key)
+    let duration = if path.is_empty() { 0 } else { Native.voice_open(path) }
+    if duration == 0 {
+        g.restore_player()
+        g.app.voice.playing = false
+        g.app.voice.message = 0
+        g.app.voice.position_ms = 0
+        g.app.info(g.app.tr("Mensagem de voz","Voice message"),g.app.media_problem(if path.is_empty() { "missing" } else { "unsupported" }))
+        return false
+    }
+    request_wave(g.home,key)
+    g.app.voice.clip = move key
+    g.app.voice.clip_ms = duration
+    g.app.voice.recorded_peaks.clear()
+    true
+}
+
+pub fn Stage.sync_face(mut g: Stage) needs { Clips, ui.WindowHost } {
+    g.face_token = face_stamp(g.home)
+    let rgba = load_face(g.home)
+    if !g.app.custom_photo.is_none() {
+        g.sh.release_image(g.app.custom_photo)
+        g.app.custom_photo = ui.ImageId.none()
+    }
+    if rgba.len() == 65536 { g.app.custom_photo = g.sh.upload_image(rgba,128,128) }
+    g.dirty = true
+}
+
+pub fn Stage.discard_media(mut g: Stage) needs { Clips, Native } {
+    g.stop_review()
+    hide_clip()
+    cancel_voice()
+    if !g.app.media.clip.key.is_empty() && !g.app.media.sending && !g.app.media.unsure {
+        let _ = discard_clip(g.home, g.app.media.clip.key)
+        g.app.thumbs.drop(g.app.media.clip.key)
+    }
+    g.app.media = Transfer {}
+}
+
+pub fn Fio.media_problem(s: Fio, error: str) -> str {
+    match error {
+        "too_large" => s.tr("Escolha um arquivo de até 256 MB.", "Choose a file up to 256 MB.")
+        "not_a_file" => s.tr("Selecione um arquivo comum.", "Choose a regular file.")
+        "unsupported" => s.tr("Não há prévia para este formato. Use Salvar como.", "No preview for this format. Choose Save as.")
+        "missing" => s.tr("O arquivo não está neste Mac.", "The file isn’t on this Mac.")
+        "microphone" => s.tr("Permita o acesso ao microfone nos Ajustes do Sistema.", "Allow microphone access in System Settings.")
+        "full" => s.tr("A gravação atingiu 15 minutos.", "Recording reached 15 minutes.")
+        "short" => s.tr("Grave pelo menos um segundo.", "Record at least one second.")
+        "unavailable" => s.tr("O microfone está indisponível.", "The microphone is unavailable.")
+        _ => s.tr("Não foi possível acessar o arquivo neste Mac.", "Couldn’t access the file on this Mac.")
+    }
+}
+
+pub fn Stage.stage_file(mut g: Stage, move clip: Clip) {
+    g.app.media.waiting = false
+    g.app.media.recording = false
+    g.dirty = true
+    if !clip.error.is_empty() {
+        let message = g.app.media_problem(clip.error)
+        g.app.info(g.app.tr("Anexo","Attachment"),message)
+        return
+    }
+    if clip.key.is_empty() { g.app.menu = Panel {}; return }
+    g.app.media.reply_to = g.app.reply_id(g.app.menu.chat)
+    g.app.media.clip = move clip
+    g.app.menu.name = "file"
+    g.app.menu.detail = ""
+    // The caption starts empty. The chat's own draft stays where it is.
+    g.app.menu.words = ""
+    g.app.acts.push(.Write { chat:EDITOR, text:"" })
+}
+
+pub fn Stage.media_action(mut g: Stage, cmd: str) needs { Clips, Native, ui.WindowHost } {
+    let err: str = ""
+    match cmd {
+        "changePhoto" | "resetPhoto" => {
+            if cmd == "changePhoto" { err = pick_face(g.home) }
+            else if !clear_face(g.home) { err = "storage" }
+            if err.is_empty() { g.sync_face() }
+        }
+        "photoFile" | "document" => g.stage_file(pick_clip(g.home,cmd == "photoFile"))
+        "begin" | "pauseTake" | "resumeTake" | "sendTake" | "playTake" | "seekTake" | "stopReview" => g.control_take(cmd)
+        "previewFile" | "saveFile" => {
+            let from_message = g.app.menu.name == "message"
+            let clip = if from_message {
+                let .Some(m) = g.app.message(g.app.menu.chat,g.app.menu.id) else { return }
+                Clip { key:m.attachment.clone(), title:m.body.clone() }
+            } else { g.app.media.clip.clone() }
+            if clip.key.is_empty() { return }
+            if from_message { g.app.menu = Panel {} }
+            if cmd == "previewFile" {
+                if g.app.voice.playing { Native.voice_pause(); g.app.voice.playing = false }
+                err = show_clip(g.home,clip.key,clip.title)
+            } else { err = export_clip(g.home,clip.key,clip.title) }
+        }
+        "discard" => g.discard_media()
+        "hide" => hide_clip()
+        _ => {}
+    }
+    if !err.is_empty() && err != "cancelled" {
+        let why = g.app.media_problem(err)
+        if g.app.menu.name == "file" { g.app.menu.detail = why.clone() }
+        else { g.app.info(g.app.tr("Arquivo","File"),why) }
+    }
+}
+
+/// What is about to be added: a picture of it when there is one, otherwise its kind and name. A file
+/// can have a caption, typed in its own editor, so the chat's draft stays as it was. Nothing is added
+/// until Send or Return.
+pub fn media_card(s: Fio, mut v: ui.View<Msg>) {
+    let l = s.look
+    let clip = s.media.clip
+    let t = s.thumbs.find(clip.key)
+    let room: f32 = 440.0
+    let tall = std.num.clamp(s.composer_h, l.body_line, l.body_line * 4.0)
+    // Leave the caption, its hint and Send in view even in a 520-point window.
+    let reserve = if s.menu.detail.is_empty() { 326.0 } else { 358.0 }
+    let preview_h = std.num.clamp(s.h - reserve - tall, 80.0, 280.0)
+    v.col("staged", ui.Box { align:.Center, gap:8.0, pad:ui.Insets { top:6.0 } }) { mut v =>
+        if t is .Some(row) && row.state == ThumbState.Ready && !row.image.is_none() {
+            let f = fit_picture(row.w, row.h, room, preview_h, 120.0)
+            let frame = v.style(ui.Style { bg: if row.kind == THUMB_PDF { paint(0xFFFFFF) } else { wash(l.ink, if l.dark { 0.18 } else { 0.08 }) }, radius: 11.0, clip_children: true, border_w: if row.kind == THUMB_PDF { 1.0 } else { 0.0 }, border: paint(l.line) })
+            v.stack("preview", ui.Box { w:.Fixed { pt:f.frame_w }, h:.Fixed { pt:f.frame_h }, style:frame }) { mut v =>
+                v.col("fill", ui.Box { w:.Fill, h:.Fill, align:.Center, justify:.Center }) { mut v =>
+                    v.image("image", ui.Size { w:f.w, h:f.h }, row.image)
+                    v.describe_image(file_name(clip.title))
+                }
+                if row.kind == THUMB_VIDEO {
+                    v.col("play", ui.Box { w:.Fill, h:.Fill, align:.Center, justify:.Center }) { mut v =>
+                        let disc = v.style(ui.Style { bg: wash(0x000000, 0.45), corners: .Circle })
+                        v.stack("disc", ui.Box { w:.Fixed { pt:48.0 }, h:.Fixed { pt:48.0 }, style:disc }) { mut v =>
+                            v.system_symbol("i", "play.fill", 48.0, 20.0, 1, .Color { color: ui.Color.from_rgb(0xFFFFFF, 1.0) })
+                        }
+                        v.decorative()
+                    }
+                }
+            }
+            v.on_click(action("previewFile"))
+            v.describe_click_label(s.tr("Prévia de ${file_name(clip.title)}", "Preview ${file_name(clip.title)}"))
+        } else {
+            let waiting = if t is .Some(row) { row.state == ThumbState.Asked } else { true }
+            let tile = v.style(ui.Style { bg: wash(l.ink, if l.dark { 0.18 } else { 0.08 }), radius: 11.0 })
+            v.col("tile", ui.Box { w:.Fixed { pt:96.0 }, h:.Fixed { pt:96.0 }, align:.Center, justify:.Center, style:tile }) { mut v =>
+                v.system_symbol("icon", if waiting && clip.ms == 0 { if file_glyph(clip.title) == THUMB_VIDEO { "video" } else if file_glyph(clip.title) == THUMB_PHOTO { "photo" } else { "doc" } } else { file_symbol(clip.title, t) }, 54.0, 36.0, 1, .Color { color: ui.Color.from_rgb(l.faint, 1.0) })
+                v.decorative()
+            }
+        }
+        let heading = fit(mut v, file_name(clip.title), typed(16.0,21.0,ui.FACE_SEMIBOLD), room)
+        say(mut v, "title", heading, typed(16.0,21.0,ui.FACE_SEMIBOLD), l.ink)
+        v.describe_heading()
+        let facts = if clip.ms > 0 { s.tr("Mensagem de voz · ${span(clip.ms)}", "Voice message · ${span(clip.ms)}") } else { s.file_facts(clip.title, t) }
+        let whom = if s.chat(s.menu.chat) is .Some(c) { s.tr("Para ${c.title}", "To ${c.title}") } else { "" }
+        say(mut v, "facts", fit(mut v, if whom.is_empty() { facts } else { "$facts · $whom" }, plain(ui.FACE_REGULAR), room), plain(ui.FACE_REGULAR), l.soft)
+    }
+    gap_h(mut v, "gap", 16.0)
+    if s.captioning() {
+        let box = v.style(ui.Style { bg: paint(l.slot), radius: 16.0, border_w: 1.0, border: paint(l.line) })
+        v.col("well", ui.Box { pad: ui.Insets.xy(14.0, 8.0), style: box }) { mut v => v.surface("text", COMPOSER_SLOT, .Fill, .Fixed { pt: tall }) }
+    }
+    let why = s.menu.detail
+    v.col("why", ui.Box { pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        let quiet = if s.captioning() { s.tr("A legenda vai junto com o arquivo e não pode ser editada depois.", "The caption goes with the file and can’t be edited later.") } else { "" }
+        say_fill(mut v, "t", if why.is_empty() { quiet } else { why.clone() }, small(ui.FACE_REGULAR), if why.is_empty() { l.soft } else { l.ink })
+        if !why.is_empty() { v.describe_live_polite() }
+    }
+    v.row("buttons", ui.Box { justify:.End, gap:8.0, align:.Center, pad:ui.Insets { top:8.0 } }) { mut v =>
+        if !s.media.sending {
+            push(mut v,l,"cancel",s.tr("Cancelar","Cancel"),.Quiet,action("close"))
+            push(mut v,l,"preview",s.tr("Prévia","Preview"),.Tinted,action("previewFile"))
+            push(mut v,l,"send",s.tr("Enviar","Send"),.Filled,action("postClip"))
+        } else { say(mut v,"sending",s.tr("Salvando…","Saving…"),plain(ui.FACE_REGULAR),l.soft) }
+    }
+}

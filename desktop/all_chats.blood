@@ -1,0 +1,352 @@
+/// Archiving, clearing or deleting every chat at once, from the Chats page of the settings.
+///
+/// The archive counts first and names the state it counted with a token. Only that token, sent back
+/// after the person has seen the numbers, changes anything: all of it or nothing. If something
+/// changed since, the archive refuses and the person sees new numbers.
+namespace desktop
+
+@derive(Copy, Eq)
+pub enum SweepStep {
+    Idle
+    /// Waiting for what this window wrote to be stored, so the archive can count it.
+    Settling
+    Counting
+    /// The numbers are on screen.
+    Ready
+    /// Confirmed. Nothing on the page can be pressed and it can't be closed.
+    Working
+    /// No answer came. It may have happened, and the same token finds out without doing it twice.
+    Unsure
+    Failed
+}
+
+pub struct Sweep {
+    /// An answer for an earlier count is not shown.
+    gen: u64 = 0
+    step: SweepStep = .Idle
+    store: str = ""
+    token: str = ""
+    chats: u64 = 0
+    messages: u64 = 0
+    stars: u64 = 0
+    drafts: u64 = 0
+    /// The numbers replace others the person had already seen.
+    again: bool = false
+    /// Why it failed, and the chat whose words can't be stored.
+    why: str = ""
+    chat: u64 = 0
+    since_ms: u64 = 0
+    /// A press before this was aimed at whatever was there before the numbers.
+    armed_ms: u64 = 0
+}
+
+/// How long the page waits for this window's own writes.
+priv const SWEEP_WAIT_MS: u64 = 6000
+priv const SWEEP_ARM_MS: u64 = 400
+
+/// Whether this window holds anything the archive has not heard of.
+@derive(Copy, Eq)
+priv enum Loose {
+    Settled
+    Waiting
+    /// Words in this chat that can't be stored as things are.
+    Unsaved(u64)
+    /// A poll or an event still being written for this chat. It is only here.
+    Unsent(u64)
+}
+
+pub fn Panel.sweeping(p: Panel) -> bool { p.name == "archiveAll" || p.name == "clearAll" || p.name == "deleteAll" }
+
+/// What the archive calls it.
+priv fn sweep_action(name: str) -> str {
+    match name { "archiveAll" => "archive", "clearAll" => "clear", "deleteAll" => "delete", _ => "" }
+}
+
+/// Takes the commands of these pages. While the archive is at work it takes every command, so
+/// nothing closes the page or starts something else.
+pub fn Fio.sweep_command(mut s: Fio, name: str) -> bool {
+    if s.sweep.step is .Working { return true }
+    match name {
+        "archiveAll" | "clearAll" | "deleteAll" => {
+            let prior = std.mem.replace(mut s.menu, Panel { name: name.clone() })
+            if prior.modal() { s.menu.trail = prior.visited() }
+            s.count_chats(false)
+        }
+        "confirm" => {
+            if !s.menu.sweeping() { return false }
+            s.confirm_sweep()
+        }
+        "countAgain" => if s.menu.sweeping() { s.count_chats(false) }
+        _ => return false
+    }
+    true
+}
+
+priv fn Fio.count_chats(mut s: Fio, again: bool) {
+    s.sweep = Sweep { gen: s.sweep.gen + 1, step: .Settling, again, since_ms: s.ms }
+}
+
+priv fn Fio.fail_sweep(mut s: Fio, why: str) {
+    s.sweep.step = .Failed
+    s.sweep.why = why.clone()
+}
+
+/// Asks for the numbers once this window's own writes are stored. Runs every turn, after `keep`.
+/// True when the page has something new to show.
+pub fn Fio.tend_sweep(mut s: Fio) -> bool {
+    if !(s.sweep.step is .Settling) { return false }
+    if !s.menu.sweeping() { s.sweep.step = .Idle; return false }
+    if s.link is .Offline { s.fail_sweep("offline"); return true }
+    let store = s.store_id()
+    let loose = s.loose_ends()
+    if loose is .Unsaved(chat) {
+        s.fail_sweep("unsaved")
+        s.sweep.chat = chat
+        return true
+    }
+    if loose is .Unsent(chat) {
+        s.fail_sweep("card")
+        s.sweep.chat = chat
+        return true
+    }
+    if loose is .Waiting || store.is_empty() {
+        if s.ms < s.sweep.since_ms + SWEEP_WAIT_MS { return false }
+        s.fail_sweep("busy")
+        return true
+    }
+    s.sweep.step = .Counting
+    s.sweep.store = store.clone()
+    s.ask(.CountAll { gen: s.sweep.gen }, WireRequest { op: "previewAll", store, action: sweep_action(s.menu.name) })
+    false
+}
+
+/// Archiving keeps unsent words, so only what would change the count matters to it.
+priv fn Fio.loose_ends(s: Fio) -> Loose {
+    if s.pending_change || s.media.sending { return .Waiting }
+    for t in s.threads { if t.sending is .Some(_) || t.approving != 0 { return .Waiting } }
+    for f in s.cards.forms { if f.sending { return .Waiting } }
+    if s.menu.name == "archiveAll" { return .Settled }
+    if s.menu.name == "deleteAll" {
+        for f in s.cards.forms {
+            let .Some(c) = s.chat(f.chat) else { continue }
+            if c.restricted || c.locked { continue }
+            for i in 0..(if f.poll { f.lines.len() } else { STARTS }) { if !f.text(i).is_empty() { return .Unsent(f.chat) } }
+        }
+    }
+    let waiting = false
+    for d in s.drafts {
+        // A locked chat stays as it is, and its words with it.
+        let .Some(c) = s.chat(d.chat) else { continue }
+        if c.restricted || c.locked { continue }
+        if d.text == d.kept && !d.out && !(d.state is .Unsure) { continue }
+        let stuck = !s.memory.on || d.rests || d.state is .Taken || d.state is .Refused || d.text.len() > KEEP_MAX
+        if stuck && !d.out {
+            // Emptied here, so there is nothing to lose.
+            if d.text.is_empty() { continue }
+            return .Unsaved(d.chat)
+        }
+        waiting = true
+    }
+    if waiting { .Waiting } else { .Settled }
+}
+
+pub fn Fio.take_count(mut s: Fio, gen: u64, r: WireResult) {
+    if gen != s.sweep.gen || !(s.sweep.step is .Counting) || !s.menu.sweeping() { return }
+    if !r.ok || r.token.is_empty() { s.fail_sweep(if r.ok { "bad_response" } else { r.error }); return }
+    s.sweep.token = r.token.clone()
+    s.sweep.chats = r.affected_chats
+    s.sweep.messages = r.affected_messages
+    s.sweep.stars = r.affected_stars
+    s.sweep.drafts = r.affected_drafts
+    s.sweep.armed_ms = s.ms + SWEEP_ARM_MS
+    s.sweep.step = .Ready
+}
+
+priv fn Fio.confirm_sweep(mut s: Fio) {
+    match s.sweep.step {
+        .Ready => {
+            if s.sweep.chats == 0 || s.ms < s.sweep.armed_ms { return }
+            if s.loose_ends() != Loose.Settled { s.count_chats(true); return }
+        }
+        .Unsure => {}
+        _ => return
+    }
+    s.sweep.step = .Working
+    let (store, token) = (s.sweep.store.clone(), s.sweep.token.clone())
+    // The number of unsent texts was on the page that was confirmed.
+    s.ask(.ChangeAll { gen: s.sweep.gen }, WireRequest { op: "manageAll", store, action: sweep_action(s.menu.name), token, discard_drafts: s.sweep.drafts > 0 })
+}
+
+/// Each chat's own event does the rest, here as in any other window. See `Fio.on_management`.
+pub fn Fio.take_sweep(mut s: Fio, gen: u64, r: WireResult) {
+    if gen != s.sweep.gen { return }
+    if r.ok {
+        s.sweep = Sweep { gen: gen + 1 }
+        if s.menu.sweeping() { s.menu = std.mem.replace(mut s.menu, Panel {}).previous() }
+        s.ask_chats()
+        s.ask_changes()
+        s.look_again()
+        return
+    }
+    if r.error == "stale" || r.error == "draft" { s.count_chats(true); return }
+    if uncertain(r) { s.sweep.step = .Unsure; return }
+    s.fail_sweep(r.error)
+}
+
+// Words
+
+pub fn Fio.sweep_title(s: Fio) -> str {
+    match s.menu.name {
+        "archiveAll" => s.tr("Arquivar todas as conversas", "Archive all chats")
+        "clearAll" => s.tr("Limpar todas as conversas", "Clear all chats")
+        _ => s.tr("Apagar todas as conversas", "Delete all chats")
+    }
+}
+
+/// `n` with its thousands apart, as the language writes them.
+pub fn Fio.say_number(s: Fio, n: u64) -> str {
+    let digits = "$n"
+    let out: str = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(if s.pt { "." } else { "," }) }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+priv fn Fio.say_chats(s: Fio, n: u64) -> str {
+    if n == 1 { s.tr("1 conversa", "1 chat") } else { "${s.say_number(n)} ${s.tr("conversas", "chats")}" }
+}
+
+/// The button names what it will do.
+pub fn Fio.sweep_button(s: Fio) -> str {
+    let n = s.say_chats(s.sweep.chats)
+    match s.menu.name {
+        "archiveAll" => s.tr("Arquivar $n", "Archive $n")
+        "clearAll" => s.tr("Limpar $n", "Clear $n")
+        _ => s.tr("Apagar $n", "Delete $n")
+    }
+}
+
+priv fn Fio.sweep_effect(s: Fio) -> str {
+    match s.menu.name {
+        "archiveAll" => s.tr("As conversas vão para Arquivadas com todas as mensagens. Você pode desarquivar uma de cada vez.", "Chats move to Archived with all their messages. You can unarchive them one at a time.")
+        "clearAll" => s.tr("As mensagens saem do histórico local, inclusive as arquivadas. As conversas continuam na lista. Essa ação não pode ser desfeita no WhatsBlood.", "Messages leave the local history, archived chats included. The chats stay in the list. You can’t undo this in WhatsBlood.")
+        _ => s.tr("As conversas e o histórico saem deste arquivo local, inclusive as arquivadas. Essa ação não pode ser desfeita no WhatsBlood.", "Chats and their history leave this local archive, archived chats included. You can’t undo this in WhatsBlood.")
+    }
+}
+
+/// Always the same sentence, so it never tells whether there are any.
+priv fn Fio.sweep_locked(s: Fio) -> str { s.tr("Conversas trancadas não são alteradas.", "Locked chats are not changed.") }
+
+// The page
+
+pub fn sweep_page(s: Fio, mut v: ui.View<Msg>) {
+    match s.sweep.step {
+        .Unsure => {
+            sweep_tip(s, mut v, "questionmark.circle", s.tr("O arquivo não respondeu", "The archive didn’t answer"), s.tr("Não dá para saber se a alteração foi feita. Tente de novo para conferir. Nada é feito duas vezes.", "WhatsBlood can’t tell whether the change was made. Try again to check. Nothing is done twice."))
+            v.row("buttons", ui.Box { align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+                push(mut v, s.look, "cancel", s.label(.Close), .Quiet, action("back"))
+                push(mut v, s.look, "confirm", s.tr("Tentar de novo", "Try again"), .Filled, action("confirm"))
+            }
+        }
+        .Failed => sweep_failure(s, mut v)
+        .Ready => if s.sweep.chats == 0 {
+            let tip = if s.menu.name == "archiveAll" { s.tr("Todas as conversas já estão arquivadas.", "All chats are already archived.") }
+                else if s.menu.name == "clearAll" { s.tr("Não há mensagens para limpar.", "There are no messages to clear.") }
+                else { s.tr("Não há conversas para apagar.", "There are no chats to delete.") }
+            sweep_tip(s, mut v, "checkmark.circle", tip, s.sweep_locked())
+            v.row("buttons", ui.Box { justify: .Center }) { mut v => push(mut v, s.look, "cancel", s.tr("Voltar", "Back"), .Tinted, action("back")) }
+        } else { sweep_question(s, mut v) }
+        _ => sweep_question(s, mut v)
+    }
+}
+
+/// Too low for the icon and the repeated title: the button must show without scrolling.
+priv fn Fio.sweep_low(s: Fio) -> bool { s.h < 560.0 }
+
+priv fn sweep_tip(s: Fio, mut v: ui.View<Msg>, symbol: str, title: str, detail: str) {
+    let l = s.look
+    let low = s.sweep_low()
+    v.col("tip", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { top: if low { 0.0 } else { 14.0 }, bottom: if low { 12.0 } else { 20.0 }, left: 22.0, right: 22.0 } }) { mut v =>
+        if !low { v.system_symbol("icon", symbol, 44.0, 30.0, 1, .Color { color: ui.Color.from_rgb(l.faint, 1.0) }) }
+        if !title.is_empty() {
+            let head = v.style(ui.Style { font: typed(16.0, 21.0, ui.FACE_SEMIBOLD), color: paint(l.ink) })
+            v.text("title", title, head)
+        }
+        let body = v.style(ui.Style { font: plain(ui.FACE_REGULAR), color: paint(l.soft), text_align: .Some(.Center) })
+        v.text("message", detail, body)
+    }
+    v.describe_live_polite()
+}
+
+priv fn sweep_question(s: Fio, mut v: ui.View<Msg>) {
+    let l = s.look
+    let archive = s.menu.name == "archiveAll"
+    let symbol = match s.menu.name { "archiveAll" => "archivebox", "clearAll" => "eraser", _ => "trash" }
+    let low = s.sweep_low()
+    sweep_tip(s, mut v, symbol, if low { "" } else { "${s.sweep_title()}?" }, s.sweep_effect())
+    let known = s.sweep.step is .Ready || s.sweep.step is .Working
+    let card = group_style(mut v, l)
+    v.col("counts", ui.Box { style: card }) { mut v =>
+        sweep_count(s, mut v, "chats", s.tr("Conversas", "Chats"), s.sweep.chats, known, false)
+        if !archive {
+            sweep_count(s, mut v, "messages", s.tr("Mensagens", "Messages"), s.sweep.messages, known, true)
+            sweep_count(s, mut v, "stars", s.tr("Mensagens favoritas", "Starred messages"), s.sweep.stars, known, true)
+            sweep_count(s, mut v, "drafts", s.tr("Rascunhos não enviados", "Unsent drafts"), s.sweep.drafts, known, true)
+        }
+    }
+    v.col("notes", ui.Box { gap: 4.0, pad: ui.Insets { left: 12.0, right: 12.0, top: if low { 8.0 } else { 10.0 }, bottom: if low { 8.0 } else { 16.0 } } }) { mut v =>
+        let font = typed(12.5, 17.0, ui.FACE_REGULAR)
+        if s.sweep.again {
+            say_fill(mut v, "again", s.tr("As conversas mudaram. Confira os números atualizados antes de confirmar.", "The chats changed. Check the new numbers before you confirm."), typed(12.5, 17.0, ui.FACE_MEDIUM), l.ink)
+            v.describe_live_polite()
+        }
+        say_fill(mut v, "locked", s.sweep_locked(), font, l.soft)
+    }
+    v.row("buttons", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        if s.sweep.step is .Working {
+            let doing = match s.menu.name { "archiveAll" => s.tr("Arquivando…", "Archiving…"), "clearAll" => s.tr("Limpando…", "Clearing…"), _ => s.tr("Apagando…", "Deleting…") }
+            say(mut v, "busy", doing, plain(ui.FACE_MEDIUM), l.soft)
+            v.describe_live_polite()
+            return
+        }
+        push(mut v, l, "cancel", s.tr("Cancelar", "Cancel"), .Quiet, action("back"))
+        if !known {
+            say(mut v, "busy", s.tr("Contando…", "Counting…"), plain(ui.FACE_MEDIUM), l.soft)
+            return
+        }
+        let (tint, down, ink): (u32, u32, u32) = if archive { (l.solid, l.solid, l.on_solid) } else { (0xBF2639, 0xA61F30, 0xFFFFFF) }
+        let st = v.style(ui.Style { bg: paint(tint), hover_bg: paint(tint), pressed_bg: paint(down), color: paint(ink), ..push_style(l, .Filled) })
+        v.button_box("confirm", s.sweep_button(), .Hug, .Fixed { pt: 32.0 }, st, action("confirm"))
+    }
+}
+
+priv fn sweep_count(s: Fio, mut v: ui.View<Msg>, key: str, name: str, n: u64, known: bool, line: bool) {
+    let l = s.look
+    v.col(key, ui.Box { h: .Fixed { pt: if s.sweep_low() { 28.0 } else { 36.0 } } }) { mut v =>
+        if line { v.col("line", ui.Box { pad: ui.Insets { left: 15.0 } }) { mut v => rule(mut v, "r", if l.dark { 0x484848 } else { 0xE4E4E6 }) } }
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(15.0, 0.0) }) { mut v =>
+            say_fill(mut v, "name", name, typed(13.5, 18.0, ui.FACE_MEDIUM), l.ink)
+            say(mut v, "n", if known { s.say_number(n) } else { "–" }, typed(13.5, 18.0, ui.FACE_REGULAR), if n > 0 { l.ink } else { l.soft })
+        }
+    }
+}
+
+priv fn sweep_failure(s: Fio, mut v: ui.View<Msg>) {
+    let why = s.sweep.why
+    let card = why == "card"
+    let unsaved = why == "unsaved" || card
+    let title = if card { s.tr("Há algo que não foi enviado", "Something hasn’t been sent") } else if unsaved { s.tr("Há texto que não foi salvo", "Some text isn’t saved") } else { s.tr("Nada foi alterado", "Nothing was changed") }
+    let detail = if unsaved {
+        let name = if s.chat(s.sweep.chat) is .Some(c) { fit(mut v, c.title, plain(ui.FACE_REGULAR), 220.0) } else { "" }
+        if card { s.tr("Há uma enquete ou um evento por terminar na conversa “$name”. Envie ou descarte antes de apagar tudo.", "A poll or an event for “$name” isn’t finished. Send it or discard it before you delete everything.") }
+        else { s.tr("O texto na conversa “$name” ainda não está salvo. Envie, encurte ou apague esse texto e tente de novo.", "The text in “$name” isn’t saved yet. Send it, shorten it or delete it, then try again.") }
+    } else if why == "stale" || why == "not_found" { s.reason("") } else { s.reason(why) }
+    sweep_tip(s, mut v, "exclamationmark.circle", title, detail)
+    v.row("buttons", ui.Box { align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        push(mut v, s.look, "cancel", s.label(.Close), .Quiet, action("back"))
+        if unsaved { push(mut v, s.look, "open", s.tr("Abrir conversa", "Open chat"), .Filled, .Menu { name: "open", chat: s.sweep.chat, id: 0 }) }
+        else if why != "store_changed" { push(mut v, s.look, "retry", s.tr("Tentar de novo", "Try again"), .Filled, action("countAgain")) }
+    }
+}

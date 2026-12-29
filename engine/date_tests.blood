@@ -1,0 +1,97 @@
+/// Searching by when something was said.
+namespace fiod
+
+fn when(s: Store, surface: Surface, fields: str) -> str needs { SqliteSys, std.sys.Stdio } { ask(s, surface, "{\"op\":\"search\"$fields}") }
+
+test "a time finds what was said from its start until just before its end" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        // Chat 1 says 1 at 1000, 4 at 1003 and 6 at 1005; 5 at 1004 is deleted. Chat 2 says 2 at 1001 and 7 at 1006.
+        let wanted: Vec<(str, Vec<u64>, u64)> = [
+            (",\"chat\":1,\"since\":1000", [6u64, 4, 1], 1), (",\"chat\":1,\"since\":1001", [6, 4], 4), (",\"chat\":1,\"since\":1003,\"until\":1005", [4], 4), (",\"chat\":1,\"until\":1003", [1], 1),
+            (",\"chat\":1,\"until\":1004", [4, 1], 1), (",\"chat\":1,\"since\":1004,\"until\":1005", [], 0), (",\"chat\":1,\"since\":1006", [], 0), (",\"chat\":1,\"since\":1,\"until\":18446744073709551615", [6, 4, 1], 1),
+            (",\"chat\":1,\"since\":18446744073709551614,\"until\":18446744073709551615", [], 0), (",\"chat\":1,\"since\":1002,\"query\":\"  \"", [6, 4], 4), (",\"chat\":2,\"since\":1002", [7], 7),
+            (",\"chat\":1,\"since\":1000,\"before\":6", [4, 1], 1), (",\"chat\":1,\"since\":1003,\"before\":4", [], 4), (",\"chat\":4,\"since\":1", [], 0),
+        ]
+        for (fields, want, first) in wanted {
+            for surface in [Surface.App, Surface.Agent] {
+                let got = when(s, surface, fields)
+                std.test.assert_eq(fields, ids(got, "messages")?, want)
+                std.test.assert_eq("$fields $got", got.contains("\"first\":$first}"), first != 0)
+                std.test.assert_eq(fields, got.contains("first"), first != 0)
+            }
+        }
+        // Page by page, and on to the chat from the oldest one.
+        let page = when(s, .App, ",\"chat\":1,\"since\":1000,\"limit\":2")
+        assert ids(page, "messages")? == [6, 4] && page.ends_with(r#""has_more":true,"first":1}"#)
+        let rest = when(s, .App, ",\"chat\":1,\"since\":1000,\"limit\":2,\"before\":4")
+        assert ids(rest, "messages")? == [1] && rest.ends_with(r#""has_more":false,"first":1}"#)
+        assert ids(ask(s, .App, r#"{"op":"messages","chat":1,"around":4,"limit":1}"#), "messages")? == [1, 4, 6]
+        s.close()
+    }
+}
+
+test "words and a time narrow each other, in what was said and in captions" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        assert own(s, file(2, 1, "aurora.jpg", "0", ",\"caption\":\"café cedo\"")).contains("\"id\":8")
+        let wanted: Vec<(str, Vec<u64>)> = [
+            (",\"query\":\"cafe\"", [8u64, 2, 1]), (",\"query\":\"cafe\",\"since\":1001", [8, 2]), (",\"query\":\"cafe\",\"until\":1001", [1]), (",\"query\":\"cafe\",\"since\":1001,\"until\":5000", [2]),
+            (",\"query\":\"cafe\",\"since\":5000", [8]), (",\"query\":\"aurora cedo\",\"since\":5000,\"until\":5001", [8]), (",\"query\":\"aurora\",\"until\":5000", [4, 1]), (",\"query\":\"aurora\",\"chat\":1,\"since\":1001", [4]),
+            (",\"query\":\"cafe\",\"since\":1000,\"before\":8", [2, 1]), (",\"query\":\"!!!\",\"chat\":1,\"since\":1", []), (",\"query\":\"vanishedink\",\"since\":1", []), (",\"query\":\"quietlock\",\"since\":1", []),
+        ]
+        for (fields, want) in wanted {
+            let got = when(s, .Agent, fields)
+            std.test.assert_eq(fields, ids(got, "messages")?, want)
+            std.test.assert_eq(fields, got.contains("first"), false)
+        }
+        assert when(s, .Agent, ",\"query\":\"cafe\",\"since\":1000,\"limit\":1").contains(r#""has_more":true"#)
+        s.close()
+    }
+}
+
+test "a time without a chat, without an end after its start, or in a closed chat finds nothing" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        for (fields, code) in [
+            ("", "bad_query"), (",\"chat\":1", "bad_query"), (",\"since\":1000", "bad_query"), (",\"until\":1000", "bad_query"), (",\"query\":\" \",\"since\":1000", "bad_query"),
+            (",\"chat\":1,\"since\":1000,\"until\":1000", "bad_request"), (",\"chat\":1,\"since\":1001,\"until\":1000", "bad_request"), (",\"query\":\"cafe\",\"since\":2,\"until\":1", "bad_request"),
+            (",\"chat\":99,\"since\":1", "not_found"), (",\"chat\":1,\"since\":1,\"query\":\"${"x".repeat(513)}\"", "bad_query"), (",\"chat\":1,\"since\":-1", "bad_request"), (",\"chat\":1,\"since\":\"1000\"", "bad_request"),
+        ] { for surface in [Surface.App, Surface.Agent] { std.test.assert_eq(fields, when(s, surface, fields), refused(code)) } }
+        for surface in [Surface.App, Surface.Agent] { assert when(s, surface, ",\"chat\":3,\"since\":1") == EMPTY }
+        assert act(s, "lock", 1, 1, "") == at(2)
+        assert when(s, .App, ",\"chat\":1,\"since\":1") == EMPTY && when(s, .Agent, ",\"chat\":1,\"since\":1") == refused("not_found")
+        assert act(s, "unlock", 1, 2, "") == at(2)
+        assert act(s, "deleteMessage", 1, 2, ",\"id\":1") == at(3)
+        assert when(s, .Agent, ",\"chat\":1,\"since\":1").ends_with(r#""first":4}"#)
+        assert act(s, "clear", 1, 3, "") == at(4)
+        assert when(s, .App, ",\"chat\":1,\"since\":1") == EMPTY
+        assert act(s, "delete", 2, 1, "") == at(2)
+        assert when(s, .App, ",\"chat\":2,\"since\":1") == refused("not_found")
+        s.close()
+    }
+}
+
+test "a time is exact even where an archive holds messages out of order" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.sqlite")?
+        let s = tiny(path)?
+        poke(path, "INSERT INTO messages VALUES(8,1,'Marina Costa','late to arrive','text',1002,0,0,0),(9,1,'Marina Costa','on time','text',1008,0,0,0)")?
+        let got = when(s, .App, ",\"chat\":1,\"since\":1002,\"until\":1005")
+        assert ids(got, "messages")? == [8, 4] && got.ends_with(r#""first":4}"#)
+        assert ids(when(s, .App, ",\"chat\":1,\"since\":1003,\"until\":1009"), "messages")? == [9, 6, 4]
+        assert ids(when(s, .App, ",\"query\":\"late\",\"until\":1003"), "messages")? == [8]
+        s.close()
+    }
+}

@@ -1,0 +1,307 @@
+/// Small drawing pieces the scene is made of: type, colour, buttons, bubbles' tails, faces and text
+/// fitting.
+namespace desktop
+
+pub fn paint(rgb: u32) -> Option<ui.Color> { .Some(ui.Color.from_rgb(rgb, 1.0)) }
+/// `rgb` at strength `a` as a designer reads it. The renderer blends in linear light, where a light
+/// tint on dark comes out far too strong and a dark tint on light too weak.
+pub fn wash(rgb: u32, a: f32) -> Option<ui.Color> {
+    let luma = ((rgb >> 16) & 255) * 3 + ((rgb >> 8) & 255) * 6 + (rgb & 255)
+    .Some(ui.Color.from_rgb(rgb, if luma > 1275 { a * (0.17 + 0.83 * a) } else { a * (2.0 - a) }))
+}
+
+pub fn typed(pt: f32, line: f32, face: u8) -> ui.Font {
+    ui.Font { line_height: line, trim_line_height: false, ..ui.Font.sized(pt, face) }
+}
+
+/// For text the layout wraps by itself. pkg/ui draws wrapped lines at the font's own height on the
+/// Mac, so asking for another height would only leave a gap under it.
+pub fn loose(pt: f32, face: u8) -> ui.Font { ui.Font.sized(pt, face) }
+
+/// The two interface sizes. Message text has its own, from the `Look`.
+pub fn small(face: u8) -> ui.Font { typed(11.5, 16.0, face) }
+pub fn plain(face: u8) -> ui.Font { typed(13.0, 18.0, face) }
+
+pub fn body_font(l: Look) -> ui.Font { typed(l.body_pt, l.body_line, ui.FACE_REGULAR) }
+
+pub fn say(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, rgb: u32) {
+    let st = v.style(ui.Style { font, color: paint(rgb) })
+    v.text(key, text, st)
+}
+
+/// Text that takes the room left in its row and wraps inside it.
+pub fn say_fill(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, rgb: u32) {
+    let st = v.style(ui.Style { font, color: paint(rgb) })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+pub fn gap_h(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed { pt: h }) }
+
+pub fn rule(mut v: ui.View<Msg>, key: str, rgb: u32) {
+    let st = v.style(ui.Style { bg: paint(rgb) })
+    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: st })
+}
+
+/// How loud a button is. A view has at most one `Filled`.
+@derive(Copy, Eq)
+pub enum Push { Filled, Tinted, Quiet }
+
+pub fn push_style(l: Look, kind: Push) -> ui.Style {
+    let base = ui.Style { corners: .Capsule, pad: ui.Insets.xy(12.0, 5.0), font: plain(ui.FACE_MEDIUM) }
+    match kind {
+        .Filled => ui.Style { bg: paint(l.solid), hover_bg: wash(l.solid, 0.9), pressed_bg: wash(l.solid, 0.78), color: paint(l.on_solid), ..base }
+        .Tinted => ui.Style { bg: paint(l.chip), hover_bg: wash(l.chip, 0.8), pressed_bg: wash(l.chip, 0.6), color: paint(l.on_chip), ..base }
+        .Quiet => ui.Style { bg: wash(l.ink, 0.0), hover_bg: wash(l.ink, 0.07), pressed_bg: wash(l.ink, 0.13), color: paint(l.soft), ..base }
+    }
+}
+
+pub fn push(mut v: ui.View<Msg>, l: Look, key: str, label: str, kind: Push, move msg: Msg) {
+    let st = v.style(push_style(l, kind))
+    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, st, move msg)
+}
+
+/// A symbol with room to press around it. `label` is what VoiceOver says.
+pub fn push_symbol(mut v: ui.View<Msg>, l: Look, key: str, symbol: str, label: str, w: f32, h: f32, move msg: Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets.zero(), ..push_style(l, .Quiet) })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.system_symbol("s", symbol, 28.0, if h < 34.0 { 14.0 } else { 16.0 }, 1, .Color { color: ui.Color.from_rgb(l.ink, 1.0) })
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+/// The height every control along the top and bottom edges shares.
+pub const DISC: f32 = 36.0
+
+/// A card or button that floats over the wallpaper: white with a soft shadow, or near-black with an edge.
+pub fn floating(l: Look) -> ui.Style {
+    if l.dark { ui.Style { bg: paint(l.float), border_w: 1.0, border: paint(l.line), corners: .Capsule } }
+    else { ui.Style { bg: paint(l.float), corners: .Capsule, shadow_blur: 10.0, shadow_dy: 1.0, shadow_alpha: 0.1 } }
+}
+
+/// Grey, for a control on a panel or a bar.
+pub fn grey(l: Look) -> ui.Style {
+    ui.Style { bg: paint(l.button), hover_bg: ink_on(l, l.button, 0.07), pressed_bg: ink_on(l, l.button, 0.14), corners: .Capsule }
+}
+
+/// `under` with a little of the ink over it, as one solid colour.
+priv fn ink_on(l: Look, under: u32, a: f32) -> Option<ui.Color> {
+    .Some(ui.Color.over_srgb(ui.Color.from_rgb(under, 1.0), ui.Color.from_rgb(l.ink, 1.0), a))
+}
+
+/// What a round button sits on. `Solid` is the one green one in its part of the window.
+@derive(Copy, Eq)
+pub enum Disc { Solid, Grey, Float, Bare }
+
+pub fn disc(mut v: ui.View<Msg>, l: Look, key: str, symbol: str, label: str, kind: Disc, size: f32, move msg: Msg) {
+    let look = match kind {
+        .Solid => push_style(l, .Filled)
+        .Grey => grey(l)
+        .Float => ui.Style { hover_bg: ink_on(l, l.float, 0.07), pressed_bg: ink_on(l, l.float, 0.14), ..floating(l) }
+        .Bare => push_style(l, .Quiet)
+    }
+    let st = v.style(ui.Style { pad: ui.Insets.zero(), ..look })
+    let ink = match kind { .Solid => l.on_solid, .Bare => l.soft, _ => l.ink }
+    v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st }) { mut v =>
+        v.system_symbol("s", symbol, size, if size < 34.0 { size * 0.5 } else { 17.0 }, 1, .Color { color: ui.Color.from_rgb(ink, 1.0) })
+    }
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+priv const TICKS_W: f32 = 15.0
+
+/// The room `ticks` takes, with the gap beside it.
+pub const TICKS: f32 = 18.0
+
+/// Two overlapping check marks, part of how the sample looks. VoiceOver skips them: nothing here was
+/// delivered to or read by anyone.
+pub fn ticks(mut v: ui.View<Msg>, rgb: u32) {
+    let st = ui.canvas.StrokeStyle { width: 1.3, ink: ui.Color.from_rgb(rgb, 1.0), ..ui.canvas.StrokeStyle.plain(ui.Color.from_rgb(rgb, 1.0)) }
+    v.canvas_static("ticks", ui.Size { w: TICKS_W, h: 10.0 }) { mut c =>
+        c.line(ui.canvas.Pt.new(0.9, 5.6), ui.canvas.Pt.new(3.5, 8.3), st)
+        c.line(ui.canvas.Pt.new(3.5, 8.3), ui.canvas.Pt.new(9.3, 1.9), st)
+        c.line(ui.canvas.Pt.new(7.0, 7.2), ui.canvas.Pt.new(8.1, 8.3), st)
+        c.line(ui.canvas.Pt.new(8.1, 8.3), ui.canvas.Pt.new(13.9, 1.9), st)
+    }
+    v.decorative()
+}
+
+pub struct Chip { key: str, label: str, on: bool, msg: Msg }
+
+/// A row of choices, one of them on. The padding gives way first, so longer words still fit `room`.
+pub fn chips(mut v: ui.View<Msg>, l: Look, key: str, room: f32, all: Vec<Chip>) {
+    let font = plain(ui.FACE_MEDIUM)
+    let words: f32 = 0.0
+    for c in all { words += v.measure_text(c.label, font) }
+    let n = all.len().to_f32()
+    let pad = std.num.clamp((room - 6.0 * (n - 1.0) - words) / (2.0 * n) - 1.0, 5.0, 13.0)
+    v.row(key, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        for c in all {
+            let base = ui.Style { corners: .Capsule, border_w: 1.0, font, pad: ui.Insets.xy(pad, 5.0) }
+            let st = v.style(if c.on { ui.Style { bg: paint(l.chip), hover_bg: paint(l.chip), pressed_bg: paint(l.chip), border: paint(l.chip), color: paint(l.on_chip), ..base } }
+                else { ui.Style { bg: paint(l.panel), hover_bg: paint(l.well), pressed_bg: paint(l.chosen), border: paint(l.line), color: paint(l.soft), ..base } })
+            v.button_box(c.key, c.label, .Hug, .Fixed { pt: 28.0 }, st, c.msg.clone())
+            v.describe_radio(c.on)
+        }
+    }
+}
+
+pub fn count_badge(mut v: ui.View<Msg>, l: Look, key: str, n: u64) {
+    let st = v.style(ui.Style { bg: paint(l.badge), corners: .Capsule, pad: ui.Insets.xy(6.0, 0.0) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, min_w: 20.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        say(mut v, "n", if n > 999 { "999+" } else { "$n" }, typed(11.5, 16.0, ui.FACE_SEMIBOLD), l.on_badge)
+    }
+}
+
+// Bubbles
+
+pub const TAIL: f32 = 7.0
+priv const TAIL_H: f32 = 12.0
+
+priv fn tail_at(x: f32, y: f32, mine: bool) -> ui.canvas.Pt { ui.canvas.Pt.new(if mine { x } else { TAIL - x }, y) }
+
+/// The hook at a bubble's bottom corner, on the right for your own messages. It reaches a point
+/// under the bubble so no seam shows between them.
+pub fn tail(mut v: ui.View<Msg>, rgb: u32, mine: bool) {
+    let ink = ui.Color.from_rgb(rgb, 1.0)
+    v.canvas_static("tail", ui.Size { w: TAIL, h: TAIL_H }) { mut c =>
+        let root = tail_at(-1.0, TAIL_H, mine)
+        let from = tail_at(-1.0, 0.0, mine)
+        for i in 1..=8 {
+            let t = i.to_f32() / 8.0
+            let u = 1.0 - t
+            // A curve from the bubble's side, down and out to the tip.
+            let to = tail_at(t * t * TAIL + 0.8 * u * t - u * u, 2.0 * u * t * (TAIL_H - 2.5) + t * t * TAIL_H, mine)
+            let inner = if i == 8 { ui.engine.TRI_SHARP_AB } else { ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA }
+            c.tri_solid(root, from, to, ink, inner)
+            from = to
+        }
+    }
+    v.decorative()
+}
+
+// Faces
+
+priv const FACE_LIGHT_BG: [u32; 8] = [0xF3D9C9, 0xD5E3F6, 0xE3DAF5, 0xD3EBDD, 0xF6DDE6, 0xEFE5C2, 0xCFE9EC, 0xE2E4E6]
+priv const FACE_LIGHT_INK: [u32; 8] = [0x7A3A16, 0x1F4680, 0x4F3490, 0x155C3C, 0x87284F, 0x625008, 0x115A63, 0x41474C]
+priv const FACE_DARK_BG: [u32; 8] = [0x4E2F1D, 0x22395C, 0x3C2E60, 0x1D4633, 0x552338, 0x463B10, 0x17434A, 0x3C4043]
+priv const FACE_DARK_INK: [u32; 8] = [0xF2C3A8, 0xB3CEF5, 0xD2C1F5, 0xA9DEC2, 0xF3BACF, 0xE6D48F, 0xA5DCE3, 0xD6D9DB]
+
+/// The first letters of the first and last words, or the number a name starts with.
+pub fn initials(name: str) -> str {
+    let first: str = ""
+    let last: str = ""
+    let fresh = true
+    if !name.is_empty() && std.text.is_ascii_digit(name.byte(0)) {
+        let end: u64 = 1
+        if name.len() > 1 && std.text.is_ascii_digit(name.byte(1)) { end = 2 }
+        return name[0..end].clone()
+    }
+    for c in name.chars() {
+        if std.text.is_whitespace(c) { fresh = true; continue }
+        if fresh && std.text.is_alphanumeric(c) {
+            let one: str = ""
+            std.text.push_char(mut one, std.text.upper_char(c))
+            if first.is_empty() { first = move one } else { last = move one }
+        }
+        fresh = false
+    }
+    "$first$last"
+}
+
+/// Which of the eight colours a name gets. The same person keeps it everywhere.
+pub fn hue_of(name: str) -> u64 {
+    let h: u64 = 101
+    for i in 0..name.len() { h = (h * 167 + name.byte(i).to_u64()) % 1_000_003 }
+    h % 8
+}
+
+pub fn name_ink(l: Look, hue: u64) -> u32 { if l.dark { FACE_DARK_INK[hue % 8] } else { FACE_LIGHT_INK[hue % 8] } }
+
+pub fn portrait(mut v: ui.View<Msg>, l: Look, key: str, name: str, hue: u64, size: f32) {
+    let bg = if l.dark { FACE_DARK_BG[hue % 8] } else { FACE_LIGHT_BG[hue % 8] }
+    let st = v.style(ui.Style { bg: paint(bg), corners: .Circle })
+    v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st }) { mut v =>
+        say(mut v, "i", initials(name), typed(size * 0.36, size * 0.5, ui.FACE_SEMIBOLD), name_ink(l, hue))
+    }
+}
+
+// Fitting text on one line
+
+pub fn one_line(text: str) -> str {
+    let end = std.text.floor_char_boundary(text, std.num.min(text.len(), 400))
+    let out = text[0..end].clone()
+    std.text.replace_ascii_byte(out, 10, 32)
+}
+
+/// `text` on one line no wider than `width`, ending in an ellipsis when it was cut.
+pub fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if width <= 0.0 { return "" }
+    let line = one_line(text)
+    let w = v.measure_text(line, font)
+    if w <= width { return line }
+    let mark = v.measure_text("…", font)
+    if mark > width { return "" }
+    // The first estimate is cheap. A wide prefix and a narrow tail can put
+    // it well past the edge, so only return a cut that we have measured.
+    let estimate = (line.len().to_f32() * (width - mark) / w).to_u64()
+    let initial = "${line[0..std.text.floor_char_boundary(line, estimate)].trim_end()}…"
+    if v.measure_text(initial, font) <= width { return initial }
+    let lo: u64 = 0
+    let hi = estimate
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        let cut = "${line[0..std.text.floor_char_boundary(line, mid)].trim_end()}…"
+        if v.measure_text(cut, font) <= width { lo = mid } else { hi = mid }
+    }
+    "${line[0..std.text.floor_char_boundary(line, lo)].trim_end()}…"
+}
+
+@derive(Copy)
+pub struct Span { from: u64, to: u64 }
+
+/// Find the highlighted word before clipping the result to one line. The search
+/// index can match a file's caption or a word far beyond the first 400 bytes.
+pub fn search_line(m: WireMessage, query: str) -> (str, Option<Span>) {
+    if !m.caption.is_empty() {
+        let words = std.text.replace_ascii_byte(m.caption, 10, 32)
+        if find_word(words, query) is .Some(hit) { return (move words, .Some(hit)) }
+    }
+    let line = std.text.replace_ascii_byte(m.body, 10, 32)
+    let hit = find_word(line, query)
+    (move line, hit)
+}
+
+/// Where `query` starts a word in `text`, ignoring case and accents. Search matches words in any
+/// order, so when the whole phrase is not there, its first word is enough.
+pub fn find_word(text: str, query: str) -> Option<Span> {
+    let want = fold(query.trim())
+    if want.is_empty() { return .None }
+    if find_folded(text, want) is .Some(at) { return .Some(at) }
+    let .Some(space) = std.text.find_byte_from(want, 0, { b => b == 32 }) else { return .None }
+    find_folded(text, want[0..space])
+}
+
+priv fn find_folded(text: str, want: str) -> Option<Span> {
+    let folded: str = ""
+    let at: Vec<u64> = []
+    let word_start = true
+    let starts: Vec<bool> = []
+    for (i, c) in std.text.char_indices(text) {
+        let one: str = ""
+        std.text.push_char(mut one, c)
+        let f = fold(one)
+        for _ in 0..f.len() { at.push(i); starts.push(word_start); word_start = false }
+        folded.push(f)
+        // A combining accent belongs to the letter before it.
+        if !(c >= 0x300 && c <= 0x36F) { word_start = !std.text.is_alphanumeric(c) }
+    }
+    at.push(text.len())
+    let from: u64 = 0
+    loop {
+        let hit = std.text.find_from(folded, want, from) catch { NotFound => return .None }
+        if starts[hit] { return .Some(Span { from: at[hit], to: at[hit + want.len()] }) }
+        from = hit + 1
+    }
+}

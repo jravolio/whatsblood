@@ -1,0 +1,106 @@
+/// How the window looks: one list, one conversation, white or near-black, with green for what is
+/// yours or needs you. The four variations change only the wallpaper, the spacing or the type size.
+namespace desktop
+
+pub struct Look {
+    dark: bool
+    /// Behind messages, under the wallpaper.
+    canvas: u32
+    /// Draw the wallpaper, and how strongly. Its lines are mid grey, so they show on both walls.
+    paper: bool = true
+    /// This variant never draws it.
+    plain: bool = false
+    paper_ink: f32
+    /// Behind the chat list.
+    panel: u32
+    /// Behind the conversation's title and around the reply.
+    bar: u32
+    /// Incoming bubbles and cards.
+    raised: u32
+    /// Cards and buttons that float over the wallpaper.
+    float: u32
+    /// The search box.
+    well: u32
+    /// The box a reply is written in.
+    slot: u32
+    /// Round buttons that sit on a panel or a bar.
+    button: u32
+    line: u32
+    ink: u32
+    soft: u32
+    faint: u32
+    /// A symbol that cannot be used yet. Still 3 to 1 on its button.
+    idle: u32
+    /// Green text and symbols.
+    accent: u32
+    /// Behind the one green button.
+    solid: u32
+    on_solid: u32
+    /// Behind an unread count.
+    badge: u32
+    on_badge: u32
+    /// Behind your own messages, and the time inside them.
+    mine: u32
+    mine_soft: u32
+    /// Coloured words on your own messages, and the part of a recording already played.
+    on_mine: u32
+    played: u32
+    /// Green tint behind a choice that is on.
+    chip: u32
+    on_chip: u32
+    /// The open chat's row, and the quieter words on it.
+    chosen: u32
+    on_chosen: u32
+    /// Behind search matches and notices.
+    mark: u32
+    /// Behind a chosen message.
+    thread: u32
+    // Spacing and type, in points.
+    /// A chat's row, its separator included.
+    row: f32 = 69.0
+    face: f32 = 48.0
+    name_pt: f32 = 14.0
+    gist_pt: f32 = 13.0
+    row_line: f32 = 18.0
+    /// Inside a bubble, across and down.
+    bubble_x: f32 = 12.0
+    bubble_y: f32 = 8.0
+    /// Between two bubbles of one run, and before a new run.
+    near: f32 = 4.0
+    apart: f32 = 12.0
+    body_pt: f32 = 13.0
+    body_line: f32 = 16.0
+}
+
+/// How tall a chat's row is, so the list can place one before it has been laid out.
+pub fn Look.row_h(l: Look) -> f32 { l.row }
+
+pub fn look_of(variant: u64, dark: bool) -> Look {
+    let l = if dark { night() } else { day() }
+    match variant {
+        2 => Look { paper: false, plain: true, ..l }
+        3 => Look { row: 56.0, face: 40.0, name_pt: 13.0, gist_pt: 12.0, row_line: 16.0, bubble_x: 10.0, bubble_y: 5.0, near: 2.0, apart: 8.0, ..l }
+        4 => Look { row: 77.0, name_pt: 15.0, gist_pt: 14.0, row_line: 20.0, bubble_x: 13.0, bubble_y: 9.0, apart: 14.0, body_pt: 15.0, body_line: 20.0, ..l }
+        _ => l
+    }
+}
+
+priv fn day() -> Look {
+    Look {
+        dark: false, paper_ink: 0.17
+        canvas: 0xF4EFE8, panel: 0xFFFFFF, bar: 0xF8F7F5, raised: 0xFFFFFF, float: 0xFFFFFF, well: 0xF1F1F0, slot: 0xFFFFFF, button: 0xEBEBE9, line: 0xE4E3E1
+        ink: 0x0A0A0A, soft: 0x5A5F5D, faint: 0x676C6A, idle: 0x8A8F8D
+        accent: 0x087A45, solid: 0x00A859, on_solid: 0x051F12, badge: 0x098749, on_badge: 0xFFFFFF
+        mine: 0xD9FDD3, mine_soft: 0x4F6B55, on_mine: 0x135E3C, played: 0x087A45, chip: 0xD9FDD3, on_chip: 0x135E3C, chosen: 0xE6E6E5, on_chosen: 0x515654, mark: 0xFCF1D5, thread: 0x00A859
+    }
+}
+
+priv fn night() -> Look {
+    Look {
+        dark: true, paper_ink: 0.078
+        canvas: 0x0B0B0B, panel: 0x1F1F1F, bar: 0x101010, raised: 0x242626, float: 0x242626, well: 0x191919, slot: 0x191919, button: 0x2E2E2E, line: 0x323232
+        ink: 0xF7F8F8, soft: 0x9C9C9C, faint: 0x9C9C9C, idle: 0x7C807E
+        accent: 0x28C467, solid: 0x28C467, on_solid: 0x0B1F14, badge: 0x28C467, on_badge: 0x0B1F14
+        mine: 0x174B39, mine_soft: 0xAFBDB6, on_mine: 0xD9FDD3, played: 0x28C467, chip: 0x113529, on_chip: 0xD9FDD3, chosen: 0x494949, on_chosen: 0xCACACA, mark: 0x4A3F1C, thread: 0x28C467
+    }
+}

@@ -1,0 +1,123 @@
+namespace desktop
+
+priv fn paste_chat(id: u64, title: str) -> WireChat {
+    WireChat { id, title: title.clone(), kind: "direct", unread: 0, restricted: false, has_gap: false, revision: 1, preview: "p", ts: 1_798_440_000 - id }
+}
+
+/// Chat 1 open on its newest messages at revision 5, with a draft and a reply under way.
+priv fn paste_home() -> Fio {
+    let s = Fio.new(look_of(1, false))
+    let chats: Vec<WireChat> = [paste_chat(1, "Marina Costa"), paste_chat(2, "Nora")]
+    chats.push(WireChat { blocked: true, ..paste_chat(4, "Blocked") })
+    chats.push(WireChat { locked: true, ..paste_chat(7, "Locked") })
+    chats.push(WireChat { restricted: true, ..paste_chat(3, "Protected") })
+    s.apply(Done { ticket: .Chats, result: WireResult { ok: true, chats: move chats } })
+    let rows: Vec<WireMessage> = [WireMessage { id, chat: 1, sender: "Marina Costa", body: "m$id", kind: "text", ts: 1_798_440_000 + id, mine: false, duration: 0 } for id in 10..20]
+    s.apply(Done { ticket: .Latest { chat: 1 }, result: WireResult { ok: true, messages: move rows, revision: 5 } })
+    s.set_draft(1, "Olha isso")
+    s.begin_reply(1, 12)
+    s.jobs.clear()
+    s.acts.clear()
+    s
+}
+
+priv fn paste_previewing(s: Fio, chat: u64, revision: u64) -> bool { s.menu.name == "file" && s.menu.chat == chat && s.menu.revision == revision }
+
+priv fn paste_explained(s: Fio) -> bool { s.menu.name == "info" && !s.menu.detail.is_empty() }
+
+test "native offer kinds map to offers and anything unknown is unreadable" {
+    assert offer_of(0) == Offer.Nothing && offer_of(1) == Offer.File && offer_of(2) == Offer.Picture
+    assert offer_of(3) == Offer.Many && offer_of(4) == Offer.TooLarge && offer_of(99) == Offer.Unreadable
+}
+
+test "a pasted file opens the preview at the revision on screen and leaves the draft and reply alone" {
+    let s = paste_home()
+    assert s.open_offer(1, .File)
+    assert paste_previewing(s, 1, 5) && s.media.clip.key.is_empty()
+    assert s.draft(1) == "Olha isso" && s.reply_id(1) == 12
+    assert s.jobs.is_empty() && paste_sends(s).is_empty()
+}
+
+test "a pasted picture waits for Send like a picked one" {
+    let s = paste_home()
+    s.archive_id = "archive"
+    assert s.open_offer(1, .Picture)
+    s.media.clip = Clip { key:"0123456789abcdef0123456789abcdef", title:"📷 Imagem colada.png" }
+    s.media.reply_to = s.reply_id(1)
+    assert s.jobs.is_empty()
+    s.act(action("postClip"))
+    assert s.jobs.len() == 1 && s.jobs[0].request.op == "attach" && s.jobs[0].request.revision == 5
+    assert s.jobs[0].request.reply_to == 12 && s.draft(1) == "Olha isso"
+}
+
+test "nothing or the edit sheet's own text view never opens a preview" {
+    let s = paste_home()
+    assert !s.open_offer(1, .Nothing) && !s.open_offer(0, .File) && !s.open_offer(EDITOR, .File)
+    assert !s.menu.up()
+}
+
+test "a chat that is no longer open says so and opens nothing" {
+    let s = paste_home()
+    assert !s.open_offer(2, .File)
+    assert paste_explained(s) && s.media.clip.key.is_empty()
+}
+
+test "protected, locked and blocked chats refuse a pasted file" {
+    for chat in [3u64, 7, 4] {
+        let s = paste_home()
+        s.open = chat
+        assert !s.open_offer(chat, .Picture)
+        assert paste_explained(s)
+    }
+}
+
+test "more than one file, one too large or one that could not be read explains itself" {
+    for offer in [Offer.Many, Offer.TooLarge, Offer.Unreadable] {
+        let s = paste_home()
+        assert !s.open_offer(1, offer)
+        assert paste_explained(s) && s.draft(1) == "Olha isso"
+    }
+}
+
+test "a message still on its way blocks a pasted file" {
+    let s = paste_home()
+    s.act(.Send)
+    assert !s.open_offer(1, .File)
+    assert paste_explained(s)
+}
+
+test "search, help and sheets keep what they show" {
+    let s = paste_home()
+    s.find.open = true
+    assert !s.open_offer(1, .File) && paste_explained(s)
+    let h = paste_home()
+    h.help = true
+    assert !h.open_offer(1, .File) && !h.menu.up()
+    let m = paste_home()
+    m.menu = Panel { name:"settings" }
+    assert !m.open_offer(1, .File) && m.menu.name == "settings"
+    let r = paste_home()
+    r.menu = Panel { name:"mic", chat:1 }
+    assert !r.open_offer(1, .File) && r.menu.name == "mic"
+}
+
+test "an open preview keeps its file and says one at a time" {
+    let s = paste_home()
+    s.menu = Panel { name:"file", chat:1, revision:5 }
+    s.media.clip = Clip { key:"0123456789abcdef0123456789abcdef", title:"📎 Plan.pdf" }
+    assert !s.open_offer(1, .Picture)
+    assert s.menu.name == "file" && !s.menu.detail.is_empty() && s.media.clip.title == "📎 Plan.pdf"
+}
+
+test "a menu over the chat closes and the preview opens" {
+    let s = paste_home()
+    s.act(.Menu { name:"attach", chat:1, id:0 })
+    assert s.menu.name == "attach"
+    assert s.open_offer(1, .File) && paste_previewing(s, 1, 5)
+}
+
+priv fn paste_sends(s: Fio) -> Vec<str> {
+    let out: Vec<str> = []
+    for j in s.jobs { if j.request.op == "send" { out.push(j.request.body.clone()) } }
+    out
+}

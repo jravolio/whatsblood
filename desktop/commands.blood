@@ -1,0 +1,228 @@
+/// Only an explicit confirmation can reach a destructive archive operation. Opening a menu
+/// captures the chat independently of whichever chat is active in the reading pane.
+namespace desktop
+
+pub fn Fio.choose(mut s: Fio, name: str, chat: u64, id: u64) {
+    if s.day_command(name, id) { return }
+    if s.sweep_command(name) { return }
+    if name.starts_with("storage") {
+        // The filter rides on the page, so Back finds it as it was left.
+        if name == "storageKind" && s.menu.storage() { s.menu.id = id }
+        if s.storage.command(name, id) { return }
+    }
+    if s.media_command(name, chat, id) { return }
+    if s.style_command(name) { return }
+    if s.card_command(name, chat, id) { return }
+    if name == "more" { s.menu.more = !s.menu.more; return }
+    if name == "moreItems" { s.collect(true); return }
+    if name == "moreReactions" { s.menu.all = !s.menu.all; return }
+    if name == "clearSearch" { s.menu.field.set(""); return }
+    if name == "save" { s.commit_field(); return }
+    if s.preference(name) { return }
+    if name == "openNotice" || name == "closeNotice" {
+        s.notices.drop(chat)
+        if name == "openNotice" { s.open_notice(chat) }
+        return
+    }
+    if name == "pick" {
+        let next = match s.menu.name {
+            "selectExport" => "export"
+            "selectClear" => "clear"
+            "selectDelete" => "delete"
+            "blocked" => "contact"
+            _ => ""
+        }
+        if !next.is_empty() { s.choose(next,chat,0); return }
+    }
+    let old = s.menu.name.clone()
+    let nested = s.menu.modal()
+    let (x, y) = (s.menu.x, s.menu.y)
+    let source = s.menu.chat
+    let c = if chat != 0 { chat } else { source }
+    let m = if id != 0 { id } else { s.menu.id }
+    let revision = if source == c && s.menu.revision != 0 { s.menu.revision }
+        else if s.chat(c) is .Some(row) { row.revision } else { 0 }
+    let prior = std.mem.replace(mut s.menu, Panel {})
+    if old == "export" { s.transcript = Transcript { gen:s.transcript.gen+1 } }
+    if old == "stars" || old == "media" || old == "mediaHere" || old == "starsHere" || old == "pinsHere" { s.collection = Collection { gen:s.collection.gen+1 } }
+    if name.starts_with("react:") { s.react(c, m, revision, name[6..name.len()]); return }
+    match name {
+        "close" => {}
+        "back" => {
+            s.menu = prior.previous()
+            if s.menu.collection() { s.collect(false) }
+            if s.menu.storage() { let _ = s.storage.command(s.menu.name, s.menu.id) }
+        }
+        "archive" => s.set_section(if s.in_archives() { "inbox" } else { "archive" })
+        "inbox" => s.set_section("inbox")
+        "all" => s.act(.Filter(.All))
+        "unreadFilter" => s.act(.Filter(.Unread))
+        "groups" => s.act(.Filter(.Groups))
+        "drafts" => s.act(.Filter(.Drafts))
+        "find" => s.act(.FindAnywhere)
+        "searchChat" => { if c != 0 && c != s.open { s.show(c) }; s.act(.FindHere) }
+        "help" => s.act(.Help)
+        "open" => s.act(.Open(c))
+        "pick" => s.pick_contact(old, source, c, m)
+        "goto" => s.jump(c, m)
+        "window" => s.acts.push(.AnotherWindow(c))
+        "unread" | "read" | "pin" | "unpin" | "unarchive" | "unblock" | "unmute" | "favorite" | "unfavorite" | "star" | "unstar" => s.manage(name, c, m, revision, 0)
+        "archiveChat" => s.manage("archive", c, 0, revision, 0)
+        "pin24" | "pin7" | "pin30" => s.message_change("pinMessage", c, m, revision, "", s.now.to_u64() + pin_secs(name))
+        "unpinMessage" => s.message_change("unpinMessage", c, m, revision, "", 0)
+        "mute8" | "mute7" | "muteAlways" => {
+            let until = if name == "muteAlways" { 253402300799 } else { s.now.to_u64() + (if name == "mute8" { 28800 } else { 604800 }) }
+            s.manage("mute", c, 0, revision, until)
+        }
+        "unlock" => s.acts.push(.Authenticate { chat:c, revision, lock:false })
+        "confirm" => match old {
+            "removePhoto" => {
+                s.menu = prior.previous()
+                s.acts.push(.Media("resetPhoto"))
+            }
+            "delete" | "clear" | "deleteMessage" | "block" => s.manage(old, c, m, revision, 0)
+            "lock" => s.acts.push(.Authenticate { chat:c, revision, lock:true })
+            _ => {}
+        }
+        "copySummary" => {
+            let text = "WhatsBlood · macOS · Blood 0.0.25 · ${s.prefs.language} · ${s.prefs.theme}"
+            s.acts.push(.Copy { text: text.clone() })
+            s.info(s.tr("Copiado", "Copied"), text)
+        }
+        "copy" => if s.message(c,m) is .Some(row) { s.acts.push(.Copy { text:row.body.clone() }) }
+        "reply" => s.begin_reply(c, m)
+        "cancelReply" => { s.cancel_reply(c); s.acts.push(.FocusComposer) }
+        "emojiPick" => {
+            let icons = emojis()
+            if m > 0 && m <= icons.len() { s.insert_text(c, icons[m-1], .Inline) }
+        }
+        _ => {
+            s.menu = Panel { name:name.clone(), chat:c, id:m, revision }
+            if s.menu.submenu() {
+                s.menu.x = if old == "chat" { s.w-241.0 } else { x }
+                s.menu.y = if old == "chat" { 49.0 } else { y }
+            }
+            if s.menu.submenu() || nested && s.menu.modal() && name != "settings" { s.menu.trail = prior.visited() }
+            if name == "name" { s.menu.field.set(s.prefs.name) }
+            if name == "about" { s.menu.field.set(s.prefs.about) }
+            if name == "rename" {
+                let title = if s.chat(c) is .Some(row) { row.title.clone() } else { "" }
+                s.menu.field.set(title)
+                s.acts.push(.FocusFind)
+            }
+            if name == "editMessage" && s.message(c, m) is .Some(row) {
+                let words = row.body.clone()
+                s.menu.words = words.clone()
+                s.acts.push(.Write { chat: EDITOR, text: move words })
+            }
+            if name == "export" { s.start_export(c, revision) }
+            if s.menu.collection() { s.collect(false) }
+        }
+    }
+}
+
+priv fn Fio.insert_text(mut s: Fio, chat: u64, text: str, mode: Insertion) {
+    if s.open != chat || text.is_empty() { return }
+    if s.chat(chat) is .Some(c) && !c.restricted && !c.blocked {
+        s.acts.push(.Insert { chat, text:text.clone(), mode })
+        s.acts.push(.FocusComposer)
+    }
+}
+
+priv fn Fio.pick_contact(mut s: Fio, page: str, source: u64, chat: u64, id: u64) {
+    if page == "chooseFavorite" { s.choose("favorite", chat, 0); return }
+    if page == "locked" { s.choose("unlock", chat, 0); return }
+    if page == "shareContact" {
+        if s.chat(chat) is .Some(c) && !c.restricted {
+            let text = c.title.clone()
+            s.insert_text(source, text, .Paragraph)
+        }
+        return
+    }
+    if page == "forward" {
+        let .Some(m) = s.message(source, id) else { return }
+        let text = m.body.clone()
+        s.show(chat)
+        s.insert_text(chat, text, .Append)
+        return
+    }
+    s.act(.Open(chat))
+}
+
+priv fn Fio.commit_field(mut s: Fio) {
+    let name = s.menu.name.clone()
+    if !s.menu.editable() { return }
+    if name == "editMessage" { s.commit_edit(); return }
+    let value = s.menu.field.value.trim().clone()
+    let max: u64 = if name == "about" { 360 } else { 128 }
+    if value.is_empty() || value.len() > max || value.contains("\n") || value.contains("\r") {
+        s.menu.detail = s.tr("Digite uma linha de até $max bytes.", "Enter one line of up to $max bytes.")
+        return
+    }
+    match name {
+        "name" | "about" => {
+            if name == "name" { s.prefs.name = value.clone() } else { s.prefs.about = value.clone() }
+            s.acts.push(.Preferences(name.clone()))
+            s.choose("back", 0, 0)
+        }
+        "rename" => {
+            let (chat, revision) = (s.menu.chat, s.menu.revision)
+            if s.pending_change { return }
+            if s.chat(chat) is .Some(c) && c.title == value { s.choose("back", 0, 0); return }
+            s.message_change("rename", chat, 0, revision, value, 0)
+        }
+        "newContact" | "newGroup" => {
+            if s.pending_change { s.failure("busy"); return }
+            if s.store_id().is_empty() { s.failure("offline"); return }
+            s.pending_change = true
+            s.menu = Panel {}
+            s.ask(.Create, WireRequest { op:"create", action:if name == "newGroup" { "group" } else { "direct" }, body:value.clone(), store:s.store_id() })
+        }
+        _ => {}
+    }
+}
+
+/// The sheet stays up with its words until the change is known to be saved.
+priv fn Fio.commit_edit(mut s: Fio) {
+    if s.pending_change { return }
+    let (chat, id, revision) = (s.menu.chat, s.menu.id, s.menu.revision)
+    let value = s.menu.words.trim().clone()
+    let same = if s.message(chat, id) is .Some(m) { m.body == value } else { false }
+    if same { s.choose("close", 0, 0); return }
+    if value.is_empty() { s.menu.detail = s.tr("Escreva a mensagem antes de salvar.", "Write the message before saving."); return }
+    if value.len() > 4000 { s.menu.detail = s.say_too_long(value.len()); return }
+    s.menu.detail = ""
+    s.message_change("edit", chat, id, revision, value, 0)
+}
+
+priv fn Fio.preference(mut s: Fio, name: str) -> bool {
+    if Alerts.owns(name) {
+        if s.prefs.alerts.flip(name, s.prefs.sounds) { s.acts.push(.Preferences(name.clone())) }
+        return true
+    }
+    match name {
+        "themeAuto" => s.prefs.theme = "system"
+        "themeLight" => s.prefs.theme = "light"
+        "themeDark" => s.prefs.theme = "dark"
+        "languageAuto" => s.prefs.language = "system"
+        "languagePt" => s.prefs.language = "pt"
+        "languageEn" => s.prefs.language = "en"
+        "paper" => s.prefs.paper = !s.prefs.paper
+        "badges" => s.prefs.badges = !s.prefs.badges
+        "previews" => s.prefs.previews = !s.prefs.previews
+        "spelling" => s.prefs.spell = !s.prefs.spell
+        "downloads" => s.prefs.downloads = !s.prefs.downloads
+        "gifs" => s.prefs.gifs = !s.prefs.gifs
+        "autoRead" => s.prefs.read = !s.prefs.read
+        _ => return false
+    }
+    s.acts.push(.Preferences(name.clone()))
+    true
+}
+
+pub fn emojis() -> Vec<str> {
+    ["😀", "😂", "😅", "🥹", "😊", "😍", "😘", "🥰",
+     "🤣", "😎", "🙂", "😉", "😭", "🤔", "🤯", "😬",
+     "🙏", "👍", "👏", "👋", "✌️", "💪", "🤝", "🫶",
+     "❤️", "💚", "💯", "🔥", "✨", "🎉", "🎂", "☕️"]
+}

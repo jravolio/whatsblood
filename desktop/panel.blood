@@ -1,0 +1,139 @@
+/// A single temporary surface. The chat, suggestions and composer live outside it, so opening
+/// settings never replaces the conversation or turns someone else's selection into a send.
+namespace desktop
+
+/// Keep just the location of each settings page. On return the rows come from the
+/// current archive, so this stack never holds old chat previews or deleted messages.
+pub struct Location {
+    name: str
+    chat: u64
+    id: u64
+    revision: u64
+    query: str
+    x: f32
+    y: f32
+}
+
+pub struct Panel {
+    name: str = ""
+    chat: u64 = 0
+    id: u64 = 0
+    revision: u64 = 0
+    trail: Vec<Location> = []
+    field: ui.TextField = ui.TextField {}
+    caption: str = ""
+    detail: str = ""
+    more: bool = true
+    /// Every reaction is on offer, not only the first few.
+    all: bool = false
+    /// What the edit sheet's native text view holds.
+    words: str = ""
+    x: f32 = 0.0
+    y: f32 = 0.0
+    thumb: f32 = 0.0
+    thumb_y: f32 = 0.0
+}
+
+pub fn Panel.up(p: Panel) -> bool { !p.name.is_empty() }
+
+pub fn Panel.parent(p: Panel) -> str {
+    if p.trail.is_empty() { "" } else { p.trail[p.trail.len()-1].name.clone() }
+}
+
+pub fn Panel.visited(move p: Panel) -> Vec<Location> {
+    let trail = std.mem.take(mut p.trail)
+    trail.push(Location { name:p.name.clone(), chat:p.chat, id:p.id, revision:p.revision,
+        query:if p.searchable() { p.field.value.clone() } else { "" }, x:p.x, y:p.y })
+    trail
+}
+
+pub fn Panel.previous(move p: Panel) -> Panel {
+    let at = p.trail.pop() catch { std.NotFound {} => return Panel {} }
+    let out = Panel { name:at.name.clone(), chat:at.chat, id:at.id, revision:at.revision,
+        x:at.x, y:at.y, trail:std.mem.take(mut p.trail) }
+    if !at.query.is_empty() { out.field.set(at.query) }
+    out
+}
+
+pub fn Panel.modal(p: Panel) -> bool {
+    if p.name == "mic" { return false }
+    match p.name {
+        "" | "nav" | "list" | "row" | "chat" | "message" | "muteMenu" | "pinMenu" | "react" | "reacted" | "attach" | "emoji" => false
+        _ => true
+    }
+}
+
+/// A menu of durations beside the menu it came from.
+pub fn Panel.submenu(p: Panel) -> bool { p.name == "muteMenu" || p.name == "pinMenu" }
+
+pub fn Fio.tr(s: Fio, pt: str, en: str) -> str { if s.pt { pt.clone() } else { en.clone() } }
+pub fn Fio.in_archives(s: Fio) -> bool { s.section == "archive" }
+pub fn Fio.archive_count(s: Fio) -> u64 {
+    let n: u64 = 0
+    for c in s.chats { if c.archived && !c.locked { n += 1 } }
+    n
+}
+
+pub fn Fio.edit_menu(mut s: Fio, change: ui.FieldChange) {
+    let _ = s.menu.field.apply_change(change)
+    s.menu.detail = ""
+}
+
+pub fn Fio.set_section(mut s: Fio, name: str) {
+    s.section = name.clone()
+    s.find.open = false
+    s.filter = .All
+    s.fit_side()
+    let _ = s.side.scroll_to(0)
+}
+
+pub fn action(name: str) -> Msg { .Menu { name: name.clone(), chat: 0, id: 0 } }
+
+pub fn overlay(s: Fio, mut v: ui.View<Msg>) {
+    if !s.find.open { profile_pill(s, mut v) }
+    if !s.menu.up() || s.menu.name == "mic" { return }
+    let scrim = v.style(ui.Style { bg: wash(0x000000, if s.menu.modal() { 0.24 } else { 0.0 }) })
+    v.rect("scrim", ui.Box { w: .Fill, h: .Fill, style: scrim })
+    if s.sweep.step is .Working || s.media.recording || s.media.sending || !s.media.clip.key.is_empty() {
+        v.on_click(.Nothing)
+    } else {
+        v.on_click(action("close"))
+        v.describe_click_label(s.label(.Close))
+    }
+    if s.menu.modal() { sheet(s, mut v) } else { popover(s, mut v) }
+}
+
+priv fn profile_pill(s: Fio, mut v: ui.View<Msg>) {
+    let l = s.look
+    let fill: u32 = if l.dark { 0x1B1A1A } else { 0xFFFFFF }
+    let st = v.style(ui.Style { bg: paint(fill), hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), border_w: 0.7, border: paint(l.line), shadow_blur: 9.0, shadow_dy: 2.0, shadow_alpha: 0.18, corners: .Capsule })
+    let label = s.tr("Você", "You")
+    v.col("fade", ui.Box { w: .Fixed { pt: s.side_w() }, h: .Fill }) { mut v =>
+        v.spacer("air", .Fill, .Fill)
+        for n in 1..13 {
+            let band = v.style(ui.Style { bg: wash(l.panel, n.to_f32() / 13.0) })
+            v.rect("shade$n", ui.Box { h:.Fixed { pt: 1.0 }, style: band })
+        }
+        let paper = v.style(ui.Style { bg: paint(l.panel) })
+        v.rect("bar", ui.Box { h:.Fixed { pt: 58.0 }, style: paper })
+    }
+    v.col("owner", ui.Box { w: .Fixed { pt: s.side_w() }, h: .Fill, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 9.0 } }) { mut v =>
+        v.spacer("air", .Fill, .Fill)
+        v.row("profile", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 9.0, pad: ui.Insets { left: 7.0, right: 14.0 }, style: st }) { mut v =>
+            v.stack("portrait", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 } }) { mut v =>
+                s.owner_photo(mut v, 30.0)
+                if s.link is .Online {
+                    v.col("badge", ui.Box { pad: ui.Insets { left: 21.0, top: 21.0 } }) { mut v =>
+                        let dot = v.style(ui.Style { bg: paint(0x23BC65), border: paint(fill), border_w: 1.4, corners: .Circle })
+                        v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: dot })
+                    }
+                }
+            }
+            s.owner_button(mut v)
+            say_fill(mut v, "name", label, typed(13.5, 18.0, ui.FACE_SEMIBOLD), l.ink)
+            v.system_symbol("options", "ellipsis", 20.0, 14.0, 1, .Color { color: ui.Color.from_rgb(l.ink, 1.0) })
+        }
+        v.on_click(action("nav"))
+        v.describe_click_label(label)
+    }
+}
