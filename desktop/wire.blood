@@ -71,6 +71,12 @@ pub struct WireMessage {
     pub event: Option<WireInvite> = .None
 }
 
+/// Read events above the message ID range carry management changes.
+const MANAGEMENT_EVENT: u64 = 4503599627370496
+const ERASED_EVENT: u64 = 4503599627370497
+const ACCESS_EVENT: u64 = 4503599627370498
+const FIRST_STAR_EVENT: u64 = 4503599627370499
+
 @derive(std.Json)
 pub struct WireEvent {
     pub seq: u64
@@ -133,6 +139,8 @@ pub struct WireRequest {
     /// From `previewAll`, for the `manageAll` it allows.
     pub token: str = ""
     pub discard_drafts: bool = false
+    /// In `voice`: every chat, said outright. A chat left out never means all of them.
+    pub all: bool = false
 }
 
 /// `error` is empty exactly when `ok` is true.
@@ -162,6 +170,9 @@ pub struct WireResult {
     pub affected_messages: u64 = 0
     pub affected_stars: u64 = 0
     pub affected_drafts: u64 = 0
+    /// From `voice`: `chat` or `global`, and the text of the file.
+    pub scope: str = ""
+    pub markdown: str = ""
 }
 
 /// The contract's request limit, counting the final LF.
@@ -246,6 +257,7 @@ priv fn wire_encode(request: WireRequest) -> std.bytes.Bytes {
     wire_put_str(mut out, "details", request.details)
     wire_put_str(mut out, "token", request.token)
     if request.discard_drafts { out.push_str(",\"discard_drafts\":true") }
+    if request.all { out.push_str(",\"all\":true") }
     out.push_str("}\n")
     out
 }

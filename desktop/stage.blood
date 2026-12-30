@@ -63,7 +63,11 @@ pub struct Stage {
     placed: u64 = 0
     picked: u64 = 0
     badge: u64 = 0
+    /// The last file an offscreen run would have asked where to save.
+    offered: Offered = Offered {}
 }
+
+pub struct Offered { name: str = "", data: str = "" }
 
 pub struct Pipes { jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done> }
 
@@ -347,7 +351,12 @@ priv fn Stage.acts(mut g: Stage) needs { ui.WindowHost, Native, Clips } {
                 if !g.offscreen && Native.new_window(chat) == 0 { g.app.failure("window") }
             }
             .Export { title, data } => {
-                if !g.offscreen && Native.export_file(title, data) == 2 { g.app.failure("storage") }
+                if g.offscreen { g.offered = Offered { name: "$title.txt", data: move data } }
+                else if Native.export_file(title, data) == 2 { g.app.failure("storage") }
+            }
+            .ExportVoice { name, note, data } => {
+                if g.offscreen { g.offered = Offered { name: move name, data: move data } }
+                else if Native.export_markdown(name, note, data) == 2 { g.app.failure("storage") }
             }
             .Authenticate { chat, revision, lock } => {
                 if lock {

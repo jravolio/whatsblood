@@ -26,6 +26,7 @@ The [Mac launcher](packaging/README.md) and [Linux launcher](scripts/linux_sessi
 
 ## Personalization
 
+- [Writing profiles](docs/VOICE.md) use the engine's read-only `voice` request. It samples visible outgoing text in one snapshot, with a cap per chat. The CLI merges the selected sections of an explicit `--from` file locally. Its contents stay out of the engine and the archive.
 - [Add-ons](docs/PLUGINS.md) run as local processes. The host checks a command's grants and chat selection, then calls `wblood` for each permitted operation. A proposal still waits for the owner's review. The grants apply to the API. Add-on code runs with the owner's operating system privileges.
 - [Custom looks](docs/CUSTOMIZATION.md) are data. Each Mac window reads `theme.json` from the settings folder, validates both appearances, and updates the layout on save. An invalid edit leaves the current layout in place. The file stays outside the database.
 

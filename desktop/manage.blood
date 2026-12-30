@@ -48,6 +48,7 @@ pub fn Fio.failure(mut s: Fio, code: str) {
 pub fn Fio.reason(s: Fio, code: str) -> str {
     match code {
         "stale" => s.tr("A conversa mudou. Confira as mensagens novas e tente novamente.", "The chat changed. Check the latest messages and try again.")
+        "voice_stale" => s.tr("Uma conversa mudou enquanto o arquivo era preparado. Exporte de novo.", "A chat changed while the file was being prepared. Export it again.")
         "restricted" => s.tr("Esta conversa está protegida neste Mac.", "This chat is protected on this Mac.")
         "blocked" => s.tr("Desbloqueie o contato antes de enviar uma mensagem.", "Unblock the contact before sending a message.")
         "chat_limit" => s.tr("Este arquivo local já tem 500 conversas.", "This local archive already has 500 chats.")
@@ -138,11 +139,10 @@ pub fn Fio.changed(mut s: Fio, chat: u64, message: u64, edit: Change, r: WireRes
 /// Metadata rides the existing read event so even pre-settings archives stay readable.
 /// A star changes exactly one visible message. No reload, scroll or read acknowledgement.
 pub fn Fio.on_management(mut s: Fio, e: WireEvent) {
-    let base: u64 = 4503599627370496
     let moved = s.follow_log(e)
     // A clear, a deleted message, a lock or a deletion: its files leave the storage pages first.
-    if e.target == base + 2 || e.target == base + 1 && moved { s.storage_drop(e.chat) }
-    if e.target == base + 1 && !s.did(e) {
+    if e.target == ACCESS_EVENT || e.target == ERASED_EVENT && moved { s.storage_drop(e.chat) }
+    if e.target == ERASED_EVENT && !s.did(e) {
         s.touch(e.chat)
         if moved {
             s.retire(e.chat, e.revision)
@@ -150,12 +150,12 @@ pub fn Fio.on_management(mut s: Fio, e: WireEvent) {
             if !s.memory.erased.contains(e.chat) { s.memory.erased.push(e.chat) }
         }
     }
-    if e.target == base + 2 {
+    if e.target == ACCESS_EVENT {
         if s.thread_at(e.chat) is .Some(i) { s.threads[i].proposals.clear() }
         if s.chat(e.chat) is .Some(c) && c.locked { s.look_again() }
     }
-    if e.target >= base + 3 {
-        let value = e.target - base - 3
+    if e.target >= FIRST_STAR_EVENT {
+        let value = e.target - FIRST_STAR_EVENT
         let id = value / 2
         if s.thread_at(e.chat) is .Some(i) && s.threads[i].row_of(id) is .Some(j) {
             s.threads[i].rows[j].starred = value % 2 == 1
@@ -360,6 +360,7 @@ priv fn Fio.hide_found(mut s: Fio, chat: u64) {
     s.find.hits.clear()
     s.collection = Collection { gen: s.collection.gen + 1 }
     if s.transcript.chat == chat { s.transcript = Transcript { gen: s.transcript.gen + 1 } }
+    s.retire_voice_file(chat)
     // The change log may be catching up with a Clear we already handled. A newly
     // opened chat menu or confirmation has no message content to retire, and an editor
     // holds what the person is writing. That closes when its own message goes.

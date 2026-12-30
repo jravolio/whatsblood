@@ -6,12 +6,14 @@ The [build and test commands](../CONTRIBUTING.md#test-a-change) exercise the fol
 
 | What to check | How it is exercised |
 |---|---|
+| [Writing profiles](../qa/test_voice.py) | A live engine and CLI compare per-chat and global samples, refresh edited Markdown, and check that other chats' rules, locked messages and drafts stay out. |
+| [Mac export](../qa/voice_desktop.py) | Native window clicks request each scope. An engine relay changes access or the archive before a reply arrives. The save-panel test substitutes the modal response and destination, then checks the actual file and cancellation paths. |
 | [Add-ons](../qa/test_plugins.py) | The launcher runs examples and a newly created add-on. Tests check grants, scope, retries, proposal review and process cleanup. |
 | [Custom looks](../qa/customization.py) | Offscreen native windows check the original layout, Slate, other examples, live edits, invalid files, reset and relaunch. |
 | [Kit contents](../qa/test_kit_files.py) | Copies the listed files and checks that nothing else ships and that links between the guides work. |
-| [Unpacked kits](../qa/kit_addons.py) | Both packers run the guide’s commands inside the unpacked kit, create and run a new add-on from another folder, and check that the kit remains unchanged. |
+| [Unpacked kits](../qa/kit_addons.py) | Both packers run the guide’s commands, export chat and global profiles with `voice --from`, and create and run an add-on from another folder. They check that the input file and kit stay unchanged. |
 
-Manual checks still include revealing the file in Finder and listening to the new actions with VoiceOver.
+Manual checks still include confirming a save in the system panel, revealing the file in Finder and listening to the new actions with VoiceOver.
 
 ## WhatsBlood 0.3.0
 

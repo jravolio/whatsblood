@@ -1,0 +1,338 @@
+namespace fio_cli
+
+const MAX_VOICE_BYTES: u64 = 65536
+const VOICE_START: str = "<!-- wblood:measured:start -->"
+const VOICE_END: str = "<!-- wblood:measured:end -->"
+const STORE_MARK: str = "<!-- wblood:store "
+const RULES: str = "## My rules\n\n"
+const GLOBAL_INTRO: str = "Use this for drafts in any chat. If the chat has a file of its own, follow that one wherever the two differ, and this one for whatever it leaves out."
+const GLOBAL_NOTE: str = "These hold in every chat. Follow them wherever nothing above says otherwise."
+
+@derive(Copy)
+pub enum LineKind { Text, Scope, Title, Store, Measured }
+
+/// `chat` is 0 for what holds everywhere.
+pub struct FileLine {
+    pub raw: str
+    pub kind: LineKind
+    pub chat: u64
+}
+
+pub struct VoiceFile {
+    pub lines: Vec<FileLine>
+    /// What the title says an export is about, 0 for all chats.
+    pub title: Option<u64>
+    pub store: str
+    pub measured: bool
+}
+
+struct Fence { mark: u8, count: u64, rest: str }
+
+struct Heading { level: u64, spaced: bool, text: str }
+
+priv fn bad_voice(detail: str) -> Failure {
+    Failure { code: 2, error: "bad_voice", detail: detail.clone() }
+}
+
+priv fn unclear_scope(n: u64) -> Failure {
+    bad_voice("line $n looks like a scope. Write ## Global or ## Chat N with the chat's number, or reword it")
+}
+
+/// Up to three spaces may come before Markdown's own marks. More make it code.
+priv fn unindented(line: str) -> str {
+    let at: u64 = 0
+    while at < line.len() && at < 4 && line.byte(at) == ' ' { at += 1 }
+    if at == 4 { "" } else { line[at..line.len()].clone() }
+}
+
+priv fn run_of(text: str, mark: u8) -> u64 {
+    let n: u64 = 0
+    while n < text.len() && text.byte(n) == mark { n += 1 }
+    n
+}
+
+priv fn fence_of(text: str) -> Option<Fence> {
+    if text.is_empty() { return .None }
+    let mark = text.byte(0)
+    if mark != '`' && mark != '~' { return .None }
+    let count = run_of(text, mark)
+    let rest = text[count..text.len()].trim()
+    if count < 3 || (mark == '`' && rest.contains("`")) { return .None }
+    .Some(Fence { mark, count, rest: rest.clone() })
+}
+
+priv fn indentation(c: std.text.Char) -> bool {
+    std.text.is_whitespace(c) || c == '>'
+}
+
+/// Check a second spelling for disguised scopes. Only the original can open a section or be printed.
+priv fn scope_hint(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        // Format marks can occur between the hashes or letters, including after a paste from RTL text.
+        if c < 127 || (std.text.is_alphanumeric(c) && std.text.char_width(c) > 0) { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// What is left of a line after its indentation and any list or quote marks.
+priv fn inner(text: str) -> str {
+    let skip: u64 = 0
+    for (i, c) in std.text.char_indices(text) {
+        if i < skip { continue }
+        if indentation(c) || c == '+' || c == '-' || c == '*' || c == '.' || c == ')' || (c >= '0' && c <= '9') { continue }
+        if c == '[' && i + 2 < text.len() && text.byte(i + 2) == ']' {
+            let check = text.byte(i + 1)
+            if check == ' ' || check == 'x' || check == 'X' { skip = i + 3; continue }
+        }
+        return text[i..text.len()].clone()
+    }
+    ""
+}
+
+/// Otherwise a list item's closing fence could open a block around the next chat's heading.
+priv fn nested_fence(text: str) -> bool {
+    let rest = inner(text)
+    rest.len() < text.len() && fence_of(rest).is_some()
+}
+
+priv fn heading_of(text: str) -> Option<Heading> {
+    let level = run_of(text, '#')
+    if level == 0 { return .None }
+    let after = text[level..text.len()].clone()
+    let spaced = after.is_empty() || after.byte(0) == ' ' || after.byte(0) == '\t'
+    let name = after.trim().clone()
+    let end = name.len()
+    while end > 0 && name.byte(end - 1) == '#' { end -= 1 }
+    if end == 0 || name.byte(end - 1) == ' ' || name.byte(end - 1) == '\t' { name = name[0..end].trim().clone() }
+    .Some(Heading { level, spaced, text: std.text.ascii_lower_str(name) })
+}
+
+/// The number after `prefix`, written the one way wblood writes it.
+priv fn chat_after(text: str, prefix: str) -> Option<u64> {
+    if !text.starts_with(prefix) { return .None }
+    let digits = text[prefix.len()..text.len()].clone()
+    let id = std.num.parse_u64(digits) ?? 0
+    if id == 0 || id > MAX_ID || "$id" != digits { .None } else { .Some(id) }
+}
+
+/// A heading meant for one chat but written another way must not pass for something said everywhere.
+priv fn is_reserved(shown: str) -> bool {
+    let from: u64 = 0
+    while from < shown.len() && !std.text.is_ascii_lower(shown.byte(from)) { from += 1 }
+    let text = shown[from..shown.len()].clone()
+    if text == "global" || text.starts_with("how i write in chat") { return true }
+    if !text.starts_with("chat") { return false }
+    let at: u64 = if text.starts_with("chats") { 5 } else { 4 }
+    at == text.len() || !std.text.is_ascii_lower(text.byte(at))
+}
+
+priv fn names_scope(text: str) -> bool {
+    if heading_of(text) is .Some(h) { (h.spaced || h.level > 1) && is_reserved(h.text) || chat_after(h.text, "chat ").is_some() } else { false }
+}
+
+priv fn is_underline(line: str) -> bool {
+    for (i, c) in std.text.char_indices(line) {
+        if indentation(c) { continue }
+        if c != '=' && c != '-' { return false }
+        let text = line[i..line.len()].trim().clone()
+        return run_of(text, text.byte(0)) == text.len()
+    }
+    false
+}
+
+/// Problems name a line, never what it says.
+pub fn parse_voice(text: str) -> VoiceFile fails { Failure } {
+    if text.trim().is_empty() { fail bad_voice("the file is empty; if output was redirected onto it, the shell emptied it first") }
+    if text.contains("\u{85}") || text.contains("\u{2028}") || text.contains("\u{2029}") { fail bad_voice("use LF or CRLF line breaks") }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let lone = c == '\r' && (i + 1 == text.len() || text.byte(i + 1) != '\n')
+        if lone || (c < 32 && c != '\n' && c != '\r' && c != '\t') { fail bad_voice("the file is not plain text") }
+    }
+    let rows = text.split("\n")
+    let file = VoiceFile { lines: [], title: .None, store: "", measured: false }
+    // Until the first section, every line takes its scope from the file's title.
+    let unscoped: u64 = MAX_ID + 1
+    let chat = unscoped
+    let inside = false
+    let comment = false
+    let fence: Option<Fence> = .None
+    // An indented fence can belong to a list, whose end also ends the block.
+    let uneven = false
+    let hidden: u64 = 0
+    for i in 0..rows.len() {
+        let last = i + 1 == rows.len()
+        if last && rows[i].is_empty() { break }
+        let raw = if last { rows[i].clone() } else { "${rows[i]}\n" }
+        let n = i + 1
+        let line = unindented(rows[i])
+        let bare = line.trim().clone()
+        let kind = LineKind.Text
+        if inside {
+            if bare == VOICE_START { fail bad_voice("line $n starts a measured part inside another") }
+            if bare == VOICE_END { inside = false }
+            file.lines.push(FileLine { raw, kind: .Measured, chat })
+            continue
+        }
+        let hint = scope_hint(rows[i])
+        if nested_fence(rows[i]) || (hint != rows[i] && fence_of(line) is .None && fence_of(inner(hint)).is_some()) { uneven = true }
+        // A pasted heading can look like code to Markdown but still mark a private section.
+        let suspect = names_scope(inner(rows[i])) || names_scope(inner(hint)) ||
+            (!last && is_reserved(std.text.ascii_lower_str(hint.trim())) && is_underline(scope_hint(rows[i + 1])))
+        if fence is .Some(open) {
+            if hidden == 0 && suspect { hidden = n }
+            if fence_of(line) is .Some(close) && close.mark == open.mark && close.count >= open.count && close.rest.is_empty() { fence = .None }
+            file.lines.push(FileLine { raw, kind: .Text, chat })
+            continue
+        }
+        if comment || rows[i].contains("<!--") {
+            let ambiguous = comment && (suspect || rows[i].contains("wblood:"))
+            // A heading can share the opening line of a comment or follow a closing mark.
+            for part in rows[i].replace("<!--", "\n").replace("-->", "\n").split("\n") {
+                let mark = inner(scope_hint(part))
+                if names_scope(mark) || fence_of(mark).is_some() { ambiguous = true }
+            }
+            if ambiguous { fail bad_voice("line $n mixes a heading, marker or fence with a comment; put them on separate lines outside the comment") }
+            let parts = rows[i].split("<!--")
+            comment = !parts[parts.len() - 1].contains("-->")
+        }
+        if bare == VOICE_START {
+            if file.measured { fail bad_voice("line $n starts a second measured part") }
+            file.measured = true
+            inside = true
+            kind = .Measured
+        } else if line.starts_with(STORE_MARK) {
+            let id = bare.replace(STORE_MARK, "").replace("-->", "").trim().clone()
+            if !file.store.is_empty() || !is_store(id) || bare != "$STORE_MARK$id -->" { fail bad_voice("line $n does not name one store") }
+            file.store = id
+            kind = .Store
+        } else if rows[i].contains("wblood:measured:") || rows[i].contains("wblood:store") {
+            fail bad_voice("line $n has a wblood mark that was changed or is out of place")
+        } else if fence_of(line) is .Some(open) {
+            fence = .Some(open)
+        } else if nested_fence(line) {
+            fail bad_voice("line $n has a code block inside a list or quote; put its fences on separate lines outside the list or quote")
+        } else if heading_of(line) is .Some(h) {
+            let title: Option<u64> = if h.text == "how i write" { .Some(0) } else { chat_after(h.text, "how i write in chat ") }
+            let scope: Option<u64> = if h.text == "global" { .Some(0) } else { chat_after(h.text, "chat ") }
+            if h.level == 1 && h.spaced && title.is_some() {
+                if file.title.is_some() || chat != unscoped { fail bad_voice("line $n starts a second file; keep each export in a file of its own") }
+                file.title = title
+                kind = .Title
+            } else if h.level == 2 && h.spaced && scope.is_some() {
+                chat = scope ?? 0
+                kind = .Scope
+            } else if suspect { fail unclear_scope(n) }
+        } else if suspect {
+            fail unclear_scope(n)
+        }
+        file.lines.push(FileLine { raw, kind, chat })
+    }
+    if inside { fail bad_voice("the measured part has no end mark") }
+    if fence.is_some() { fail bad_voice("a code block is never closed") }
+    if uneven && hidden > 0 { fail bad_voice("line $hidden looks like a scope but may be inside a code block; put the fences of every block at the start of a line, outside lists and quotes") }
+    if file.measured && file.title.is_none() { fail bad_voice("the file has a measured part but not the title it was exported with, so its chat is unknown") }
+    let about = file.title ?? 0
+    for line in mut file.lines { if line.chat == unscoped { line.chat = about } }
+    file
+}
+
+pub fn check_voice_scope(file: VoiceFile, chat: u64) fails { Failure } {
+    let about = file.title ?? 0
+    if about != 0 && about != chat { fail Failure { code: 2, error: "wrong_chat", detail: "the file is about one chat, and not the one asked for" } }
+}
+
+pub fn check_voice_store(file: VoiceFile, store: str) fails { Failure } {
+    if file.store != store { fail Failure { code: 1, error: "store_changed", detail: "the file names a different store, where the same chat number can be someone else" } }
+}
+
+priv fn joined(parts: Vec<str>) -> str {
+    let first: u64 = 0
+    let end = parts.len()
+    while first < end && parts[first].trim().is_empty() { first += 1 }
+    while end > first && parts[end - 1].trim().is_empty() { end -= 1 }
+    let out = ""
+    for i in first..end { out.push(parts[i]) }
+    if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+    out
+}
+
+/// The person's own lines about one chat, or about all of them, without those an export wrote.
+priv fn personal(file: VoiceFile, chat: u64, written: Vec<str>) -> str {
+    let out = ""
+    let part: Vec<str> = []
+    for line in file.lines {
+        if line.kind is .Scope {
+            let text = joined(part)
+            if !out.is_empty() && !text.is_empty() { out.push("\n") }
+            out.push(text)
+            part = []
+        }
+        let own = line.kind is .Text && line.chat == chat
+        if own && !(file.title.is_some() && written.contains(line.raw.trim().clone())) { part.push(line.raw.clone()) }
+    }
+    let text = joined(part)
+    if !out.is_empty() && !text.is_empty() { out.push("\n") }
+    out.push(text)
+    out
+}
+
+/// Puts what the person wrote for this chat, and for all of them, around a fresh export.
+pub fn merge_voice(file: VoiceFile, fresh: str, chat: u64) -> str fails { Failure } {
+    check_voice_scope(file, chat)?
+    let changed = bad_response("the engine's voice text cannot be combined with a file; it may be another version")
+    let start = fresh.find(VOICE_START) catch { NotFound => fail changed }
+    let rules = fresh.find(RULES) catch { NotFound => fail changed }
+    if rules > start || !fresh.trim().ends_with(VOICE_END) { fail changed }
+    let block = fresh[start..fresh.len()].clone()
+    if file.measured && (file.title ?? 0) == chat {
+        let out = ""
+        let placed = false
+        for line in file.lines {
+            if line.kind is .Measured {
+                if !placed { out.push(if line.raw.ends_with("\r\n") { block.replace("\n", "\r\n") } else { block }) }
+                placed = true
+            } else if line.kind is .Store || line.chat == 0 || line.chat == chat {
+                out.push(line.raw)
+            }
+        }
+        return out
+    }
+    let head = fresh[0..rules + RULES.len()].clone()
+    let hint = fresh[rules + RULES.len()..start].clone()
+    let written: Vec<str> = [GLOBAL_INTRO.clone(), GLOBAL_NOTE.clone()]
+    let top = fresh[0..start].clone()
+    for line in top.split("\n") { if !line.trim().is_empty() { written.push(line.trim().clone()) } }
+    let own = personal(file, chat, written)
+    let shared = if chat == 0 { "" } else { personal(file, 0, written) }
+    if !file.store.is_empty() { head = head.replace("\n\nUse this", "\n\n$STORE_MARK${file.store} -->\n\nUse this") }
+    let out = head.clone()
+    out.push(if own.is_empty() { hint } else { "$own\n" })
+    out.push(block)
+    if !shared.is_empty() { out.push("\n## Global\n\n$GLOBAL_NOTE\n\n$shared") }
+    out
+}
+
+/// The same reply with other text in `markdown`. A quote inside a JSON string is escaped, so the key is found once.
+pub fn with_markdown(line: str, text: str) -> str fails { Failure } {
+    let old = try { std.bytes.to_str(std.json.Cursor.new(line).field("markdown")?.raw()?) ?? "" } catch {
+        std.json.Bad { .. } => fail bad_response("the engine did not answer voice; it may be an older version"),
+    }
+    if old.is_empty() || !line.contains("\"markdown\":$old") { fail bad_response("the engine's voice reply cannot be combined with a file") }
+    line.replace("\"markdown\":$old", "\"markdown\":${std.json.encode(text)}")
+}
+
+pub fn read_voice(path: str) -> VoiceFile needs { std.sys.Fs } fails { Failure } {
+    let bytes = match (try std.sys.Fs.read_regular_bounded(path, MAX_VOICE_BYTES)) {
+        .Ok(b) => b,
+        .Err(e) => {
+            if e.kind is .NotFound { fail bad_voice("the --from file does not exist") }
+            fail bad_voice("--from must name a readable, regular file of at most $MAX_VOICE_BYTES bytes")
+        },
+    }
+    let text = bytes.to_str() catch {
+        std.Malformed { .. } => fail bad_voice("the file is not UTF-8"),
+    }
+    parse_voice(std.text.strip_prefix(text, "\u{feff}") ?? text)?
+}

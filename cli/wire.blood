@@ -137,6 +137,19 @@ pub fn check_named(line: str) fails { Failure } {
     }
 }
 
+pub fn voice_text(line: str, chat: u64) -> str fails { Failure } {
+    try {
+        let scope = std.json.Cursor.new(line).field("scope")?.as_str()?
+        let about = if scope == "chat" { std.json.Cursor.new(line).field("chat")?.as_u64()? } else { 0 }
+        let text = std.json.Cursor.new(line).field("markdown")?.as_str()?.clone()
+        if about != chat || (chat == 0 && scope != "global") || text.is_empty() { fail bad_response("the engine did not answer voice for what was asked") }
+        text
+    } catch {
+        std.json.Bad { .. } => fail bad_response("the engine did not answer voice; it may be an older version"),
+        Failure { code, error, detail } => fail Failure { code, error, detail },
+    }
+}
+
 pub fn exchange(path: str, request: str) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
     let deadline = std.sys.Clock.now() + REQUEST_NS
     let fd = connect(path)?

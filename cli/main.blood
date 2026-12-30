@@ -62,6 +62,26 @@ pub fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std
         .Pins { chat, before, limit, .. } => ask(socket, std.json.encode(ListRequest { op: "pinnedMessages", chat, before, limit }))?,
         .Stars { chat, before, limit, .. } => ask(socket, std.json.encode(ListRequest { op: "starredMessages", chat, before, limit }))?,
         .Media { chat, before, limit, .. } => ask(socket, std.json.encode(ListRequest { op: "sharedMedia", chat, before, limit }))?,
+        .Voice { chat, from, markdown, .. } => {
+            let file: Option<VoiceFile> = if from is .Some(path) { .Some(read_voice(path)?) } else { .None }
+            let store = ""
+            if file is .Some(own) {
+                check_voice_scope(own, chat ?? 0)?
+                if !own.store.is_empty() {
+                    // Send back only the engine's own ID. The archive can change between requests.
+                    store = parse_position(exchange(socket, std.json.encode(StatusRequest {}))?)?.store
+                    check_voice_store(own, store)?
+                }
+            }
+            let request = if chat is .Some(id) { std.json.encode(ChatVoiceRequest { chat: id, store }) } else { std.json.encode(GlobalVoiceRequest { store }) }
+            let line = exchange(socket, request)?
+            let text = voice_text(line, chat ?? 0)?
+            if file is .Some(own) {
+                text = merge_voice(own, text, chat ?? 0)?
+                line = with_markdown(line, text)?
+            }
+            print_line(if markdown { text } else { "$line\n" })?
+        },
         .Changes { after, limit, .. } => ask(socket, std.json.encode(ChangesRequest { after, limit }))?,
         .Watch { after, checkpoint, timeout, interval, limit, .. } => watch(socket, WatchOptions { after, checkpoint: checkpoint.clone(), timeout_s: timeout, interval_ms: interval, limit })?,
         .Draft { chat, revision, agent, key, .. } => {

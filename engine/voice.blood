@@ -1,0 +1,655 @@
+namespace fiod
+
+const VOICE_FORMAT: u64 = 1
+const VOICE_CHAT_MAX: u64 = 2000
+const VOICE_CHAT_SCAN: u64 = 20000
+const VOICE_ALL_MAX: u64 = 5000
+const VOICE_ALL_SCAN: u64 = 100000
+const VOICE_EACH_MIN: u64 = 10
+const VOICE_EACH_MAX: u64 = 200
+const VOICE_EACH_SCAN: u64 = 1000
+const VOICE_LISTED: u64 = 8
+const VOICE_REPEATS: u64 = 3
+const VOICE_SHORT: u64 = 3
+const VOICE_SPARSE: u64 = 20
+const VOICE_FAIR: u64 = 100
+const VOICE_WORDS_MAX: u64 = 200
+const VOICE_WORD_BYTES: u64 = 48
+const SET_ASIDE: std.text.Char = 0xFFFC
+
+@derive(Copy, Eq, std.Json)
+pub struct Share { pub messages: u64 = 0, pub of: u64 = 0 }
+
+@derive(std.Json)
+pub struct Said {
+    pub text: str,
+    pub messages: u64,
+    pub chats: u64,
+}
+
+@derive(std.Json)
+pub struct ScriptRow { pub script: str, pub messages: u64 }
+
+@derive(std.Json)
+pub struct Sample {
+    pub messages: u64,
+    pub chats: u64,
+    pub words: u64,
+    pub per_chat_limit: u64,
+    pub has_more: bool,
+    pub has_gap: bool,
+    pub strength: str,
+    @std.Json(omit_empty)
+    pub first_day: str = "",
+    @std.Json(omit_empty)
+    pub last_day: str = "",
+}
+
+@derive(Copy, std.Json)
+pub struct Length { pub words_median: u64, pub words_p90: u64, pub characters_median: u64, pub characters_p90: u64 }
+
+@derive(std.Json)
+pub struct Habits {
+    pub short: Share = Share {},
+    pub several_lines: Share = Share {},
+    pub lowercase_start: Share = Share {},
+    pub full_stop: Share = Share {},
+    pub no_end_mark: Share = Share {},
+    pub question: Share = Share {},
+    pub exclamation: Share = Share {},
+    pub repeated_marks: Share = Share {},
+    pub ellipsis: Share = Share {},
+    pub emoji: Share = Share {},
+}
+
+@derive(std.Json)
+pub struct Voice {
+    pub ok: bool = true,
+    pub format: u64 = VOICE_FORMAT,
+    pub scope: str,
+    @std.Json(omit_empty)
+    pub chat: Option<u64> = .None,
+    @std.Json(omit_empty)
+    pub title: str = "",
+    @std.Json(omit_empty)
+    pub revision: Option<u64> = .None,
+    pub sample: Sample,
+    @std.Json(omit_empty)
+    pub length: Option<Length> = .None,
+    pub habits: Habits,
+    pub scripts: Vec<ScriptRow>,
+    pub openers: Vec<Said>,
+    pub closers: Vec<Said>,
+    pub replies: Vec<Said>,
+    pub phrases: Vec<Said>,
+    pub emoji: Vec<Said>,
+    pub markdown: str = "",
+}
+
+struct Word { shown: str, key: str, inner_capital: bool, lower: bool }
+
+struct Clause { words: Vec<Word>, hidden: bool }
+
+struct Reading {
+    clauses: Vec<Clause>,
+    emoji: Vec<str>,
+    words: u64,
+    characters: u64,
+    lines: u64,
+    number_first: bool,
+    first: std.text.Char,
+    last: std.text.Char,
+    before_last: std.text.Char,
+    question: bool,
+    exclamation: bool,
+    repeated: bool,
+    ellipsis: bool,
+    script: u64,
+}
+
+struct Counted { shown: str, key: str, messages: u64, chats: u64, last_message: u64, last_chat: u64 }
+
+struct Tally { places: Map<str, u64>, items: Vec<Counted> }
+
+@derive(Copy)
+struct Casing { capital: u64, lower: u64 }
+
+struct Listening {
+    chat: u64,
+    messages: u64,
+    chats: u64,
+    words: u64,
+    word_counts: Vec<u64>,
+    character_counts: Vec<u64>,
+    habits: Habits,
+    scripts: Vec<u64>,
+    openers: Tally,
+    closers: Tally,
+    replies: Tally,
+    phrases: Tally,
+    emoji: Tally,
+    casing: Map<str, Casing>,
+    names: Set<str>,
+    first_day: str,
+    last_day: str,
+    has_more: bool,
+    has_gap: bool,
+}
+
+const SCRIPTS: [str; 9] = ["Latin", "Cyrillic", "Greek", "Arabic", "Hebrew", "Devanagari", "Chinese or Japanese", "Korean", "Other"]
+const EAST_ASIAN: u64 = 6
+
+priv fn Tally.new() -> Tally { Tally { places: Map.new(), items: [] } }
+
+priv fn Tally.add(mut t: Tally, key: str, shown: str, message: u64, chat: u64) {
+    if t.places.get_view(key) is .Some(found) {
+        let at = found
+        if t.items[at].last_message == message { return }
+        t.items[at].messages += 1
+        t.items[at].last_message = message
+        if t.items[at].last_chat != chat {
+            t.items[at].chats += 1
+            t.items[at].last_chat = chat
+        }
+        return
+    }
+    t.places.insert(key.clone(), t.items.len())
+    t.items.push(Counted { shown: shown.clone(), key: key.clone(), messages: 1, chats: 1, last_message: message, last_chat: chat })
+}
+
+priv fn is_mark(c: std.text.Char) -> bool {
+    (c >= 0x300 && c <= 0x36F) || (c >= 0x483 && c <= 0x487) || (c >= 0x591 && c <= 0x5C7) || (c >= 0x64B && c <= 0x65F) || c == 0x670
+        || (c >= 0x900 && c <= 0xDFF && c != 0x964 && c != 0x965 && !std.text.is_alphanumeric(c)) || c == 0xE31 || (c >= 0xE34 && c <= 0xE4E)
+        || (c >= 0x102B && c <= 0x103E) || (c >= 0x1056 && c <= 0x1059) || (c >= 0x105E && c <= 0x1060)
+        || (c >= 0x1062 && c <= 0x1064) || (c >= 0x1067 && c <= 0x106D) || (c >= 0x1071 && c <= 0x1074)
+        || (c >= 0x1082 && c <= 0x108D) || c == 0x108F || (c >= 0x109A && c <= 0x109D) || (c >= 0x17B4 && c <= 0x17D3) || c == 0x17DD
+}
+
+priv fn is_apostrophe(c: std.text.Char) -> bool { c == '\'' || c == 0x2019 }
+
+priv fn is_hangul(c: std.text.Char) -> bool {
+    (c >= 0x1100 && c < 0x1200) || (c >= 0x3130 && c <= 0x318F) || (c >= 0xAC00 && c <= 0xD7AF)
+}
+
+priv fn is_run(c: std.text.Char) -> bool {
+    (c >= 0x2E80 && c <= 0x9FFF && c != 0x3001 && c != 0x3002 && !is_hangul(c)) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0x20000 && c <= 0x3FFFF) || (c >= 0xE00 && c <= 0xEFF)
+}
+
+priv fn script_of(c: std.text.Char) -> u64 {
+    if c < 0x370 || (c >= 0x1E00 && c < 0x1F00) { return 0 }
+    if c >= 0x400 && c < 0x530 { return 1 }
+    if c < 0x400 || (c >= 0x1F00 && c < 0x2000) { return 2 }
+    if (c >= 0x600 && c < 0x700) || (c >= 0x750 && c < 0x780) || (c >= 0x8A0 && c < 0x900) || (c >= 0xFB50 && c < 0xFE00) || (c >= 0xFE70 && c < 0xFF00) { return 3 }
+    if c >= 0x590 && c < 0x600 { return 4 }
+    if c >= 0x900 && c < 0x980 { return 5 }
+    if is_hangul(c) { return 7 }
+    if (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0x20000 && c <= 0x3FFFF) { return EAST_ASIAN }
+    8
+}
+
+priv fn closing(c: std.text.Char) -> std.text.Char {
+    if c == '"' { return '"' }
+    if c == '\'' { return '\'' }
+    if c == 0x2018 { return 0x2019 }
+    if c == 0x201C || c == 0x201D || c == 0x201F { return 0x201D }
+    if c == 0x201E { return 0x201C }
+    if c == 0xAB { return 0xBB }
+    if c == 0x300C { return 0x300D }
+    if c == 0x300E { return 0x300F }
+    0
+}
+
+priv fn own_words(body: str) -> Vec<std.text.Char> {
+    let chars: Vec<std.text.Char> = []
+    for line in body.lines() {
+        if line.trim().starts_with(">") { continue }
+        if !chars.is_empty() { chars.push(std.text.Char('\n')) }
+        for c in line.chars() { chars.push(c) }
+    }
+    let out: Vec<std.text.Char> = []
+    let i: u64 = 0
+    while i < chars.len() {
+        let c = chars[i]
+        let end = closing(c)
+        // A quotation can cross a line break. An apostrophe inside a word never ends it.
+        if end != 0 && !(c == '\'' && i > 0 && std.text.is_alphanumeric(chars[i - 1])) {
+            let j = i + 1
+            while j < chars.len() {
+                // A low double quote can close with either “ or ”.
+                if c == 0x201E && chars[j] == 0x201D { break }
+                if chars[j] == end && !(is_apostrophe(end) && j + 1 < chars.len() && std.text.is_alphanumeric(chars[j + 1])) { break }
+                j += 1
+            }
+            if j < chars.len() {
+                out.push(SET_ASIDE)
+                i = j + 1
+                continue
+            }
+        }
+        out.push(c)
+        i += 1
+    }
+    out
+}
+
+priv fn is_opaque(text: [std.text.Char]) -> bool {
+    for i in 0..text.len() {
+        let c = text[i]
+        if c == '@' || c == '#' || c == '/' || c == '\\' || c == '_' || c == '`' || c == '<' || c == '=' { return true }
+        if is_digit(c) { return true }
+        if (c == '.' || c == ':') && i > 0 && i + 1 < text.len() && std.text.is_alphabetic(text[i - 1]) && std.text.is_alphabetic(text[i + 1]) { return true }
+    }
+    false
+}
+
+/// A number, time or date, such as 8, 5pm, 3:30 or 24/12, rather than an address or markup.
+priv fn is_number(text: [std.text.Char]) -> bool {
+    let digits = false
+    for i in 0..text.len() {
+        let c = text[i]
+        if is_digit(c) { digits = true }
+        if c == '@' || c == '#' || c == '\\' || c == '_' || c == '`' || c == '<' || c == '=' { return false }
+        if (c == '/' || c == '.' || c == ':') && !(i > 0 && i + 1 < text.len() && is_digit(text[i - 1]) && is_digit(text[i + 1])) { return false }
+    }
+    digits
+}
+
+priv fn is_digit(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) && !std.text.is_alphabetic(c) }
+
+priv fn ends_sentence(c: std.text.Char) -> bool {
+    c == '.' || c == '!' || c == '?' || c == 0x2026 || c == 0x3002 || c == 0xFF01 || c == 0xFF1F || c == 0x61F || c == 0x964
+}
+
+priv fn is_question(c: std.text.Char) -> bool { c == '?' || c == 0xFF1F || c == 0x61F }
+
+priv fn is_exclamation(c: std.text.Char) -> bool { c == '!' || c == 0xFF01 }
+
+priv fn word_from(text: [std.text.Char], starts: bool) -> Word {
+    let shown = ""
+    let key = ""
+    let letters: u64 = 0
+    for c in text {
+        let plain: std.text.Char = if is_apostrophe(c) { '\'' } else { c }
+        std.text.push_char(mut shown, plain)
+        std.text.push_char(mut key, std.text.fold_char(plain))
+        if std.text.is_alphabetic(c) { letters += 1 }
+    }
+    let capital = std.text.fold_char(text[0]) != text[0]
+    Word { shown, key, inner_capital: capital && !starts && letters > 1 && !(text[0] == 'I' && is_apostrophe(text[1])), lower: !capital }
+}
+
+priv fn Reading.end_clause(mut r: Reading, mut clause: Clause) {
+    if !clause.words.is_empty() {
+        r.clauses.push(std.mem.replace(mut clause, Clause { words: [], hidden: false }))
+    }
+}
+
+priv fn read_words(text: [std.text.Char]) -> Reading {
+    let r = Reading {
+        clauses: [], emoji: [], words: 0, characters: 0, lines: 1, number_first: false, first: 0, last: 0, before_last: 0,
+        question: false, exclamation: false, repeated: false, ellipsis: false, script: 8,
+    }
+    let scripts: Vec<u64> = Vec.filled(SCRIPTS.len(), 0)
+    let clause = Clause { words: [], hidden: false }
+    let starts = true
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        if std.text.is_whitespace(c) {
+            if c == '\n' {
+                if r.characters > 0 { r.lines += 1 }
+                r.end_clause(mut clause)
+                starts = true
+            }
+            i += 1
+            continue
+        }
+        let end = i
+        while end < text.len() && !std.text.is_whitespace(text[end]) { end += 1 }
+        if is_opaque(text[i..end]) {
+            r.end_clause(mut clause)
+            r.clauses.push(Clause { words: [], hidden: true })
+            let stop = end
+            while stop > i && ends_sentence(text[stop - 1]) { stop -= 1 }
+            if !is_number(text[i..stop]) {
+                i = end
+                continue
+            }
+            // The number stays out, but what follows it still ends or asks something.
+            if r.first == 0 { r.number_first = true }
+            r.before_last = r.last
+            r.last = text[stop - 1]
+            i = stop
+        }
+        while i < end {
+            let at = text[i]
+            r.characters += 1
+            let previous: std.text.Char = if i > 0 { text[i - 1] } else { 0 }
+            if (is_question(at) || is_exclamation(at)) && (is_question(previous) || is_exclamation(previous)) { r.repeated = true }
+            if at == 0x2026 || (at == '.' && previous == '.') { r.ellipsis = true }
+            if is_question(at) { r.question = true }
+            if is_exclamation(at) { r.exclamation = true }
+            if std.text.is_alphabetic(at) {
+                if r.first == 0 { r.first = at }
+                scripts[script_of(at)] += 1
+                let stop = i + 1
+                while stop < end {
+                    let next = text[stop]
+                    let joined = (is_apostrophe(next) || next == '-' || next == 0x2010) && stop + 1 < end && std.text.is_alphabetic(text[stop + 1])
+                    if !(std.text.is_alphabetic(next) || is_mark(next) || next == 0x200C || next == 0x200D || joined) { break }
+                    if std.text.is_alphabetic(next) { scripts[script_of(next)] += 1 }
+                    r.characters += 1
+                    stop += 1
+                }
+                clause.words.push(word_from(text[i..stop], starts))
+                r.words += 1
+                starts = false
+                r.before_last = r.last
+                r.last = text[stop - 1]
+                i = stop
+                continue
+            }
+            r.end_clause(mut clause)
+            let picture = picture_end(text, i, end)
+            if picture > i {
+                let shown = ""
+                for k in i..picture { std.text.push_char(mut shown, text[k]) }
+                r.emoji.push(shown)
+                r.before_last = r.last
+                r.last = std.text.Char(0x1F600)
+                starts = true
+                i = picture
+                continue
+            }
+            if at == SET_ASIDE { r.clauses.push(Clause { words: [], hidden: true }) }
+            if ends_sentence(at) { starts = true }
+            r.before_last = r.last
+            r.last = at
+            i += 1
+        }
+    }
+    if !clause.words.is_empty() { r.clauses.push(move clause) }
+    let most: u64 = 0
+    for k in 0..scripts.len() {
+        if scripts[k] > most {
+            most = scripts[k]
+            r.script = k
+        }
+    }
+    if most == 0 { r.script = SCRIPTS.len() }
+    r
+}
+
+priv fn picture_end(text: [std.text.Char], from: u64, end: u64) -> u64 {
+    let c = text[from]
+    if c >= 0x1F1E6 && c <= 0x1F1FF {
+        return if from + 1 < end && text[from + 1] >= 0x1F1E6 && text[from + 1] <= 0x1F1FF { from + 2 } else { from }
+    }
+    if !is_symbol(c) || c == 0xA9 || c == 0xAE || c == 0x2122 { return from }
+    let at = from + 1
+    while at < end && at - from < 12 {
+        let next = text[at]
+        if next == 0xFE0F || (next >= 0x1F3FB && next <= 0x1F3FF) || (next >= 0xE0020 && next <= 0xE007F) {
+            at += 1
+        } else if next == 0x200D && at + 1 < end && is_symbol(text[at + 1]) {
+            at += 2
+        } else {
+            break
+        }
+    }
+    at
+}
+
+priv fn read_body(body: str) -> Reading { read_words(own_words(body)) }
+
+fn Listening.new() -> Listening {
+    Listening {
+        chat: 0, messages: 0, chats: 0, words: 0, word_counts: [], character_counts: [], habits: Habits {}, scripts: Vec.filled(SCRIPTS.len(), 0),
+        openers: Tally.new(), closers: Tally.new(), replies: Tally.new(), phrases: Tally.new(), emoji: Tally.new(),
+        casing: Map.new(), names: Set.new(), first_day: "", last_day: "", has_more: false, has_gap: false,
+    }
+}
+
+priv fn Share.count(mut s: Share, on: bool) {
+    s.of += 1
+    if on { s.messages += 1 }
+}
+
+priv fn add_span(mut t: Tally, words: [Word], message: u64, chat: u64) {
+    let shown = ""
+    let key = ""
+    for i in 0..words.len() {
+        if words[i].key.len() > VOICE_WORD_BYTES { return }
+        if i > 0 {
+            shown.push(" ")
+            key.push(" ")
+        }
+        shown.push(words[i].shown)
+        key.push(words[i].key)
+    }
+    t.add(key, shown, message, chat)
+}
+
+fn Listening.hear(mut l: Listening, chat: u64, body: str, day: str) -> bool {
+    let r = read_body(body)
+    if r.words == 0 && r.emoji.is_empty() && !(r.question || r.exclamation || r.ellipsis) { return false }
+    if l.chat != chat {
+        l.chat = chat
+        l.chats += 1
+    }
+    l.messages += 1
+    let message = l.messages
+    l.words += r.words
+    l.word_counts.push(r.words)
+    l.character_counts.push(r.characters)
+    if l.first_day.is_empty() || day < l.first_day { l.first_day = day.clone() }
+    if day > l.last_day { l.last_day = day.clone() }
+    if r.script < SCRIPTS.len() { l.scripts[r.script] += 1 }
+
+    let run = is_run(r.first)
+    if !run && r.words > 0 { l.habits.short.count(r.words <= VOICE_SHORT) }
+    l.habits.several_lines.count(r.lines > 1)
+    let folded = std.text.fold_char(r.first)
+    if r.first != 0 && !r.number_first && (folded != r.first || script_of(r.first) < 3) { l.habits.lowercase_start.count(folded == r.first) }
+    l.habits.full_stop.count((r.last == '.' && r.before_last != '.') || r.last == 0x3002 || r.last == 0x964)
+    l.habits.no_end_mark.count(std.text.is_alphanumeric(r.last) || is_mark(r.last))
+    l.habits.question.count(r.question)
+    l.habits.exclamation.count(r.exclamation)
+    l.habits.repeated_marks.count(r.repeated)
+    l.habits.ellipsis.count(r.ellipsis)
+    l.habits.emoji.count(!r.emoji.is_empty())
+    for picture in r.emoji { l.emoji.add(picture, picture, message, chat) }
+
+    let seen: u64 = 0
+    for clause in r.clauses {
+        for w in clause.words {
+            seen += 1
+            if seen > VOICE_WORDS_MAX { break }
+            if !w.inner_capital && !w.lower { continue }
+            let at = l.casing.ensure(w.key.clone(), Casing { capital: 0, lower: 0 })
+            let capital = w.inner_capital
+            l.casing.with_value_mut(at) { c => if capital { c.capital += 1 } else { c.lower += 1 } }
+        }
+        if seen > VOICE_WORDS_MAX { break }
+        if clause.words.len() >= 3 {
+            for i in 0..clause.words.len() - 2 { add_span(mut l.phrases, clause.words.view_of()[i..i + 3], message, chat) }
+        }
+    }
+    let count = r.clauses.len()
+    if count == 0 { return true }
+    let first = r.clauses[0].words.len()
+    let last = r.clauses[count - 1].words.len()
+    if count == 1 {
+        if first > 0 && first <= VOICE_SHORT { add_span(mut l.replies, r.clauses[0].words, message, chat) }
+        return true
+    }
+    if first > 0 && first <= VOICE_SHORT && !r.clauses[1].hidden { add_span(mut l.openers, r.clauses[0].words, message, chat) }
+    if last > 0 && last <= VOICE_SHORT && !r.clauses[count - 2].hidden { add_span(mut l.closers, r.clauses[count - 1].words, message, chat) }
+    true
+}
+
+fn Listening.avoid(mut l: Listening, name: str) {
+    let r = read_body(name)
+    let capitals = false
+    for clause in r.clauses { for w in clause.words { if !w.lower { capitals = true } } }
+    for clause in r.clauses {
+        for w in clause.words {
+            if capitals && w.lower && !is_run(script_probe(w.key)) { continue }
+            for part in parts_of(w.key) { let _ = l.names.insert(part.clone()) }
+        }
+    }
+}
+
+priv fn script_probe(text: str) -> std.text.Char {
+    for c in text.chars() { return c }
+    0
+}
+
+priv fn parts_of(key: str) -> Vec<str> {
+    let plain = fold(key)
+    let out: Vec<str> = [plain.clone()]
+    for part in plain.replace("'", "-").split("-") { if part.len() > 1 && part != plain { out.push(part.clone()) } }
+    out
+}
+
+fn Listening.names_someone(l: Listening, key: str) -> bool {
+    for word in key.split(" ") {
+        if l.casing.get_view(word) is .Some(c) { if c.capital > 0 && c.capital >= c.lower { return true } }
+        for part in parts_of(word) { if l.names.contains(part) { return true } }
+        if is_run(script_probe(word)) { for name in l.names.items_view() { if name.len() > 3 && word.contains(name) { return true } } }
+    }
+    false
+}
+
+priv fn overlaps(a: str, b: str) -> bool {
+    let x = a.split(" ")
+    let y = b.split(" ")
+    if x.len() < 3 || y.len() < 3 { return false }
+    (x[1] == y[0] && x[2] == y[1]) || (y[1] == x[0] && y[2] == x[1])
+}
+
+priv fn Listening.listed(l: Listening, t: Tally, everywhere: bool) -> Vec<Said> {
+    let kept: Vec<Counted> = []
+    for item in t.items {
+        if (if everywhere { item.chats } else { item.messages }) < VOICE_REPEATS { continue }
+        if l.names_someone(item.key) { continue }
+        kept.push(Counted { shown: item.shown.clone(), key: item.key.clone(), messages: item.messages, chats: item.chats, last_message: 0, last_chat: 0 })
+    }
+    kept.sort_by { a, b => b.chats.cmp(a.chats).then(b.messages.cmp(a.messages)).then(a.key.cmp(b.key)) }
+    let out: Vec<Said> = []
+    let keys: Vec<str> = []
+    for item in kept {
+        if out.len() == VOICE_LISTED { break }
+        let repeated = false
+        for key in keys { if overlaps(key, item.key) { repeated = true } }
+        if repeated { continue }
+        keys.push(item.key.clone())
+        out.push(Said { text: item.shown.clone(), messages: item.messages, chats: item.chats })
+    }
+    out
+}
+
+priv fn middle(sorted: [u64], percent: u64) -> u64 {
+    if sorted.len() == 0 { return 0 }
+    sorted[(sorted.len() * percent + 99) / 100 - 1]
+}
+
+priv fn strength_of(messages: u64) -> str {
+    if messages == 0 { "none" } else if messages < VOICE_SPARSE { "sparse" } else if messages < VOICE_FAIR { "fair" } else { "good" }
+}
+
+priv fn Listening.report(l: Listening, chat: u64, title: str, revision: u64, each: u64) -> Voice {
+    let everywhere = chat == 0
+    let words = l.word_counts.clone()
+    let characters = l.character_counts.clone()
+    words.sort()
+    characters.sort()
+    let scripts: Vec<ScriptRow> = []
+    for i in 0..SCRIPTS.len() { if l.scripts[i] > 0 { scripts.push(ScriptRow { script: SCRIPTS[i].clone(), messages: l.scripts[i] }) } }
+    scripts.sort_by { a, b => b.messages.cmp(a.messages).then(a.script.cmp(b.script)) }
+    let out = Voice {
+        scope: if everywhere { "global" } else { "chat" },
+        chat: some(chat),
+        title: title.clone(),
+        revision: some(revision),
+        sample: Sample {
+            messages: l.messages, chats: l.chats, words: l.words, per_chat_limit: each, has_more: l.has_more, has_gap: l.has_gap,
+            strength: strength_of(l.messages), first_day: l.first_day.clone(), last_day: l.last_day.clone(),
+        },
+        length: if l.messages == 0 { .None } else {
+            .Some(Length { words_median: middle(words, 50), words_p90: middle(words, 90), characters_median: middle(characters, 50), characters_p90: middle(characters, 90) })
+        },
+        habits: l.habits.clone(),
+        scripts,
+        openers: l.listed(l.openers, everywhere),
+        closers: l.listed(l.closers, everywhere),
+        replies: l.listed(l.replies, everywhere),
+        phrases: l.listed(l.phrases, everywhere),
+        emoji: l.listed(l.emoji, everywhere),
+    }
+    out.markdown = voice_markdown(out)
+    out
+}
+
+priv fn listen(s: Store, mut l: Listening, chat: u64, most: u64, scan: u64) -> u64 needs { SqliteSys } fails { SqlError } {
+    let q = s.sql.voice
+    defer q.reset()
+    q.bind(1, chat)?
+    let read: u64 = 0
+    let kept: u64 = 0
+    while q.step()? {
+        if read == scan || kept == most {
+            l.has_more = true
+            break
+        }
+        read += 1
+        if q.int(0) == 0 {
+            let sender = q.str(3)
+            if !sender.is_empty() && sender != ME && !l.names.contains(sender) {
+                l.avoid(sender)
+                let _ = l.names.insert(sender)
+            }
+            continue
+        }
+        if l.hear(chat, q.str(1), q.str(2)) { kept += 1 }
+    }
+    read
+}
+
+struct VoiceChat { id: u64, has_gap: bool, revision: u64, title: str }
+
+pub fn Store.voice(s: Store, surface: Surface, store: str, chat: u64, everywhere: bool) -> Voice needs { SqliteSys } fails { SqlError, Refusal } {
+    if everywhere == (chat != 0) { fail .BadRequest }
+    if !store.is_empty() && store != s.id { fail .StoreChanged }
+    s.sql.begin_read.exec()?
+    defer abandon(s)
+    if !everywhere { let _ = open_chat(s, surface, chat)? }
+    let l = Listening.new()
+    let open: Vec<VoiceChat> = []
+    let q = s.sql.voice_chats
+    defer q.reset()
+    q.bind(1, chat)?
+    while q.step()? {
+        let title = q.str(1)
+        l.avoid(title)
+        open.push(VoiceChat { id: q.int(0), has_gap: q.int(2) != 0, revision: q.int(3), title })
+    }
+    if !everywhere {
+        if open.is_empty() { fail .NotFound }
+        l.has_gap = open[0].has_gap
+        let _ = listen(s, mut l, chat, VOICE_CHAT_MAX, VOICE_CHAT_SCAN)?
+        return l.report(chat, open[0].title, open[0].revision, VOICE_CHAT_MAX)
+    }
+    let each = std.num.clamp(VOICE_ALL_MAX / std.num.max(open.len(), 1), VOICE_EACH_MIN, VOICE_EACH_MAX)
+    let left = VOICE_ALL_SCAN
+    for c in open {
+        if left == 0 {
+            l.has_more = true
+            break
+        }
+        let heard = l.messages
+        left -= listen(s, mut l, c.id, each, std.num.min(VOICE_EACH_SCAN, left))?
+        if c.has_gap && l.messages > heard { l.has_gap = true }
+    }
+    l.report(0, "", 0, each)
+}

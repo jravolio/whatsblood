@@ -81,6 +81,7 @@ priv fn Fio.row_items(s: Fio) -> Vec<Choice> {
     items.push(item("lock", s.tr("Trancar conversa", "Lock chat"), ""))
     items.push(Choice { key: "contact", group: true, text: if c.kind == "group" { s.tr("Dados do grupo", "Group info") } else { s.tr("Dados do contato", "Contact info") } })
     items.push(item("export", s.tr("Exportar conversa", "Export chat"), ""))
+    items.push(item("voiceFile", s.voice_file_label(), ""))
     items.push(item("clear", s.tr("Limpar conversa", "Clear chat"), ""))
     items.push(item("delete", s.tr("Apagar conversa", "Delete chat"), ""))
     items

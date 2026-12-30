@@ -1,0 +1,75 @@
+namespace fiod
+
+fn clauses(body: str) -> str {
+    let parts: Vec<str> = []
+    for c in read_body(body).clauses {
+        let words: Vec<str> = []
+        for w in c.words { words.push(w.shown.clone()) }
+        parts.push(if c.hidden { "#" } else { std.text.join(words, " ") })
+    }
+    std.text.join(parts, "|")
+}
+
+test "words are cut at punctuation, and private or quoted pieces are set aside" {
+    for (body, want) in [
+        ("Ok, I’ll go - now", "Ok|I'll go|now"), ("bom dia! tudo bem?", "bom dia|tudo bem"), ("well-known don't", "well-known don't"),
+        ("see https://a.example/b now", "see|#|now"), ("me@a.example", "#"), ("a.example", "#"), ("pin 1234 ok", "pin|#|ok"), ("٣ مرحبا", "#|مرحبا"),
+        ("> theirs\nmine", "mine"), ("> theirs", ""), ("it said \"their words\" ok", "it said|#|ok"), ("«eles» eu", "#|eu"), ("6\" pipe", "#|pipe"),
+        ("one\ntwo", "one|two"), ("ok😊sim", "ok|sim"), ("了解です。ありがとう", "了解です|ありがとう"), ("नमस्ते दोस्त", "नमस्ते दोस्त"), ("e\u{301}te\u{301}", "e\u{301}te\u{301}"),
+        ("„nie chcę iść” ok", "#|ok"), ("han sa ”nej” till mig", "han sa|#|till mig"), ("„nein“ ja", "#|ja"),
+        ("សួស្តី", "សួស្តី"), ("မင်္ဂလာပါ", "မင်္ဂလာပါ"), ("ㅋㅋㅋ", "ㅋㅋㅋ"),
+        ("`rm` <b>", "#|#"), ("", ""), ("!!!", ""),
+    ] { std.test.assert_eq(body, clauses(body), want) }
+}
+
+test "marks, emoji and scripts are read from the owner's own words" {
+    let r = read_body("Sério?! 👨‍👩‍👧 ❤️🇵🇹 ok...")
+    assert r.question && r.exclamation && r.repeated && r.ellipsis && r.script == 0
+    assert r.emoji == ["👨‍👩‍👧", "❤️", "🇵🇹"] && r.words == 2
+    let calm = read_body("\"what?!\" fine. ")
+    assert !calm.question && !calm.repeated && calm.last == '.' && calm.words == 1
+    assert read_body("https://a.example/?q=1").question == false
+    for (body, end) in [("at 8", "8"), ("at 8.", "."), ("by 5pm?", "?"), ("24/12!", "!"), ("3:30?", "?"), ("8.30.", "."), ("see https://a.example/1.", "e"), ("see a1.example.", "e"), ("see #1?", "e")] {
+        std.test.assert_eq(body, read_body(body).last == script_probe(end), true)
+    }
+    assert read_body("home by 5?").question && read_body("6...").ellipsis && read_body("2 boxes").number_first && !read_body("box 2").number_first
+    for (body, script) in [("olá", 0u64), ("привет", 1), ("γειά", 2), ("مرحبا", 3), ("שלום", 4), ("नमस्ते", 5), ("了解", 6), ("안녕", 7), ("12", 9)] { std.test.assert_eq(body, read_body(body).script, script) }
+}
+
+test "names are known by their capitals and by the titles of chats" {
+    let l = Listening.new()
+    l.avoid("Mehmet the plumber")
+    l.avoid("Anna-Lena Krüger")
+    for body in ["ask Zelda now", "and Zelda too", "say hi", "Say Hi", "say hi"] { assert l.hear(1, body, "2026-01-01") }
+    for (key, want) in [("mehmet", true), ("the", false), ("anna", true), ("kruger", true), ("mehmet's", true), ("zelda", true), ("hi", false), ("say hi", false), ("hi zelda", true)] {
+        std.test.assert_eq(key, l.names_someone(key), want)
+    }
+}
+
+test "how often is said from the counts" {
+    for (n, want) in [(0u64, "Never in this sample"), (1, "Rarely"), (15, "Sometimes"), (40, "About half the time"), (60, "Usually"), (80, "Nearly always"), (99, "Nearly always"), (100, "Always in this sample")] {
+        std.test.assert_eq("$n", often(Share { messages: n, of: 100 }), want)
+    }
+    assert middle([], 50) == 0 && middle([7], 90) == 7 && middle([1, 2, 3, 4], 50) == 2 && middle([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 90) == 9
+}
+
+test "agents may ask for one chat or for all, and closed chats stay closed" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("fiod")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let s = tiny(dir.join("tiny.sqlite")?)?
+        for surface in [Surface.App, Surface.Agent] {
+            let one = ask(s, surface, r#"{"op":"voice","chat":1}"#)
+            assert one.starts_with(r#"{"ok":true,"format":1,"scope":"chat","chat":1,"title":"Marina Costa","revision":1,"sample":{"messages":1,"#)
+            assert ask(s, surface, r#"{"op":"voice","all":true}"#).starts_with(r#"{"ok":true,"format":1,"scope":"global","sample":{"messages":1,"chats":1,"#)
+            for fields in ["", ",\"chat\":1,\"all\":true"] { assert ask(s, surface, "{\"op\":\"voice\"$fields}") == refused("bad_request") }
+            assert ask(s, surface, r#"{"op":"voice","chat":3}"#) == refused("restricted")
+            assert ask(s, surface, r#"{"op":"voice","chat":99}"#) == refused("not_found")
+        }
+        assert act(s, "lock", 1, 1, "") == at(2)
+        assert ask(s, .Agent, r#"{"op":"voice","chat":1}"#) == refused("not_found")
+        assert ask(s, .App, r#"{"op":"voice","chat":1}"#) == refused("restricted")
+        assert ask(s, .Agent, r#"{"op":"voice","all":true}"#).contains(r#""messages":0,"chats":0,"#)
+        s.close()
+    }
+}

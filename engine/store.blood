@@ -111,6 +111,8 @@ struct Statements {
     typed: Stmt,
     swept: Stmt,
     add_sweep: Stmt,
+    voice: Stmt,
+    voice_chats: Stmt,
 }
 
 /// One open archive, ready to serve.
@@ -204,6 +206,8 @@ priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { S
     db.run("CREATE INDEX IF NOT EXISTS fiod_drafts_pending ON drafts(chat, id) WHERE state='pending'")?
     // Withdrawing the words of a chat's proposals must not read every other chat's.
     db.run("CREATE INDEX IF NOT EXISTS fiod_drafts_worded ON drafts(chat) WHERE body<>''")?
+    // Approval writes a message at the next revision. Identical replies at other revisions are independent.
+    db.run("CREATE INDEX IF NOT EXISTS fiod_message_revision ON events(chat, revision, target) WHERE kind='message'")?
     db.run("CREATE TABLE IF NOT EXISTS fiod_sweeps(token TEXT PRIMARY KEY, chats INTEGER NOT NULL, messages INTEGER NOT NULL,
         stars INTEGER NOT NULL, drafts INTEGER NOT NULL, seq INTEGER NOT NULL) WITHOUT ROWID")?
     let archive = db.prepare("SELECT store FROM fiod_archive")?
@@ -360,6 +364,25 @@ priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { S
         typed: db.prepare("SELECT coalesce(sum(revision), 0) FROM fiod_composers")?,
         swept: db.prepare("SELECT chats, messages, stars, drafts, seq FROM fiod_sweeps WHERE token=?1")?,
         add_sweep: db.prepare("INSERT INTO fiod_sweeps(token, chats, messages, stars, drafts, seq) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?,
+        voice: db.prepare("""
+            SELECT own, CASE WHEN own THEN body END, CASE WHEN own THEN strftime('%Y-%m-%d', ts, 'unixepoch') END, CASE WHEN mine=0 THEN sender END
+            FROM (SELECT m.id, m.body, m.ts, m.mine, m.sender, m.mine=1 AND m.kind='text'
+                    AND NOT EXISTS(SELECT 1 FROM fiod_attachments a WHERE a.message=m.id)
+                    AND NOT EXISTS(SELECT 1 FROM fiod_cards k WHERE k.message=m.id)
+                    AND m.id NOT IN (
+                        SELECT e.target FROM drafts d
+                        CROSS JOIN events e ON e.chat=d.chat AND e.kind='message' AND e.revision=d.revision+1
+                        JOIN messages sent ON sent.id=e.target AND sent.body=d.body
+                        WHERE d.chat=?1 AND d.body<>'' AND d.state='accepted') AS own
+                FROM messages m WHERE m.chat=?1 AND m.deleted=0)
+            ORDER BY id DESC
+            """)?,
+        voice_chats: db.prepare("""
+            SELECT c.id, c.title, c.has_gap, c.revision
+            FROM chats c LEFT JOIN fiod_chats f ON f.chat=c.id
+            WHERE (?1=0 OR c.id=?1) AND c.restricted=0 AND NOT coalesce(f.locked OR f.removed, 0)
+            ORDER BY coalesce((SELECT v.id FROM messages v WHERE v.chat=c.id AND v.deleted=0 ORDER BY v.id DESC LIMIT 1), 0) DESC, c.id
+            """)?,
     }
     (id, sql)
 }

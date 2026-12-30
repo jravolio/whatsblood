@@ -93,6 +93,7 @@ pub fn Fio.heading(s: Fio) -> str {
         "block" => s.tr("Bloquear contato", "Block contact")
         "lock" => s.tr("Trancar conversa", "Lock chat")
         "export" => s.tr("Exportar conversa", "Export chat")
+        "voiceFile" | "voiceFileAll" => s.voice_file_label()
         "forward" => s.tr("Encaminhar para", "Forward to")
         "messageInfo" => s.tr("Dados da mensagem", "Message info")
         "language" => s.tr("Idioma do app", "App language")

@@ -20,6 +20,7 @@ pub shareable extern service Native {
     fn dock_icon(dark: u64) = "fio_ui_dock_icon";
     fn new_window(chat: u64) -> u64 = "fio_ui_new_window";
     fn export_file(name: [u8], data: [u8]) -> u64 = "fio_ui_export";
+    fn export_markdown(name: [u8], note: [u8], data: [u8]) -> u64 = "fio_ui_export_markdown";
     fn can_unlock() -> u64 = "fio_ui_can_unlock";
     fn authenticate(reason: [u8]) -> u64 = "fio_ui_authenticate";
     fn photos(mut out: [u8]) -> u64 = "fio_ui_photos";

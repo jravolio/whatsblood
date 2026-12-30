@@ -30,16 +30,17 @@ priv fn Fio.options_for(s: Fio) -> Vec<Choice> {
             Choice { group:true, ..item("locked", s.tr("Conversas trancadas", "Locked chats"), "lock") }
             item("blocked", s.tr("Contatos bloqueados", "Blocked contacts"), "nosign")
         ]
-        "chats" => [
+        "chats" => [c.clone() for c in [
             item("display", s.tr("Aparência", "Appearance"), "circle.lefthalf.filled")
             Choice { group:true, ..toggle("downloads", s.tr("Salvar em Downloads", "Save to Downloads"), "arrow.down.circle", p.downloads) }
             Choice { group:true, ..item("selectExport", s.tr("Exportar conversa", "Export chat"), "square.and.arrow.up") }
+            item("voiceFileAll", s.voice_file_label(), "text.quote")
             item("archiveAll", s.tr("Arquivar todas as conversas", "Archive all chats"), "archivebox")
             Choice { danger:true, ..item("clearAll",s.tr("Limpar todas as conversas", "Clear all chats"),"eraser") }
             Choice { danger:true, ..item("deleteAll",s.tr("Apagar todas as conversas", "Delete all chats"),"trash") }
             Choice { group:true, ..toggle("spelling", s.tr("Verificar ortografia", "Check spelling"), "textformat.abc", p.spell) }
             item("drafts", s.tr("Rascunhos", "Drafts"), "pencil.line")
-        ]
+        ] if c.key != "voiceFileAll" || s.has_voice()]
         "appearance" => [
             item("chatTheme", s.tr("Tema padrão das conversas", "Default chat theme"), "paintbrush")
             item("customLook", s.tr("Visual personalizado", "Custom look"), "slider.horizontal.3")
@@ -134,6 +135,7 @@ pub fn panel_page(s: Fio, mut v: ui.View<Msg>) {
             }
         }
         "export" => empty_tip(s,mut v,"square.and.arrow.up",s.tr("Preparando arquivo…","Preparing file…"),s.tr("${s.transcript.count} mensagens", "${s.transcript.count} messages"))
+        "voiceFile" | "voiceFileAll" => empty_tip(s,mut v,"text.quote",s.tr("Preparando arquivo…","Preparing file…"),s.voice_file_scope())
         "calls" => empty_tip(s,mut v,"phone",s.tr("Nenhuma ligação", "No calls"),s.tr("Chamadas de voz e vídeo precisam de uma conta conectada. Este arquivo local não possui um histórico de ligações.", "Voice and video calls require a connected account. This local archive has no call history."))
         "updates" => empty_tip(s,mut v,"circle.dashed",s.tr("Nenhuma atualização","No updates"),s.tr("Status e canais precisam de uma conta conectada. Esta versão usa somente conversas locais.", "Status and channels require a connected account. This version only uses local chats."))
         "ai" => empty_tip(s,mut v,"circle.hexagongrid","Meta AI",s.tr("O Meta AI precisa de uma conta conectada. Os agentes locais podem sugerir respostas na conversa. Nenhum dado sai deste Mac pelo WhatsBlood.", "Meta AI needs a connected account. Local agents can suggest replies in the conversation. WhatsBlood keeps your data on this Mac."))
@@ -198,6 +200,7 @@ priv fn contact_page(s: Fio, mut v: ui.View<Msg>) {
     if c.favorite { items.push(item("unfavorite",s.tr("Remover dos favoritos","Remove from favorites"),"heart.slash")) }
     else { items.push(item("favorite",s.tr("Adicionar aos favoritos","Add to favorites"),"heart")) }
     items.push(Choice { group:true, ..item("export",s.tr("Exportar conversa","Export chat"),"square.and.arrow.up") })
+    items.push(item("voiceFile",s.voice_file_label(),"text.quote"))
     items.push(item("lock",s.tr("Trancar conversa","Lock chat"),"lock"))
     if c.kind == "direct" {
         if c.blocked { items.push(item("unblock",s.tr("Desbloquear contato","Unblock contact"),"person.crop.circle.badge.checkmark")) }

@@ -1,10 +1,12 @@
 """Add-ons end to end: the real wblood launcher, host, CLI and engine on a temporary archive."""
+import contextlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -14,7 +16,7 @@ from harness import BUILD, ROOT, isolated, wait_until
 
 EXAMPLES = ROOT / 'examples/plugins'
 ONCE_READY = sys.platform != 'darwin' or (BUILD / 'WhatsBlood.app/Contents/MacOS/WhatsBlood').exists()
-EVERYTHING = ['status', 'chats', 'messages', 'search', 'pins', 'stars', 'media', 'changes', 'propose']
+EVERYTHING = ['status', 'chats', 'messages', 'search', 'pins', 'stars', 'media', 'changes', 'voice', 'propose']
 # Reports how each call went, so one add-on can try many things.
 TRY = '''
 from wblood_plugin import CallError
@@ -323,7 +325,8 @@ class Reading(Case):
                  ('search', dict(chat=2, since=1798070400, until=1798156800),
                   ['--chat', 2, '--since', 1798070400, '--until', 1798156800]),
                  ('pins', {}, []), ('stars', dict(limit=5), ['--limit', 5]), ('media', dict(chat=2), ['--chat', 2]),
-                 ('changes', dict(after=0), [])]
+                 ('changes', dict(after=0), []), ('voice', dict(chat=1), ['--chat', 1]),
+                 ('voice', {'global': True}, ['--global'])]
         found = self.go('return {"r": [run.call(m, **p) for m, p in json.loads(run.args[0])]}', EVERYTHING,
                         args=[json.dumps([c[:2] for c in calls])])['data']['r']
         for (method, _, args), result in zip(calls, found):
@@ -366,6 +369,32 @@ return dict(chats=r('chats', all=True), named=r('chats', query='marina', limit=1
         self.assertEqual(self.plugin('run', folder, 'stop', code=2)['error'], 'unknown_command')
         found = self.plugin('run', folder, 'go', '--allow', 'chats', '--chat', 1)
         self.assertEqual(found['data']['r'], ['not_granted'] * 3)
+
+    def test_voice_follows_its_own_grant_and_writes_nothing(self):
+        a = self.app
+        calls = [{'chat': 1}, {'chat': 2}, {'chat': 5}, {'global': True}, {}, {'global': False}, {'chat': 0},
+                 {'chat': -1}, {'chat': '1'}, {'chat': True}, {'global': 1}, {'chat': 1, 'global': True},
+                 {'chat': 1, 'global': False}, {'chat': 1, 'from': 'VOICE.md'}, {'global': True, 'markdown': True}]
+        code = ('return {"r": [attempt(run, "voice", **p) for p in json.loads(run.args[0])], '
+                '"other": attempt(run, "messages", chat=1)}')
+        def tried(*scope):
+            found = self.go(code, ['voice'], scope=scope, args=[json.dumps(calls)])['data']
+            self.assertEqual(found['other'], 'not_granted')
+            self.assertEqual(found['r'][4:], ['bad_args'] * 11)
+            return [r if isinstance(r, str) else (r['scope'], r.get('chat')) for r in found['r'][:4]]
+        with contextlib.closing(sqlite3.connect(a.db.as_uri() + '?mode=ro', uri=True)) as db:
+            # Changes whenever another connection commits, whichever table it wrote to.
+            version = lambda: db.execute('PRAGMA data_version').fetchone()
+            before = version()
+            self.assertEqual(tried('--chat', 1), [('chat', 1), 'out_of_scope', 'out_of_scope', 'out_of_scope'])
+            self.assertEqual(tried('--chat', 1, '--chat', 2), [('chat', 1), ('chat', 2), 'out_of_scope', 'out_of_scope'])
+            self.assertEqual(tried('--all-chats'), [('chat', 1), ('chat', 2), ('chat', 5), ('global', None)])
+            self.assertEqual(self.go('return {"r": attempt(run, "voice", chat=3)}', ['voice'])['data']['r'], 'restricted')
+            self.assertEqual(self.go('return {"r": attempt(run, "voice", chat=1)}', ['messages'])['data']['r'], 'not_granted')
+            self.assertEqual(self.go('return {}', ['voice'], scope=(), expected=2)['error'], 'scope_required')
+            self.assertEqual(version(), before)
+            a.req('incoming', chat=1, sender='Marina Costa', body='A write does show')
+            self.assertNotEqual(version(), before)
 
     def test_unsupported_calls_and_values(self):
         calls = [('send', dict(chat=1, body='x')), ('approve', dict(id=1)), ('drafts', {}), ('watch', {}),
@@ -619,6 +648,13 @@ class Failing(Case):
 
 
 class Sessions(Case):
+    def test_the_voice_example_in_the_guide_runs_for_both_scopes(self):
+        guide = (ROOT / 'docs/PLUGINS.md').read_text()
+        example = guide.split('## The format, for any language', 1)[1].split('```python\n', 1)[1].split('```', 1)[0]
+        for scope, args in [(['--chat', 2], ['--chat', 2]), (['--all-chats'], ['--global'])]:
+            profile = self.go(example, ['voice'], scope=scope)['data']
+            self.assertEqual(profile['markdown'], self.app.cli('voice', *args)['markdown'])
+
     def test_many_large_replies_without_reading_first(self):
         folder = self.write('''
 import json, sys

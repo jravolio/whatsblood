@@ -37,8 +37,9 @@ python3 tests/test_fiod.py    # drives build/fiod; FIOD=PATH picks another binar
 |---|---|
 | `server.blood` | the listeners, the single-threaded readiness loop, deadlines and limits |
 | `dispatch.blood` | one request line to one response line, and what agents may ask |
-| `store.blood` | every query and transaction; the only code that touches the archive |
+| `store.blood` | prepared queries, archive access and transactions |
 | `search.blood` | what a person typed to an FTS5 expression of literal words, and how titles compare |
+| `voice.blood`, `voice_text.blood` | read-only sampling, writing habits and the [VOICE.md export](../docs/VOICE.md) |
 | `wire.blood` | request and response shapes, error codes, field limits |
 | `sqlite.blood` | the embedded SQLite binding |
 
@@ -46,6 +47,7 @@ python3 tests/test_fiod.py    # drives build/fiod; FIOD=PATH picks another binar
 
 - Errors: `bad_request`, `too_large`, `timeout`, `unknown_op`, `forbidden`, `bad_query`, `bad_body`, `bad_agent`, `bad_sender`, `bad_key`, `key_conflict`, `store_changed`, `not_found`, `restricted`, `blocked`, `draft`, `chat_limit`, `pin_limit`, `not_editable`, `edit_expired`, `reply_gone`, `wrong_kind`, `event_cancelled`, `stale`, `not_pending`, `busy`, `storage`.
 - A write checks the chat first, then its fields, then the key, then the revision.
+- The [voice request](../docs/CONTRACT.md#voice) reads one snapshot. It uses the message event at the next revision to identify an accepted draft. The partial index `fiod_message_revision` makes that lookup local to a chat and revision. A different message with the same text still counts.
 - `send` and `incoming` bodies share the 4000-byte limit. `incoming` ignores `revision`.
 - `limit` over 100 means 100. `drafts` returns the newest ones that fit, oldest first.
 - Searching a restricted chat by id finds nothing; an unknown chat is `not_found`.

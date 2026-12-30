@@ -68,3 +68,12 @@ Open **Settings › Appearance › Custom look** to try [Slate](../CUSTOMIZATION
 | [![Original inbox in dark mode](inbox-dark.png)](inbox-dark.png) | [![Slate inbox in dark mode](slate-dark.png)](slate-dark.png) |
 
 Use the Custom look panel to find `theme.json` or switch back and keep a copy of your edits. [Light](custom-look-light.png) · [Dark](custom-look-dark.png)
+
+## Export your writing style
+
+Choose **Export writing style** in the chat menu for one conversation or in **Settings › Chats** for patterns you use across chats. The [writing style guide](../VOICE.md) explains how to keep your own rules when you refresh a profile.
+
+| One chat | All chats |
+|---|---|
+| [![Chat menu in light mode](voice-chat-light.png)](voice-chat-light.png) | [![Chats settings in light mode](voice-chats-light.png)](voice-chats-light.png) |
+| [![Chat menu in dark mode](voice-chat-dark.png)](voice-chat-dark.png) | [![Chats settings in dark mode](voice-chats-dark.png)](voice-chats-dark.png) |

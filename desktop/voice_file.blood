@@ -1,0 +1,92 @@
+/// Exports how the person writes, in one chat or in all of them, as a VOICE.md. The engine measures.
+/// This asks for the scope that was chosen, checks that the answer is about it, and offers one file.
+namespace desktop
+
+pub struct VoiceFile {
+    gen: u64 = 0
+    /// Neither set means no file is being prepared.
+    chat: u64 = 0
+    everywhere: bool = false
+    revision: u64 = 0
+    store: str = ""
+    /// The last event seen before asking.
+    seq: u64 = 0
+    data: str = ""
+}
+
+/// The page shown while the file is prepared.
+pub fn Panel.voice_file(p: Panel) -> bool { p.name == "voiceFile" || p.name == "voiceFileAll" }
+
+pub fn Fio.voice_file_label(s: Fio) -> str { s.tr("Exportar estilo de escrita", "Export writing style") }
+
+pub fn Fio.voice_file_scope(s: Fio) -> str {
+    if s.menu.name == "voiceFileAll" { s.tr("Só com mensagens que você enviou, em todas as conversas.", "Only from messages you sent, across all your chats.") }
+    else { s.tr("Só com mensagens que você enviou nesta conversa.", "Only from messages you sent in this chat.") }
+}
+
+/// Some chat can be read, so there may be something to measure.
+pub fn Fio.has_voice(s: Fio) -> bool {
+    for c in s.chats { if !c.restricted { return true } }
+    false
+}
+
+/// The menu already names the chat. A missing one is refused, never taken to mean all of them.
+pub fn Fio.start_voice_file(mut s: Fio, everywhere: bool) {
+    if everywhere { s.menu.chat = 0; s.menu.revision = 0 }
+    let (chat, revision) = (s.menu.chat, s.menu.revision)
+    if !everywhere {
+        let restricted = if s.chat(chat) is .Some(c) { c.restricted } else { s.failure("not_found"); return }
+        if restricted { s.failure("restricted"); return }
+    }
+    let store = s.store_id()
+    if store.is_empty() { s.failure("offline"); return }
+    let gen = s.voice_file.gen + 1
+    s.voice_file = VoiceFile { gen, chat, everywhere, revision, store: move store, seq: s.seq }
+    s.ask(.VoiceFile { gen }, WireRequest { op: "voice", chat, all: everywhere, store: s.voice_file.store.clone() })
+}
+
+priv fn Fio.drop_voice_file(mut s: Fio, code: str) {
+    s.voice_file = VoiceFile { gen: s.voice_file.gen + 1 }
+    s.failure(code)
+}
+
+pub fn Fio.take_voice_file(mut s: Fio, gen: u64, r: WireResult) {
+    if s.voice_file.gen != gen || !s.menu.voice_file() { return }
+    if !r.ok { s.drop_voice_file(r.error); return }
+    let f = s.voice_file
+    let about = if f.everywhere { r.scope == "global" && r.chat == 0 } else { r.scope == "chat" && r.chat == f.chat }
+    if !about || r.markdown.is_empty() { s.drop_voice_file("bad_response"); return }
+    if !f.everywhere && r.revision != f.revision { s.drop_voice_file("stale"); return }
+    s.voice_file.data = r.markdown.clone()
+    // A chat may have been locked since the engine measured it.
+    s.ask(.VoiceFileCheck { gen }, WireRequest { op: "changes", store: s.voice_file.store.clone(), after: s.voice_file.seq, limit: PAGE })
+}
+
+pub fn Fio.offer_voice_file(mut s: Fio, gen: u64, r: WireResult) {
+    if s.voice_file.gen != gen || !s.menu.voice_file() { return }
+    if !r.ok { s.drop_voice_file(r.error); return }
+    if r.store != s.voice_file.store { s.drop_voice_file("store_changed"); return }
+    // A full page may hide more.
+    let stale = r.events.len() >= PAGE
+    for e in r.events {
+        let hidden = e.target == ERASED_EVENT || e.target == ACCESS_EVENT
+        if s.voice_file.everywhere { if hidden { stale = true } }
+        else if e.chat == s.voice_file.chat && (hidden || e.revision > s.voice_file.revision) { stale = true }
+    }
+    if stale { s.drop_voice_file(if s.voice_file.everywhere { "voice_stale" } else { "stale" }); return }
+    let f = std.mem.replace(mut s.voice_file, VoiceFile { gen: gen + 1 })
+    s.menu = std.mem.replace(mut s.menu, Panel {}).previous()
+    // The number, as in the file. Other people choose the names.
+    let name = if f.everywhere { "VOICE.md" } else { "VOICE-chat-${f.chat}.md" }
+    let note = s.tr("Para manter as regras que você escreveu em um arquivo anterior, salve com outro nome.", "To keep rules you wrote in an earlier file, save this one under a new name.")
+    s.acts.push(.ExportVoice { name, note, data: f.data.clone() })
+}
+
+/// `chat` went out of sight or lost messages, so what was measured from it goes too.
+pub fn Fio.retire_voice_file(mut s: Fio, chat: u64) {
+    let f = s.voice_file
+    if !f.everywhere && (f.chat == 0 || f.chat != chat) { return }
+    let (all, showing) = (f.everywhere, s.menu.voice_file())
+    s.voice_file = VoiceFile { gen: f.gen + 1 }
+    if showing { s.failure(if all { "voice_stale" } else { "stale" }) }
+}

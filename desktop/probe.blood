@@ -956,6 +956,10 @@ pub fn probe(o: Options, mut g: Stage, pipes: Pipes) -> u8 needs { ui.WindowHost
         notices(mut p,mut g,pipes)
     } else if ready && o.scene == "storage" {
         storage_pages(mut p,mut g,pipes)
+    } else if ready && o.scene == "voiceFile" {
+        voice_files(mut p,mut g,pipes)
+    } else if ready && (o.scene == "voiceFileLate" || o.scene == "voiceFileLateAll") {
+        voice_file_refused(mut p,mut g,pipes,o.scene == "voiceFileLateAll")
     } else if ready && (o.scene == "sweep" || o.scene == "sweepLost") {
         sweeping_all(mut p,mut g,pipes,o.scene == "sweepLost")
     } else if ready {

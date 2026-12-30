@@ -6,7 +6,7 @@ namespace fiod
 pub enum Surface { App, Agent }
 
 @derive(Copy, Eq)
-enum Op { Status, Chats, Messages, Search, Changes, Draft, Proposal, Drafts, Dismiss, Approve, Send, Incoming, Read, Resume, Compose, Remember, Manage, Create, Attach, Stars, Media, Directory, Pins, PinnedMessages, StarredMessages, SharedMedia, CreatePoll, CreateEvent, PreviewAll, ManageAll }
+enum Op { Status, Chats, Messages, Search, Changes, Draft, Proposal, Drafts, Dismiss, Approve, Send, Incoming, Read, Resume, Compose, Remember, Manage, Create, Attach, Stars, Media, Directory, Pins, PinnedMessages, StarredMessages, SharedMedia, CreatePoll, CreateEvent, PreviewAll, ManageAll, Voice }
 
 priv fn op_named(name: str) -> Option<Op> {
     match name {
@@ -40,6 +40,7 @@ priv fn op_named(name: str) -> Option<Op> {
         "createEvent" => .Some(.CreateEvent),
         "previewAll" => .Some(.PreviewAll),
         "manageAll" => .Some(.ManageAll),
+        "voice" => .Some(.Voice),
         _ => .None,
     }
 }
@@ -47,7 +48,7 @@ priv fn op_named(name: str) -> Option<Op> {
 /// What an agent may do: look, propose, and look up what it proposed. Written as a list to extend on purpose, so a new
 /// operation starts out closed to agents.
 priv fn agent_may(op: Op) -> bool {
-    op is .Status | .Chats | .Messages | .Search | .Changes | .Draft | .Proposal | .PinnedMessages | .StarredMessages | .SharedMedia
+    op is .Status | .Chats | .Messages | .Search | .Changes | .Draft | .Proposal | .PinnedMessages | .StarredMessages | .SharedMedia | .Voice
 }
 
 /// The response line that refuses a request.
@@ -71,6 +72,7 @@ priv fn run(s: Store, surface: Surface, op: Op, r: Request, now: u64) -> str nee
             std.json.encode(s.around(surface, r.chat, r.bounds(), r.neighbours())?)
         },
         .Search => std.json.encode(s.search(surface, r)?),
+        .Voice => std.json.encode(s.voice(surface, r.store, r.chat, r.all)?),
         .Changes => std.json.encode(s.changes(surface, r.store, r.after, r.rows())?),
         .Draft => std.json.encode(s.propose(surface, r.chat, r.agent, r.body, r.revision, r.key)?),
         .Proposal => std.json.encode(s.proposal(surface, r.agent, r.key)?),

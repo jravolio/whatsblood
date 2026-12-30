@@ -55,6 +55,7 @@ Each run needs its own grants. WhatsBlood does not remember them.
 | `search` | `search` |
 | `pins`, `stars`, `media` | The call with the same name |
 | `changes` | `changes` |
+| `voice` | `voice`. How the person writes, with words they repeat. Does not include `messages` |
 | `propose` | `propose` and `proposal`. Suggests a reply for a person to review, and reads back its own suggestions |
 
 No permission sends, approves or dismisses anything, marks a chat read, or reads the person's unfinished text. Locked, deleted and restricted chats stay hidden as they are in the [CLI](../cli/README.md).
@@ -164,10 +165,19 @@ The add-on starts in its own folder. It reads one JSON object per line from stdi
 | `search` | `query`, `chat`, `since`, `until`, `before`, `limit` | Same as the CLI |
 | `pins`, `stars`, `media` | `chat`, `before`, `limit` | Same as the CLI |
 | `changes` | `after`, `limit` | Same as the CLI, with only events in the chosen chats. Keep `seq` even if `events` is empty |
+| `voice` | Either `chat`, or `global` as `true` | Same as the CLI, including `markdown` |
 | `propose` | `chat`, `revision`, `key`, `body`, all required | `id` of the proposal |
 | `proposal` | `key` | `chat`, `body`, `revision`, `state` and the rest, as in the CLI |
 
 The CLI guide lists the [returned fields](../cli/README.md#returned-fields) and limits. With `--chat`, every call that takes `chat` must name one of the chosen chats.
+
+`voice` returns the [writing profile](VOICE.md) for one chat or a global profile with `--all-chats`. The add-on API never passes a file to this method. Give the command the `voice` permission, then choose the scope in its handler. Python reserves `global`, so pass it in a dictionary.
+
+```python
+if run.chats is None:
+    return run.call('voice', **{'global': True})
+return run.call('voice', chat=run.chat())
+```
 
 A call can be refused with `not_granted`, `out_of_scope`, `unknown_method`, `bad_args` or `limit_reached`, or with an error from the CLI or engine such as `stale`, `restricted`, `not_found` or `engine_unavailable`.
 

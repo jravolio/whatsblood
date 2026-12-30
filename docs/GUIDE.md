@@ -109,7 +109,7 @@ For these features, [build from source](#build-and-verify) or use a kit from the
 
 Choose **Settings › Appearance › Custom look › Use Slate and show in Finder**. Edit `theme.json` in a text editor. Saving applies the new layout to open windows. A bad edit keeps the last working look until you fix it or restart. The [appearance guide](CUSTOMIZATION.md) includes five layouts and the exact settings for type, color and spacing. Per-chat bubble and wallpaper choices still apply.
 
-[Local add-ons](PLUGINS.md) can read chats and suggest replies through `wblood`. They run under your account. Review the code first.
+For help drafting replies, [export a writing profile](VOICE.md) or [build a local add-on](PLUGINS.md). Add-ons run under your account. Review the code first.
 
 ## What stays on disk
 
