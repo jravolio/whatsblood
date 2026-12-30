@@ -8,7 +8,7 @@ The [build and test commands](../CONTRIBUTING.md#test-a-change) exercise the fol
 |---|---|
 | [Add-ons](../qa/test_plugins.py) | The launcher runs examples and a newly created add-on. Tests check grants, scope, retries, proposal review and process cleanup. |
 | [Kit contents](../qa/test_kit_files.py) | Copies the listed files and checks that nothing else ships and that links between the guides work. |
-| [Unpacked kits](../qa/kit_addons.py) | Both packers run the documented commands from a different directory and check that the kit remains unchanged. |
+| [Unpacked kits](../qa/kit_addons.py) | Both packers run the guide’s commands inside the unpacked kit, create and run a new add-on from another folder, and check that the kit remains unchanged. |
 
 ## WhatsBlood 0.3.0
 

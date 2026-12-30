@@ -65,7 +65,7 @@ A finished run prints one JSON line with `ok`, `plugin`, `command`, `data` from 
 
 An error is one JSON line on stderr with `error`, and `detail` where there is more to say. It can include `log`, the end of what the add-on printed, and `proposals`. Check `proposals` even after a failure:
 
-- `proposed` means the reply was saved.
+- `proposed` means the reply was saved. Retrying a key can return an earlier proposal. Use `proposal` to check whether it is still pending.
 - `unconfirmed` means the run was cut off and the reply may or may not have been saved. Look it up with `./wblood proposal --agent AGENT --key KEY`, using both values from the error.
 
 | Exit code | Meaning |
@@ -74,7 +74,7 @@ An error is one JSON line on stderr with `error`, and `detail` where there is mo
 | 1 | The add-on stopped with its own error, or passed on a refusal such as `stale` |
 | 2 | Bad input: arguments, `plugin.json`, grants or `plugins.json` |
 | 3 | The add-on crashed, ran too long or broke the format, or the engine could not be reached |
-| 130, 143 | You stopped it |
+| 129, 130, 143 | The run stopped on hangup, interrupt or termination |
 
 ## Write your own
 
@@ -141,7 +141,7 @@ The add-on starts in its own folder. It reads one JSON object per line from stdi
    {"type":"start","api":1,"plugin":"unread","command":"show","args":[],"permissions":["chats"],"chats":[1]}
    ```
 
-2. The add-on can make calls. Each gets one reply with the same `id`, in order.
+2. The add-on can make calls. Each gets one reply with the same `id`, in order. Read every reply before finishing. If the add-on exits with unanswered calls, the run can fail after saving some proposals.
 
    ```json
    {"type":"call","id":1,"method":"messages","params":{"chat":1,"limit":2}}

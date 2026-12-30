@@ -10,6 +10,7 @@ API = 1
 PERMISSIONS = ('status', 'chats', 'messages', 'search', 'pins', 'stars', 'media', 'changes', 'propose')
 MANIFEST_BYTES = 65536
 NAME = re.compile(r'[a-z0-9]+(-[a-z0-9]+)*')
+NAME_RULE = 'up to 40 lowercase letters, digits and single hyphens'
 RUNTIME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}')
 VERSION = re.compile(r'[0-9A-Za-z][0-9A-Za-z.+-]{0,31}')
 FIELDS = {'api', 'id', 'name', 'version', 'description', 'runtime', 'entry', 'commands'}
@@ -86,13 +87,17 @@ def object_of(value, allowed, where):
     return value
 
 
+def valid_name(value):
+    return isinstance(value, str) and len(value) <= 40 and NAME.fullmatch(value) is not None
+
+
 def read_commands(value):
     if not isinstance(value, dict) or not 1 <= len(value) <= 32:
         raise bad('commands must be an object with 1 to 32 commands')
     commands = {}
     for name, given in value.items():
-        if not NAME.fullmatch(name) or len(name) > 40:
-            raise bad('a command name must be up to 40 lowercase letters, digits and single hyphens')
+        if not valid_name(name):
+            raise bad('a command name must be ' + NAME_RULE)
         where = 'commands.%s' % name
         given = object_of(given, {'description', 'usage', 'permissions'}, where)
         asked = given.get('permissions')
@@ -117,8 +122,8 @@ class Plugin:
         if type(data.get('api')) is not int or data['api'] != API:
             raise Refusal('unsupported_api', 'this WhatsBlood runs add-ons with "api": %d' % API)
         self.id = data.get('id')
-        if not isinstance(self.id, str) or not NAME.fullmatch(self.id) or len(self.id) > 40:
-            raise bad('id must be up to 40 lowercase letters, digits and single hyphens')
+        if not valid_name(self.id):
+            raise bad('id must be ' + NAME_RULE)
         self.name = line(data, 'name', 60)
         self.description = line(data, 'description', 300)
         self.version = data.get('version')
@@ -176,5 +181,7 @@ class Plugin:
 
     def describe(self):
         require_utf8(self.folder)
+        for path in self.argv:
+            require_utf8(path)
         return dict(id=self.id, name=self.name, version=self.version, description=self.description,
                     path=str(self.folder), run=self.argv, commands=self.commands)

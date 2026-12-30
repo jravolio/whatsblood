@@ -186,10 +186,11 @@ class Discovery(Case):
         os.mkfifo(folder / 'pipe')
         for error, change in cases:
             with self.subTest(change=change):
-                self.write(**change) if 'id' not in change and 'name' not in change else None
                 if 'id' in change or 'name' in change:
                     data = json.loads((self.write() / 'plugin.json').read_text())
                     (folder / 'plugin.json').write_text(json.dumps(dict(data, **change)))
+                else:
+                    self.write(**change)
                 self.assertEqual(self.plugin('check', folder, code=2)['error'], error)
         for raw in (b'{"api":1,"api":1}', b'[]', b'[' * 60000, b'\xff', b' ' * 70000, b'{"api":NaN}', b'{"x":"\\ud800"}'):
             with self.subTest(raw=raw[:20]):
@@ -218,6 +219,29 @@ class Discovery(Case):
         self.assertEqual(self.plugin('run', folder, 'go')['data'], {})
         self.assertEqual(self.plugin('list')['plugins'], [])
 
+    @unittest.skipIf(sys.platform == 'darwin', 'Mac file names are always UTF-8')
+    def test_an_entry_link_with_a_non_utf8_target_does_not_break_the_list(self):
+        folder = self.write('return {}')
+        self.plugin('add', folder)
+        other = self.plugin('add', self.write(name='second'))['plugin']
+        entry = folder / 'main.py'
+        target = entry.rename(folder / os.fsdecode(b'caf\xe9.py'))
+        entry.symlink_to(target.name)
+
+        for command in ('check', 'add'):
+            self.assertEqual(self.plugin(command, folder, code=2)['error'], 'bad_args')
+        broken, healthy = self.plugin('list')['plugins']
+        self.assertEqual((broken['id'], broken['problem']['error']), ('probe', 'bad_args'))
+        self.assertEqual(healthy, other)
+
+    def test_an_explicit_id_must_be_valid_before_creating_a_folder(self):
+        destination = self.app.home / 'valid-name'
+        for value in ('', 'a' * 41, 'two--parts'):
+            with self.subTest(value=value):
+                self.assertEqual(self.plugin('new', destination, '--id', value, code=2)['error'], 'bad_args')
+                self.assertFalse(destination.exists())
+        self.assertEqual(self.plugin('new', destination, '--id', 'a' * 40)['plugin']['id'], 'a' * 40)
+
     def test_help_arguments_and_a_missing_sdk(self):
         shown = subprocess.run([ROOT / 'wblood', 'plugin', '--help'], env=self.app.env, capture_output=True, text=True)
         self.assertEqual((shown.returncode, shown.stderr), (0, ''))
@@ -239,6 +263,24 @@ class Discovery(Case):
 
 
 class Reading(Case):
+    def test_questions_after_links_keep_their_punctuation(self):
+        question = 'Can you review https://example.com/file?'
+        query = 'Search https://example.com/find?q=one.'
+        for body in (question, query):
+            self.assertTrue(self.app.req('incoming', chat=1, sender='Rui', body=body)['ok'])
+        found = self.plugin('run', EXAMPLES / 'catch-up', 'brief', '--allow', 'messages', '--chat', 1, '--', 2)
+        self.assertEqual([m['body'] for m in found['data']['questions']], [question])
+        self.assertIn('? Rui: ' + question, found['text'])
+        self.assertEqual([m['url'] for m in found['data']['links']],
+                         ['https://example.com/file', 'https://example.com/find?q=one'])
+
+    def test_links_keep_balanced_parentheses(self):
+        url = 'https://example.com/A_(name)'
+        self.assertTrue(self.app.req('incoming', chat=1, sender='Rui',
+                                     body='See %s. (And https://example.com/map).' % url)['ok'])
+        data = self.plugin('run', EXAMPLES / 'catch-up', 'brief', '--allow', 'messages', '--chat', 1, '--', 1)['data']
+        self.assertEqual([m['url'] for m in data['links']], [url, 'https://example.com/map'])
+
     def test_catch_up_agrees_with_the_cli_and_changes_nothing(self):
         a = self.app
         before = a.sql('SELECT id,unread FROM chats ORDER BY id')
@@ -335,6 +377,13 @@ return dict(chats=r('chats', all=True), named=r('chats', query='marina', limit=1
                         args=[json.dumps(calls)])['data']['r']
         self.assertEqual(found, ['unknown_method'] * 4 + ['bad_args'] * 9)
 
+    def test_the_call_budget_counts_refused_calls(self):
+        result = self.go('''
+replies = [attempt(run, 'missing') for _ in range(1001)]
+return {'ordinary': replies.count('unknown_method'), 'last': replies[-1]}
+''')
+        self.assertEqual(result['data'], {'ordinary': 1000, 'last': 'limit_reached'})
+
     def test_the_add_on_is_not_told_about_the_app(self):
         env = dict(self.app.env, FIO_SECRET='no', PYTHONSTARTUP='/x', API_TOKEN='no')
         folder = self.write('import os\nreturn {"env": dict(os.environ), "cwd": os.getcwd(), "args": run.args}')
@@ -346,6 +395,41 @@ return dict(chats=r('chats', all=True), named=r('chats', query='marina', limit=1
 
 
 class Proposing(Case):
+    def test_exiting_with_unanswered_calls_never_reports_success(self):
+        folder = self.write('''
+import json, os, sys
+sys.stdin.readline()
+for i in range(3):
+    params = dict(chat=2, revision=1, key='k%d' % i, body='For review')
+    print(json.dumps(dict(type='call', id=i, method='propose', params=params)))
+print(json.dumps(dict(type='result', data={})), flush=True)
+os._exit(0)
+''', helper=False, permissions=['propose'])
+        found = self.plugin('run', folder, 'go', '--allow', 'propose', '--chat', 2, code=3)
+        self.assertEqual(found['error'], 'bad_plugin_output')
+        self.assertEqual([p['id'] for p in found.get('proposals', [])],
+                         [i for i, in self.app.sql('SELECT id FROM drafts ORDER BY id')])
+
+    def test_dismissed_proposal_is_not_announced_as_waiting_on_retry(self):
+        args = ['run', EXAMPLES / 'away-note', 'propose', '--allow', 'messages,propose', '--chat', 2]
+        first = self.plugin(*args)['data']
+        self.assertTrue(self.app.req('dismiss', id=first['id'])['ok'])
+        p = self.start('plugin', *args, '--text')
+        text, err = p.communicate(timeout=30)
+        self.assertEqual((p.returncode, err), (0, ''))
+        self.assertIn('Proposal %d is dismissed.' % first['id'], text)
+        self.assertNotIn('Proposed for review', text)
+
+    def test_a_proposal_key_grants_no_access_to_another_chat(self):
+        revision = self.app.cli('messages', '--chat', 2, '--limit', 1)['revision']
+        saved = self.go("return run.call('propose', chat=2, revision=%d, key='same', body='For chat 2')" % revision,
+                        ['propose'], scope=['--chat', 2])
+        lookup = "return {'reply': attempt(run, 'proposal', key='same')}"
+        refused = self.go(lookup, ['propose'], scope=['--chat', 1])
+        self.assertEqual(refused['data'], {'reply': 'out_of_scope'})
+        allowed = self.go(lookup, ['propose'], scope=['--chat', 2])
+        self.assertEqual(allowed['data']['reply']['id'], saved['data']['id'])
+
     def test_away_note_can_answer_again_after_the_chat_changes(self):
         a = self.app
         args = ['run', EXAMPLES / 'away-note', 'propose', '--allow', 'messages,propose', '--chat', 2]
@@ -477,7 +561,7 @@ class Failing(Case):
                 found = self.raw(code)
                 self.assertEqual((found['error'], found['detail']), ('plugin_failed', 'it ended with ' + detail))
         folder = self.write('#!/no/such/program\n', helper=False, runtime=None)
-        (folder / 'main.py').chmod(0o700) if (folder / 'main.py').exists() else None
+        (folder / 'main.py').chmod(0o700)
         self.assertEqual(self.plugin('run', folder, 'go', code=3)['error'], 'plugin_failed')
         found = self.go('raise PluginError("too_early", "Come back later.")', expected=1)
         self.assertEqual((found['error'], found['detail']), ('too_early', 'Come back later.'))
@@ -498,8 +582,25 @@ class Failing(Case):
         self.assertLess(time.monotonic() - started, 5)
         self.assert_gone(found['data']['pid'])
 
+    def test_a_run_started_with_hangup_ignored_survives_it(self):
+        ready = self.app.home / 'ready'
+        folder = self.write('import os, time\nopen(run.args[0], "w").close()\n'
+                            'while not os.path.exists(run.args[1]): time.sleep(0.01)\nreturn {}')
+        done = self.app.home / 'done'
+        p = subprocess.Popen(['/bin/sh', '-c', 'trap "" HUP; exec "$@"', 'sh', ROOT / 'wblood',
+                              'plugin', 'run', folder, 'go', '--', ready, done],
+                             env=self.app.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            wait_until(ready.exists)
+            p.send_signal(signal.SIGHUP)
+        finally:
+            done.touch()
+            out, err = p.communicate(timeout=15)
+        self.assertEqual((p.returncode, err), (0, ''))
+        self.assertTrue(json.loads(out)['ok'])
+
     def test_stopping_wblood_stops_the_add_on(self):
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
             with self.subTest(signum=signum):
                 pids = self.app.home / ('pid%d' % signum)
                 folder = self.write('import os, time\nopen(run.args[0], "w").write("%d\\n" % os.getpid())\ntime.sleep(300)')
@@ -566,6 +667,7 @@ print(json.dumps(dict(type='result', data=dict(ids=[s['id'] for s in seen]))))
             # Added ids live beside the archive and leave it alone.
             self.wblood('--once', 'plugin', 'add', EXAMPLES / 'catch-up', env=env)
             found = self.wblood('--once', 'plugin', 'run', 'catch-up', 'waiting', '--allow', 'chats', '--all-chats', env=env)
+            self.assertGreater(found['data']['total'], 0)
             self.assertEqual(self.wblood('--once', 'status', env=env)['seq'], 1)
         finally:
             wait_until(lambda: not list(a.home.glob('once.ipc*')), timeout=15, fail='the one-shot engine kept running')

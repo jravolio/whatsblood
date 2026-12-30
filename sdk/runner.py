@@ -249,6 +249,8 @@ class Session:
         except BlockingIOError:
             pass
         except BrokenPipeError:
+            if self.broker.calls:
+                raise BadOutput('it stopped reading before its calls were answered')
             self.outbox.clear()
 
     def take(self, exited=False):
@@ -268,8 +270,9 @@ class Session:
             raise BadOutput('stdout must hold one JSON message per line: %s' % e)
         kind = message.get('type') if isinstance(message, dict) else None
         if kind == 'call':
-            if not exited:
-                self.outbox += encoded(self.reply(message))
+            if exited:
+                raise BadOutput('it exited before its calls were answered')
+            self.outbox += encoded(self.reply(message))
         elif kind == 'result':
             if set(message) - {'type', 'data', 'text'} or not isinstance(message.get('data'), dict) \
                     or not isinstance(message.get('text', ''), str):
@@ -304,6 +307,8 @@ class Session:
                     self.p.stdin.close()
                     deadline = min(deadline, time.monotonic() + GRACE)
             if self.p.poll() is not None:
+                if self.outbox and self.broker.calls:
+                    raise BadOutput('it exited before its calls were answered')
                 break
             left = deadline - time.monotonic()
             if left <= 0:

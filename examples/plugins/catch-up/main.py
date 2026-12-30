@@ -24,6 +24,20 @@ def pick(message):
     return {name: message[name] for name in ('id', 'sender', 'sent_at', 'body')}
 
 
+def split_link(match):
+    """Keep query strings and balanced parentheses, but return sentence punctuation to the text."""
+    raw = match.group()
+    extra = raw.count(')') - raw.count('(')
+    end = len(raw)
+    while end:
+        if raw[end - 1] == ')' and extra > 0:
+            extra -= 1
+        elif raw[end - 1] not in '.,;:!?':
+            break
+        end -= 1
+    return raw[:end], raw[end:]
+
+
 @plugin.command('waiting')
 def waiting(run):
     count = count_from(run, 10)
@@ -46,9 +60,9 @@ def brief(run):
     messages = page['messages']
     mine = [i for i, m in enumerate(messages) if m['mine']]
     new = messages[mine[-1] + 1:] if mine else messages
-    questions = [pick(m) for m in new if not m.get('file') and '?' in LINK.sub('', m['body'])]
-    links = [{'id': m['id'], 'url': url.rstrip('.,;:!?)')} for m in messages
-             for url in LINK.findall(m['body'] + ' ' + m.get('caption', ''))]
+    questions = [pick(m) for m in new if not m.get('file') and '?' in LINK.sub(lambda hit: split_link(hit)[1], m['body'])]
+    links = [{'id': m['id'], 'url': split_link(hit)[0]} for m in messages
+             for hit in LINK.finditer(m['body'] + ' ' + m.get('caption', ''))]
     files = [{'id': m['id'], 'sender': m['sender'], 'name': m['body']} for m in messages if m.get('file')]
     data = {
         'chat': run.chat(), 'revision': page['revision'], 'read': len(messages),

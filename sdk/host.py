@@ -18,7 +18,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'sdk'))
 
-from manifest import API, PERMISSIONS, NAME, Plugin, Refusal, require_utf8, strict_json  # noqa: E402
+from manifest import API, NAME_RULE, PERMISSIONS, Plugin, Refusal, require_utf8, strict_json, valid_name  # noqa: E402
 from runner import Interrupted, printable, run  # noqa: E402
 
 REGISTRY = 'plugins.json'
@@ -92,7 +92,7 @@ def read_registry(folder):
         plugins = saved['plugins']
         if type(saved['version']) is not int or saved['version'] != 1 or len(raw) > REGISTRY_BYTES:
             raise ValueError
-        if not all(NAME.fullmatch(k) and isinstance(v, str) and v.startswith('/') for k, v in plugins.items()):
+        if not all(valid_name(k) and isinstance(v, str) and v.startswith('/') for k, v in plugins.items()):
             raise ValueError
         return plugins
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -174,9 +174,11 @@ def new_plugin(options):
     except (OSError, RuntimeError):
         raise Refusal('cannot_write', 'the folder path cannot be followed')
     require_utf8(resolved)
-    name = options.id or re.sub(r'[^a-z0-9]+', '-', resolved.name.lower()).strip('-')
-    if not NAME.fullmatch(name) or len(name) > 40:
-        raise Refusal('bad_args', 'choose --id with up to 40 lowercase letters, digits and single hyphens')
+    name = options.id
+    if name is None:
+        name = re.sub(r'[^a-z0-9]+', '-', resolved.name.lower()).strip('-')
+    if not valid_name(name):
+        raise Refusal('bad_args', 'choose --id with ' + NAME_RULE)
     template = ROOT / 'sdk/template'
     data = json.loads((template / 'plugin.json').read_text())
     data.update(id=name, name=name.replace('-', ' ').capitalize())
@@ -276,7 +278,7 @@ def parser():
 def as_text(found):
     lines = [found.get('text') or json.dumps(found.get('data', found), ensure_ascii=False, indent=2)]
     for p in found.get('proposals', []):
-        said = 'Proposed for review' if p['state'] == 'proposed' else 'Unconfirmed, and may be waiting for review,'
+        said = 'Saved as proposal %d' % p['id'] if p['state'] == 'proposed' else 'Unconfirmed, and may be waiting for review,'
         lines.append('%s in chat %d, revision %d, key %s.' % (said, p['chat'], p['revision'], p['key']))
     return printable('\n'.join(lines)).rstrip('\n') + '\n'
 
@@ -289,7 +291,8 @@ def stop(signum, frame):
 
 def main(argv):
     for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(name, stop)
+        if signal.getsignal(name) != signal.SIG_IGN:
+            signal.signal(name, stop)
     once, given = argv[0] == 'once', argv[1:]
     cut = given.index('--') if '--' in given else len(given)
     try:
