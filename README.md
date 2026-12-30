@@ -35,6 +35,8 @@ An agent can look up a voice note and suggest a reply while you keep typing. It 
 
 The app is signed ad hoc and has no Apple notarization. Gatekeeper may block it. [Build from source](docs/GUIDE.md#build-and-verify) or see the [release notes and checksums](https://github.com/jravolio/whatsblood/releases/latest).
 
+**Updating from 0.3.0 or earlier?** Copy out any edits or drafts you want to keep, then quit the app and stop any headless session. Version 0.4.0 starts with a fresh sample archive. Your [previous archive stays on disk](docs/GUIDE.md#what-stays-on-disk) and its contents won’t appear in the new app.
+
 ## Homebrew
 
 For the **Mac app and CLI** together, use [Homebrew](https://brew.sh/) instead of the disk image. This puts `wblood` on your PATH for agents.
@@ -53,9 +55,9 @@ brew install jravolio/tap/wblood
 
 ## Make it yours
 
-These features are available in [builds from source](docs/GUIDE.md#build-and-verify) and kits made from this checkout. The 0.3.0 downloads and Homebrew packages predate them.
+These features need WhatsBlood 0.4.0 or later. The [disk image](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood.dmg) covers custom looks and writing style exports from the Mac menus. For add-ons and `wblood voice`, unpack the full [Mac kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-macOS-arm64.zip) or [Linux kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-CLI-linux-x86_64.tar.gz) and run `./wblood` from its folder. With Homebrew, [check your copy](docs/PLUGINS.md#what-you-need) first.
 
-- **Writing style.** Export a [VOICE.md](docs/VOICE.md) for all chats or just one. Keep your own rules and refresh the measurements with `--from`.
+- **Writing style.** Export a [VOICE.md](docs/VOICE.md) for all chats or just one. Keep your own rules and refresh the measurements with `wblood voice --from`.
 - **Add-ons.** Run a [local add-on](docs/PLUGINS.md) or start one with `./wblood plugin new ~/my-add-on`. The SDK includes a Python helper and a JSON Lines protocol for other languages. Only run code you trust.
 - **Appearance.** Open **Settings › Appearance › Custom look** to try [Slate](docs/CUSTOMIZATION.md). Edit the file to change fonts, colors, spacing and the position of the chat list. Save to see changes immediately.
 
