@@ -49,6 +49,9 @@ pub struct Stage {
     /// Only the settings probes use a real preferences file in an offscreen run.
     prefs_probe: bool = false
     face_token: u64 = 0
+    /// The person's own look, the last one that could be used, and which version of the file it came from.
+    custom: Custom = Custom {}
+    custom_stamp: u64 = 0
     keys: Vec<Shortcut>
     ev: Vec<ui.engine.HostEvent>
     pub in_flight: u64 = 0
@@ -108,6 +111,7 @@ pub fn Stage.open(o: Options) -> Option<Stage> needs { ui.WindowHost, Native, Cl
         sh: move sh, w: move scene, app: move app, offscreen, attended: !o.probe.is_empty() || o.keeps(), variant: o.variant, follow_system: o.dark is .None && !offscreen
         keys: move keys, ev: Vec.filled(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     }
+    g.refresh_custom()
     g.style_window()
     g.prefs_probe = !o.probe.is_empty() && !o.home.is_empty() &&
         (o.scene=="prefs-read" || o.scene=="prefs-write" || o.scene=="prefs-corrupt" || o.scene=="prefs-busy")
@@ -218,6 +222,7 @@ pub fn Stage.turn(mut g: Stage, pipes: Pipes, wait_ms: u64) -> bool needs { ui.W
             g.refresh_preferences(false)
             if face_stamp(g.home) != g.face_token { g.sync_face() }
         }
+        g.refresh_custom()
         if g.follow_system { g.match_system() }
     }
     g.acts()
@@ -337,6 +342,7 @@ priv fn Stage.acts(mut g: Stage) needs { ui.WindowHost, Native, Clips } {
         match move a {
             .Media(name) => if !g.offscreen || name == "playTake" || name == "seekTake" || name == "stopReview" { g.media_action(name) }
             .Preferences(field) => g.save_preference(field)
+            .CustomLook(name) => g.custom_act(name)
             .AnotherWindow(chat) => {
                 if !g.offscreen && Native.new_window(chat) == 0 { g.app.failure("window") }
             }
@@ -396,10 +402,60 @@ priv fn Stage.acts(mut g: Stage) needs { ui.WindowHost, Native, Clips } {
     g.picked = picked
 }
 
+priv fn Stage.wear(mut g: Stage, dark: bool) { g.app.put_on(g.custom.dress(look_of(g.variant, dark))) }
+
+/// Takes on `theme.json` whenever it changed. A file that cannot be used changes nothing but what
+/// Settings says about it, and an absent one is the original look.
+priv fn Stage.refresh_custom(mut g: Stage) needs { ui.WindowHost, Native } {
+    let stamp = Native.theme_stamp()
+    if stamp == g.custom_stamp { return }
+    g.custom_stamp = stamp
+    g.dirty = true
+    g.app.custom.here = stamp != 0
+    let next = if stamp == 0 { Custom {} } else {
+        try { g.read_look()? } catch { bad => { g.app.custom.fault = .Some(move bad); return } }
+    }
+    for i in 0..4 {
+        let weight = i.to_u8()
+        if !next.font.is_empty() { let _ = g.sh.font(OWN_FACE + weight, next.font, weight) }
+        if !next.message_font.is_empty() { let _ = g.sh.font(OWN_BODY + weight, next.message_font, weight) }
+    }
+    Native.message_font(next.message_font)
+    g.app.custom.fault = .None
+    g.app.custom.applied = stamp != 0
+    g.app.custom.name = next.name.clone()
+    if stamp != 0 { g.app.custom.kept = 0 }
+    g.custom = move next
+    g.wear(g.app.look.dark)
+    g.style_window()
+}
+
+priv fn Stage.read_look(g: Stage) -> Custom needs { Native } fails { LookFault } {
+    let buf: Vec<u8> = Vec.filled(CUSTOM_CAP, 0)
+    let n = Native.theme_load(mut buf)
+    if n == 0 || n > buf.len() { fail .Unsafe }
+    let found = read_custom(buf[0..n])?
+    if !found.font.is_empty() && Native.font_known(found.font) == 0 { fail .Font { at: "text.font", name: found.font.clone() } }
+    if !found.message_font.is_empty() && Native.font_known(found.message_font) == 0 { fail .Font { at: "text.message_font", name: found.message_font.clone() } }
+    found
+}
+
+priv fn Stage.custom_act(mut g: Stage, name: str) needs { ui.WindowHost, Native } {
+    if name == "lookReset" {
+        let kept = Native.theme_reset()
+        if kept == 0 { g.app.failure("storage"); return }
+        g.app.custom.kept = kept
+    } else {
+        if Native.theme_create(first_look()) == 0 { g.app.failure("storage"); return }
+        Native.theme_reveal()
+    }
+    g.refresh_custom()
+}
+
 priv fn Stage.match_system(mut g: Stage) needs { ui.WindowHost, Native } {
     let dark = Native.system_dark() == 1
     if dark == g.app.look.dark { return }
-    g.app.look = look_of(g.variant, dark)
+    g.wear(dark)
     g.app.look.paper = g.app.look.paper && g.app.prefs.paper
     let _ = g.sh.set_theme(if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
     g.style_window()
@@ -415,7 +471,7 @@ priv fn Fio.break_shown(mut s: Fio) needs { Native } {
     if s.proposal() is .Some(p) {
         if !s.breaks.contains(note_key(p.id)) {
             key = note_key(p.id)
-            note = break_lines(p.body, note_font().size_pt, s.note_room())
+            note = break_lines(p.body, note_font(l).size_pt, s.note_room())
         }
     }
     if key != 0 { s.breaks.insert(key, move note) }
@@ -586,7 +642,7 @@ priv fn Stage.appearance(mut g: Stage) needs { Native, ui.WindowHost } {
     g.follow_system = p.theme == "system" && !g.offscreen
     let dark = p.theme == "dark" || p.theme == "system" && Native.system_dark() == 1
     g.app.pt = p.language == "pt" || p.language == "system" && Native.pt_br() == 1
-    g.app.look = look_of(g.variant, dark)
+    g.wear(dark)
     g.app.look.paper = g.app.look.paper && p.paper
     let _ = g.sh.set_theme(if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
     Native.spelling(if p.spell { 1 } else { 0 })

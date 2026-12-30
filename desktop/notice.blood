@@ -174,7 +174,7 @@ priv const NOTICE_FACE: f32 = 36.0
 pub fn banners(s: Fio, n: Notices, mut v: ui.View<Msg>) {
     if n.shown == 0 { return }
     let w = std.num.min(NOTICE_W, s.main_w() - 32.0)
-    v.col("notices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: s.w - w - 16.0, top: 64.0 } }) { mut v =>
+    v.col("notices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: s.main_end() - w - 16.0, top: s.look.header + 8.0 } }) { mut v =>
         for x in n.up {
             if x.from_ms > s.ms { continue }
             if s.chat(x.chat) is .Some(c) { banner(s, mut v, c, w) }

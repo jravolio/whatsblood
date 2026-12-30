@@ -233,8 +233,7 @@ pub fn Fio.day_answer(mut s: Fio, gen: u64, chat: u64, step: DayStep, r: WireRes
 
 /// A month's weeks, for any calendar here. `chosen` is filled and `ringed` outlined. Only days from
 /// `least` to `most` can be pressed, which sends `name` with the day.
-pub fn month_days(s: Fio, mut v: ui.View<Msg>, month: i64, cell: f32, chosen: i64, ringed: i64, least: i64, most: i64, name: str) {
-    let l = s.look
+pub fn month_days(s: Fio, l: Look, mut v: ui.View<Msg>, month: i64, cell: f32, chosen: i64, ringed: i64, least: i64, most: i64, name: str) {
     let today = s.today()
     let first = first_of(month)
     let days = first_of(month + 1) - first
@@ -281,7 +280,7 @@ priv fn weeks_in(month: i64) -> u64 {
 
 /// The button at the end of the search field.
 pub fn day_button(s: Fio, mut v: ui.View<Msg>, c: Calendar) {
-    let l = s.look
+    let l = s.rail
     let label = if c.open { s.tr("Fechar o calendário", "Close the calendar") } else { s.tr("Ir para uma data", "Go to a date") }
     let st = v.style(ui.Style { pad: ui.Insets.zero(), ..push_style(l, if c.open { .Tinted } else { .Quiet }) })
     v.stack("days", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, style: st }) { mut v =>
@@ -314,7 +313,7 @@ priv fn turn_button(mut v: ui.View<Msg>, l: Look, symbol: str, label: str, able:
 }
 
 pub fn day_panel(s: Fio, mut v: ui.View<Msg>, c: Calendar) {
-    let l = s.look
+    let l = s.rail
     let (month, last) = (month_of(c.at), month_of(s.today()))
     let least = month_of(FIRST_DAY)
     v.col("calendar", ui.Box { gap: 4.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0 } }) { mut v =>
@@ -339,7 +338,7 @@ pub fn day_panel(s: Fio, mut v: ui.View<Msg>, c: Calendar) {
         }
         if c.year { year_months(s, mut v, month, least, last) } else {
             let shown = c.found == DayFound.Here
-            month_days(s, mut v, month, SEARCH_DAY, if shown { c.at } else { 0 }, if shown { 0 } else { c.at }, FIRST_DAY, s.today(), "dayPick")
+            month_days(s, l, mut v, month, std.num.min(SEARCH_DAY, std.f32.floor((s.side_w() - 32.0) / 7.0)), if shown { c.at } else { 0 }, if shown { 0 } else { c.at }, FIRST_DAY, s.today(), "dayPick")
             // Every month is as tall as the longest, so what follows stays put.
             let short = 6 - weeks_in(month)
             if short > 0 { gap_h(mut v, "short", short.to_f32() * WEEK_H - 4.0) }
@@ -349,7 +348,7 @@ pub fn day_panel(s: Fio, mut v: ui.View<Msg>, c: Calendar) {
 }
 
 priv fn year_months(s: Fio, mut v: ui.View<Msg>, month: i64, least: i64, last: i64) {
-    let l = s.look
+    let l = s.rail
     let january = month / 12 * 12
     // As tall as the weekdays and six weeks.
     v.col("months", ui.Box { h: .Fixed { pt: 16.0 + 6.0 * WEEK_H }, justify: .SpaceBetween, pad: ui.Insets { top: 16.0, bottom: 16.0 } }) { mut v =>
@@ -378,7 +377,7 @@ priv fn year_months(s: Fio, mut v: ui.View<Msg>, month: i64, least: i64, last: i
 
 /// The day in full, and what is known about it. VoiceOver reads it as the arrow keys move.
 priv fn day_note(s: Fio, mut v: ui.View<Msg>, c: Calendar) {
-    let l = s.look
+    let l = s.rail
     v.col("note", ui.Box { gap: 4.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0 } }) { mut v =>
         say_fill(mut v, "date", s.long_date(c.at), typed(12.5, 16.0, ui.FACE_MEDIUM), l.ink)
         let words = match c.found {

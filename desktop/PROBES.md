@@ -60,6 +60,7 @@ A snapshot marks nothing as read. The probe stands in for a person, so it does.
 | `settings`, `moreSettings`, `settingsSearch` | Top, scrolled and filtered settings |
 | `chatTheme`, `chatBubble`, `chatWall`, `chatThemeHere` | Default theme, bubble and wallpaper choices and one chat's override |
 | `appearance`, `privacy`, `profile`, `notifications` | Settings detail pages |
+| `customLook` | The page for the person's own `theme.json`, read from `FIO_DATA_HOME`, with its name or what is wrong with it |
 | `picture`, `pictureZoom`, `myPicture`, `groupPicture` | Full contact, zoomed contact, owner and group pictures |
 | `storage`, `storageFiles`, `storageMissing`, `storageSearch`, `storageChats`, `storageChat` | Inventory, file list, missing files, search, chats by usage and one chat. Use [storage.py](../qa/storage.py) to prepare the files. |
 | `account`, `chats`, `display`, `animations`, `language`, `helpPage` | Account, chat management, system colors, GIF previews, language and help |
@@ -150,6 +151,7 @@ Use the runner for each case. The same scene name may also identify a snapshot w
 |---|---|
 | `coexist` | [coexist.py](../qa/coexist.py) runs three CLI workers during typing, scroll and a simulated arrival. It checks retries, private editor isolation, suggestions, scroll position and outgoing rows. |
 | `prefs-write`, `prefs-read`, `prefs-busy`, `prefs-corrupt` | [preferences.py](../qa/preferences.py) runs seven launches over one set of files. It checks persisted choices, lock contention and four damaged inputs. |
+| `look-live`, `look-create`, `look-kept`, `look-outside`, `look-refused`, `look-cards`, `look-lint` | [customization.py](../qa/customization.py) opts in to Slate and checks density, side, fonts, mistakes, unsafe files, reset and relaunch. It compares screenshots without a file and with the original example, checks the contrast of poll and event buttons with custom filter colors and lints every [theme](../examples/themes). |
 | `storage` | [storage.sh](../qa/storage.sh) exercises the native scan under sanitizers and runs the Blood screens against a synthetic file collection. |
 | `thumbnails` | [thumbnails.py](../qa/thumbnails.py) stages private files and checks preview, captions, retries, pasted selections, locking and missing copies against SQLite. [native_window.sh](../qa/native_window.sh) covers the AppKit gestures. |
 | `pictures` | [pictures.py](../qa/pictures.py) checks the viewer and full-size content separately from the icon crop. |
@@ -190,3 +192,5 @@ Settings describes the local sample under Account and About WhatsBlood. Every se
 ## README captures
 
 On Apple silicon, run `./scripts/local binaries seed` from the repository root, then `/usr/bin/python3 -B qa/desktop.py readme`. This captures the English interface in light and dark, using a separate synthetic archive for each scene. Full windows go to `artifacts/readme/`.
+
+Run `/usr/bin/python3 -B qa/customization.py` for the [Slate comparison](../docs/screenshots/README.md#try-slate). In `artifacts/customization/`, `none-*` shows the original inbox, `example-slate-*` shows Slate and `custom-look-*` shows its settings.

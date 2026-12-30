@@ -1,14 +1,17 @@
 # Verification
 
-## Add-on checks
+## Personalization checks
 
 The [build and test commands](../CONTRIBUTING.md#test-a-change) exercise the following paths with disposable synthetic data.
 
 | What to check | How it is exercised |
 |---|---|
 | [Add-ons](../qa/test_plugins.py) | The launcher runs examples and a newly created add-on. Tests check grants, scope, retries, proposal review and process cleanup. |
+| [Custom looks](../qa/customization.py) | Offscreen native windows check the original layout, Slate, other examples, live edits, invalid files, reset and relaunch. |
 | [Kit contents](../qa/test_kit_files.py) | Copies the listed files and checks that nothing else ships and that links between the guides work. |
 | [Unpacked kits](../qa/kit_addons.py) | Both packers run the guide’s commands inside the unpacked kit, create and run a new add-on from another folder, and check that the kit remains unchanged. |
+
+Manual checks still include revealing the file in Finder and listening to the new actions with VoiceOver.
 
 ## WhatsBlood 0.3.0
 

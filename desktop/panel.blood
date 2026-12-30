@@ -104,11 +104,11 @@ pub fn overlay(s: Fio, mut v: ui.View<Msg>) {
 }
 
 priv fn profile_pill(s: Fio, mut v: ui.View<Msg>) {
-    let l = s.look
-    let fill: u32 = if l.dark { 0x1B1A1A } else { 0xFFFFFF }
+    let l = s.rail
+    let fill = l.pill
     let st = v.style(ui.Style { bg: paint(fill), hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), border_w: 0.7, border: paint(l.line), shadow_blur: 9.0, shadow_dy: 2.0, shadow_alpha: 0.18, corners: .Capsule })
     let label = s.tr("Você", "You")
-    v.col("fade", ui.Box { w: .Fixed { pt: s.side_w() }, h: .Fill }) { mut v =>
+    v.col("fade", ui.Box { w: .Fixed { pt: s.side_x() + s.side_w() }, h: .Fill, pad: ui.Insets { left: s.side_x() } }) { mut v =>
         v.spacer("air", .Fill, .Fill)
         for n in 1..13 {
             let band = v.style(ui.Style { bg: wash(l.panel, n.to_f32() / 13.0) })
@@ -117,7 +117,7 @@ priv fn profile_pill(s: Fio, mut v: ui.View<Msg>) {
         let paper = v.style(ui.Style { bg: paint(l.panel) })
         v.rect("bar", ui.Box { h:.Fixed { pt: 58.0 }, style: paper })
     }
-    v.col("owner", ui.Box { w: .Fixed { pt: s.side_w() }, h: .Fill, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 9.0 } }) { mut v =>
+    v.col("owner", ui.Box { w: .Fixed { pt: s.side_x() + s.side_w() }, h: .Fill, pad: ui.Insets { left: s.side_x() + 16.0, right: 16.0, bottom: 9.0 } }) { mut v =>
         v.spacer("air", .Fill, .Fill)
         v.row("profile", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 9.0, pad: ui.Insets { left: 7.0, right: 14.0 }, style: st }) { mut v =>
             v.stack("portrait", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 } }) { mut v =>

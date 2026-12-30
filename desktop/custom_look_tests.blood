@@ -1,0 +1,214 @@
+namespace desktop
+
+/// What is wrong with a file, in English, or nothing.
+priv fn wrong(text: str) -> str {
+    let s = Fio.new(look_of(1, false))
+    try { let _ = read_custom(std.bytes.of_str(text))?; "" } catch { bad => s.fault_words(bad) }
+}
+
+priv fn worn_look(text: str, dark: bool) -> Outfit {
+    let c = read_custom(std.bytes.of_str(text)) ?? Custom {}
+    c.dress(look_of(1, dark))
+}
+
+/// Everything a look draws with, so two of them can be compared.
+priv fn print_of(l: Look) -> str {
+    let colors = "${l.canvas} ${l.panel} ${l.bar} ${l.raised} ${l.float} ${l.well} ${l.slot} ${l.button} ${l.pill} ${l.line} ${l.ink} ${l.soft} ${l.faint} ${l.idle} ${l.accent} ${l.solid} ${l.on_solid} ${l.badge} ${l.on_badge}"
+    let more = "${l.mine} ${l.mine_soft} ${l.on_mine} ${l.played} ${l.chip} ${l.on_chip} ${l.chosen} ${l.on_chosen} ${l.mark} ${l.thread} ${l.paper} ${l.plain} ${l.bare} ${l.paper_ink}"
+    let sizes = "${l.row} ${l.face} ${l.name_pt} ${l.gist_pt} ${l.row_line} ${l.bubble_x} ${l.bubble_y} ${l.near} ${l.apart} ${l.body_pt} ${l.body_line} ${l.title_pt} ${l.title_line}"
+    let shape = "${l.row_margin} ${l.row_round} ${l.row_gist} ${l.row_rules} ${l.own_face} ${l.own_body} ${l.round} ${l.tails} ${l.message_w} ${l.column} ${l.side} ${l.side_right} ${l.header}"
+    "$colors | $more | $sizes | $shape"
+}
+
+test "no file preserves the original and the first file opts in to Slate" {
+    for dark in [false, true] {
+        for variant in 1..5 {
+            let was = look_of(variant, dark)
+            let same = (Custom {}).dress(look_of(variant, dark))
+            assert print_of(same.look) == print_of(was) && print_of(same.rail) == print_of(was)
+            assert same.house == palette(DEFAULT_TINT, dark)
+        }
+        let first = worn_look(first_look(), dark)
+        assert first.look.body_pt == 15.0 && first.look.body_line == 20.0
+        assert first.look.side == 328.0 && first.look.row == 54.0 && first.look.row_gist
+        assert first.rail.panel != first.look.panel
+    }
+    assert wrong(first_look()) == ""
+    assert wrong("{}") == ""
+}
+
+test "a file changes the list, the type and the shape together" {
+    let o = worn_look("{\"layout\":{\"sidebar_width\":280,\"sidebar_side\":\"right\",\"row_height\":40,\"avatar_size\":24,\"row_preview\":false,\"bubble_tails\":false,\"conversation_width\":700},\"text\":{\"message_size\":17,\"font\":\"Avenir Next\"}}", false)
+    let l = o.look
+    assert l.side == 280.0 && l.side_right && l.row == 40.0 && l.face == 24.0 && !l.row_gist && !l.tails && l.column == 700.0
+    assert l.body_pt == 17.0 && l.body_line == 22.0 && l.own_face && !l.own_body
+    let s = Fio.new(look_of(1, false))
+    s.w = 1180.0
+    s.put_on(move o)
+    assert s.side_w() == 280.0 && s.main_w() == 900.0
+    assert s.side_x() == 900.0 && s.main_x() == 0.0 && s.main_end() == 900.0
+    assert s.margin() == 116.0
+}
+
+test "each layout and text setting reaches the field used to draw it" {
+    let text = r##"{
+        "layout": {
+            "sidebar_width": 344, "sidebar_side": "right", "header_height": 61,
+            "row_height": 87, "row_margin": 9, "row_radius": 11, "avatar_size": 37,
+            "row_preview": false, "row_dividers": false,
+            "conversation_width": 860, "message_width": 455, "bubble_radius": 13,
+            "bubble_padding_x": 16, "bubble_padding_y": 7, "message_gap": 8, "group_gap": 18,
+            "bubble_tails": false, "wallpaper": false, "wallpaper_strength": 0.5
+        },
+        "text": {
+            "title_size": 16, "name_size": 15, "preview_size": 11,
+            "message_size": 19, "message_line": 25
+        }
+    }"##
+    assert wrong(text) == ""
+    let l = worn_look(text, false).look
+    assert l.side == 344.0 && l.side_right && l.header == 61.0
+    assert l.row == 87.0 && l.row_margin == 9.0 && l.row_round == 11.0 && l.face == 37.0
+    assert !l.row_gist && !l.row_rules && !l.tails && l.bare
+    assert l.paper_ink == look_of(1, false).paper_ink * 0.5
+    assert l.column == 860.0 && l.message_w == 455.0 && l.round == 13.0
+    assert l.bubble_x == 16.0 && l.bubble_y == 7.0 && l.near == 8.0 && l.apart == 18.0
+    assert l.title_pt == 16.0 && l.name_pt == 15.0 && l.gist_pt == 11.0
+    assert l.body_pt == 19.0 && l.body_line == 25.0
+}
+
+test "text keeps its room and the conversation keeps its width" {
+    let l = worn_look("{\"layout\":{\"row_height\":32,\"header_height\":44,\"message_gap\":16,\"group_gap\":4},\"text\":{\"name_size\":22,\"title_size\":22,\"message_size\":28,\"message_line\":14}}", false).look
+    assert l.row_line == 29.0 && l.row >= 2.0 * l.row_line + 2.0 && l.row > l.face
+    assert l.header >= l.title_line + 16.0 && l.apart >= l.near && l.body_line >= l.body_pt
+    let s = Fio.new(look_of(1, false))
+    s.put_on(worn_look("{\"layout\":{\"sidebar_width\":480}}", false))
+    s.w = 820.0
+    assert s.side_w() == 340.0 && s.main_w() == 480.0
+    s.w = 640.0
+    assert s.side_w() == 320.0
+    s.w = 1400.0
+    assert s.side_w() == 480.0
+}
+
+test "light and dark change apart, and the list can have colours of its own" {
+    let text = "{\"light\":{\"accent\":\"#1B5FA8\",\"outgoing_bubble\":\"#D3E8FD\",\"outgoing_detail\":\"#4B6178\",\"outgoing_accent\":\"#15508A\",\"sidebar\":{\"background\":\"#152238\",\"text\":\"#FFFFFF\",\"text_secondary\":\"#C3CDDC\",\"text_tertiary\":\"#C3CDDC\",\"search_field\":\"#22314A\",\"button\":\"#2A3A55\",\"selected\":\"#30425F\",\"selected_text\":\"#D5DEEA\",\"accent\":\"#8FC2FF\",\"highlight\":\"#5A4A12\"}}}"
+    assert wrong(text) == ""
+    let light = worn_look(text, false)
+    assert light.look.accent == 0x1B5FA8 && light.look.panel == 0xFFFFFF && light.look.ink == 0x0A0A0A
+    assert light.rail.panel == 0x152238 && light.rail.ink == 0xFFFFFF && light.rail.pill == 0x152238 && light.rail.float == 0x152238
+    assert light.house.mine == 0xD3E8FD
+    let dark = worn_look(text, true)
+    assert print_of(dark.look) == print_of(look_of(1, true)) && print_of(dark.rail) == print_of(look_of(1, true))
+}
+
+test "a chat's own theme goes over the file, and the default follows it" {
+    let s = Fio.new(look_of(1, false))
+    s.archive_id = "aa11"
+    s.chats = [WireChat { id: 1, title: "Marina", kind: "direct", preview: "", ts: 0, unread: 0, restricted: false, has_gap: false, revision: 1 }]
+    s.open = 1
+    s.put_on(worn_look("{\"layout\":{\"wallpaper\":false},\"light\":{\"conversation\":\"#FBF3E4\",\"outgoing_bubble\":\"#F6E3C5\",\"outgoing_detail\":\"#5F5038\"}}", false))
+    s.dress()
+    assert s.look.canvas == 0xFBF3E4 && s.look.mine == 0xF6E3C5 && !s.look.paper
+    s.prefs.set_chat_style("aa11", ChatStyle { id: 1, tint: "blue", wall: "rose", paper: "on" })
+    s.dress()
+    assert s.look.mine == palette("blue", false).mine && s.look.canvas == palette("rose", false).canvas && s.look.paper
+    s.prefs.set_chat_style("aa11", ChatStyle { id: 1 })
+    s.dress()
+    assert s.look.canvas == 0xFBF3E4 && s.look.mine == 0xF6E3C5 && !s.look.paper
+}
+
+test "a file that is wrong anywhere is refused, and says where" {
+    assert wrong("").contains("ordinary file")
+    assert wrong("{\n  \"layout\": {\n    \"row_height\": 40,\n  }\n}").contains("line 4")
+    assert wrong("{\"name\":\"a\"").contains("JSON")
+    assert wrong("{} {}").contains("JSON")
+    assert wrong("[]") == "theme.json has to be a group in braces."
+    assert wrong("{\"version\":2}").contains("version 1")
+    assert wrong("{\"script\":\"x\"}") == "There is no setting called script."
+    assert wrong("{\"layout\":{\"sidebar_widht\":300}}") == "There is no setting called layout.sidebar_widht."
+    assert wrong("{\"layout\":{\"message_size\":15}}") == "There is no setting called layout.message_size."
+    assert wrong("{\"text\":{\"row_height\":50}}") == "There is no setting called text.row_height."
+    assert wrong("{\"layout\":{\"sidebar_width\":9999}}") == "layout.sidebar_width has to be between 260 and 480."
+    assert wrong("{\"layout\":{\"sidebar_width\":-1}}").contains("between")
+    assert wrong("{\"layout\":{\"sidebar_width\":1e999}}") != ""
+    assert wrong("{\"layout\":{\"sidebar_width\":\"300\"}}") == "layout.sidebar_width has to be a number."
+    assert wrong("{\"layout\":{\"row_preview\":1}}") == "layout.row_preview has to be true or false."
+    assert wrong("{\"layout\":{\"sidebar_side\":\"top\"}}") == "layout.sidebar_side has to be left or right."
+    assert wrong("{\"layout\":[]}") == "layout has to be a group in braces."
+    assert wrong("{\"light\":{\"accent\":\"red\"}}").contains("light.accent has to be a color")
+    assert wrong("{\"dark\":{\"sidebar\":{\"outgoing_bubble\":\"#000000\"}}}") == "There is no setting called dark.sidebar.outgoing_bubble."
+    // A font is a name. It can never make the app open a file.
+    assert wrong("{\"text\":{\"font\":\"/tmp/evil.ttf\"}}").contains("isn’t installed")
+    assert wrong("{\"text\":{\"message_font\":\"../x\"}}").contains("isn’t installed")
+    assert wrong("{\"name\":\"a\\nb\"}").contains("short piece of text")
+}
+
+test "words that could not be read are refused in either appearance" {
+    assert wrong("{\"light\":{\"text\":\"#FFFFFF\"}}").contains("light.text on light.settings")
+    assert wrong("{\"dark\":{\"text\":\"#101010\"}}").contains("dark.text on dark.settings")
+    assert wrong("{\"light\":{\"sidebar\":{\"background\":\"#101820\"}}}").contains("light.sidebar.text on light.sidebar.background")
+    assert wrong("{\"light\":{\"outgoing_bubble\":\"#1B4B8F\"}}").contains("light.outgoing_bubble")
+}
+
+test "poll and event actions keep their original colour until a custom look is applied" {
+    for dark in [false, true] {
+        let s = Fio.new(look_of(1, dark))
+        for tint in tints() {
+            s.prefs.tint = tint.clone()
+            s.dress()
+            s.custom.applied = false
+            assert s.card_action_ink(true) == s.look.on_chip
+            s.custom.applied = true
+            assert s.card_action_ink(true) == s.look.on_mine
+            assert s.card_action_ink(false) == s.look.accent
+        }
+    }
+}
+
+test "a floating suggestion keeps its heading and actions readable" {
+    assert wrong("{\"light\":{\"floating\":\"#7FB3D5\"}}").contains("light.text_secondary on light.floating")
+    assert wrong("{\"light\":{\"floating\":\"#7FB3D5\",\"text_secondary\":\"#101010\"}}").contains("light.accent on light.floating")
+}
+
+test "group sender names stay readable on incoming messages" {
+    let bad = "{\"light\":{\"incoming_bubble\":\"#7FB3D5\",\"text_secondary\":\"#1A2A33\",\"text_tertiary\":\"#1A2A33\",\"accent\":\"#0B2E4A\"}}"
+    assert wrong(bad).contains("sender names on light.incoming_bubble")
+}
+
+test "colours are six hex digits and nothing else" {
+    assert hex_color("#1b69B6") == .Some(0x1B69B6)
+    for bad in ["", "#", "1B69B6", "#1B69B", "#1B69B6F", "#1B69G6", "#FFF", "#é0000"] { assert hex_color(bad) is .None }
+    assert short_number(4.46) == "4.4" && short_number(260.0) == "260" && short_number(4.5) == "4.5"
+}
+
+test "changing the look rebuilds every row of the list at its new height" {
+    let s = Fio.new(look_of(1, false))
+    for id in 1..40 { s.chats.push(WireChat { id, title: "Chat $id", kind: "direct", preview: "", ts: 0, unread: 0, restricted: false, has_gap: false, revision: 1 }) }
+    s.fit_side()
+    assert s.side.rows.height(3) == ui.engine.units(69.0)
+    s.put_on(worn_look("{\"layout\":{\"row_height\":34,\"avatar_size\":22,\"row_preview\":false}}", false))
+    s.fit_side()
+    assert s.side.len() == 39 && s.side.rows.height(3) == ui.engine.units(34.0) && s.side.rows.height(38) == ui.engine.units(34.0)
+}
+
+test "the settings page offers a reset only when there is a file" {
+    let s = Fio.new(look_of(1, false))
+    for name in ["settings", "appearance", "customLook"] { s.act(action(name)) }
+    assert s.menu.name == "customLook" && s.custom_value() == "Original"
+    s.acts.clear()
+    s.act(action("lookFile"))
+    assert s.menu.name == "customLook" && s.acts.len() == 1 && s.acts[0] is .CustomLook(what) && what == "lookFile"
+    s.custom.here = true
+    s.custom.name = "Mine"
+    assert s.custom_value() == "Mine"
+    s.custom.fault = .Some(.Unsafe)
+    assert s.custom_value() == "Has a problem"
+    assert s.look_in_use() == "You’re using the original look."
+    s.custom.applied = true
+    assert s.look_in_use() == "Your previous look is still in use."
+    s.act(action("close"))
+    s.acts.clear()
+    s.act(action("lookReset"))
+    assert s.acts.is_empty()
+}

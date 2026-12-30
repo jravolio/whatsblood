@@ -113,6 +113,8 @@ pub enum Act {
     Pause
     Seek { ms: u64 }
     Speed(u64)
+    /// Shows `theme.json`, or puts it aside.
+    CustomLook(str)
 }
 
 pub const PAGE: u64 = 100
@@ -225,6 +227,11 @@ pub struct Sending {
 
 pub struct Fio {
     look: Look
+    /// The same, with the colours of the chat list.
+    rail: Look
+    /// The bubble and wall of a chat without a theme of its own.
+    house: Palette
+    custom: CustomNote = CustomNote {}
     link: Link = .Connecting
     chats: Vec<WireChat> = []
     side: ui.VList
@@ -294,7 +301,8 @@ pub struct Fio {
 priv fn empty_list() -> ui.VList { ui.VList.from(1, 0, [], [], 600.0, OVERSCAN) }
 
 pub fn Fio.new(move look: Look) -> Fio {
-    Fio { look, side: empty_list(), find: Find { list: empty_list() } }
+    let house = palette(DEFAULT_TINT, look.dark)
+    Fio { rail: look.clone(), look, house, side: empty_list(), find: Find { list: empty_list() } }
 }
 
 pub fn Fio.start(mut s: Fio) {
@@ -415,6 +423,12 @@ priv fn Fio.belongs(s: Fio, i: u64, filter: InboxFilter) -> bool {
 pub fn Fio.fit_side(mut s: Fio) {
     let n = s.order().len()
     if s.side.len() == n { return }
+    s.refit_side()
+}
+
+/// Counts the rows again at the height they have now, and stays at the same place in the list.
+pub fn Fio.refit_side(mut s: Fio) {
+    let n = s.order().len()
     let keep = s.side.offset()
     s.side = list_of(Vec.filled(n, ui.engine.units(s.look.row_h())), s.side.view)
     let _ = s.side.scroll_to(keep)

@@ -53,7 +53,10 @@ brew install jravolio/tap/wblood
 
 ## Make it yours
 
-- **Add-ons.** Run a [local add-on](docs/PLUGINS.md) or start one with `./wblood plugin new ~/my-add-on`. The SDK includes a Python helper and a JSON Lines protocol for other languages. Only run code you trust. For now this needs a source checkout or a kit you build from one. The 0.3.0 downloads and Homebrew packages do not include it.
+These features are available in [builds from source](docs/GUIDE.md#build-and-verify) and kits made from this checkout. The 0.3.0 downloads and Homebrew packages predate them.
+
+- **Add-ons.** Run a [local add-on](docs/PLUGINS.md) or start one with `./wblood plugin new ~/my-add-on`. The SDK includes a Python helper and a JSON Lines protocol for other languages. Only run code you trust.
+- **Appearance.** Open **Settings › Appearance › Custom look** to try [Slate](docs/CUSTOMIZATION.md). Edit the file to change fonts, colors, spacing and the position of the chat list. Save to see changes immediately.
 
 ## Try the CLI
 
@@ -107,6 +110,7 @@ In the [archive test](docs/VERIFICATION.md), three simultaneous readers checked 
 | Record a voice note, browse by date or use shortcuts | [App guide](docs/GUIDE.md#use-the-inbox) · [Screenshots](docs/screenshots/README.md) |
 | Give an agent a task | [Agent guide](docs/AGENT.md) · [CLI reference](cli/README.md) |
 | Run or write a local add-on | [Add-on guide](docs/PLUGINS.md) |
+| Customize the window | [Appearance guide](docs/CUSTOMIZATION.md) · [Five examples](examples/themes) |
 | Follow a request from the CLI to SQLite | [Architecture](ARCHITECTURE.md) · [Socket protocol](docs/CONTRACT.md) |
 | Check what works offline | [Feature coverage](docs/PARITY.md) · [Verification](docs/VERIFICATION.md) |
 | Build, test or report a problem | [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/jravolio/whatsblood/issues) |

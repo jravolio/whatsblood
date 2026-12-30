@@ -53,6 +53,8 @@ pub fn snapshot(o: Options, mut g: Stage, pipes: Pipes) -> u8 needs { ui.WindowH
             g.app.act(action("settings"))
             g.app.act(action(o.scene))
         }
+        // theme.json comes from FIO_DATA_HOME too. See qa/customization.py.
+        "customLook" => for name in ["settings", "appearance", "customLook"] { g.app.act(action(name)) },
         // The files come from FIO_DATA_HOME, which has to exist. See qa/storage.py.
         "storage" | "storageFiles" | "storageMissing" | "storageSearch" | "storageChats" | "storageChat" => {
             g.app.act(action("settings"))

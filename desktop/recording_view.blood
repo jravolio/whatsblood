@@ -47,7 +47,7 @@ pub fn recording_bar(s: Fio, mut v: ui.View<Msg>) {
     let busy = !s.media.take.joining.is_empty() || s.media.sending
     let available = (s.media.recording || paused) && !waiting && !busy
     let tight = s.main_w()<450.0
-    let pad = if tight { 6.0 } else { 16.0 }
+    let pad = if tight { 6.0 } else { s.margin() }
     let gap = if tight { 3.0 } else { 8.0 }
     let bar = v.style(ui.Style { bg:paint(l.bar) })
     if !s.menu.detail.is_empty() {

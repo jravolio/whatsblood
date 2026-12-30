@@ -57,3 +57,14 @@ Choose a default chat theme and adjust animation settings. [Light](appearance-li
   <source media="(prefers-color-scheme: dark)" srcset="appearance-dark.png">
   <img src="appearance-light.png" width="100%" alt="Change the appearance in WhatsBlood on macOS">
 </picture>
+
+## Try Slate
+
+Open **Settings › Appearance › Custom look** to try [Slate](../CUSTOMIZATION.md#start-with-slate). In this window the chat list fits ten full rows with previews. Message text goes from 13 to 15 points.
+
+| Original | Slate |
+|---|---|
+| [![Original inbox in light mode](inbox-light.png)](inbox-light.png) | [![Slate inbox in light mode](slate-light.png)](slate-light.png) |
+| [![Original inbox in dark mode](inbox-dark.png)](inbox-dark.png) | [![Slate inbox in dark mode](slate-dark.png)](slate-dark.png) |
+
+Use the Custom look panel to find `theme.json` or switch back and keep a copy of your edits. [Light](custom-look-light.png) · [Dark](custom-look-dark.png)

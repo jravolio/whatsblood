@@ -62,6 +62,7 @@ pub fn Fio.heading(s: Fio) -> str {
         "settings" => s.tr("Configurações", "Settings")
         "display" => s.tr("Aparência", "Appearance")
         "animations" => s.tr("Animações", "Animations")
+        "customLook" => s.tr("Visual personalizado", "Custom look")
         "profile" => s.tr("Perfil", "Profile")
         "removePhoto" => s.tr("Remover foto", "Remove photo")
         "name" => s.tr("Nome", "Name")
@@ -123,10 +124,13 @@ pub fn Panel.editable(p: Panel) -> bool {
     }
 }
 
+pub fn sheet_fill(dark: bool) -> u32 { if dark { 0x1F1F1F } else { 0xF5F5F7 } }
+pub fn group_fill(dark: bool) -> u32 { if dark { 0x323232 } else { 0xFFFFFF } }
+
 pub fn sheet(s: Fio, mut v: ui.View<Msg>) {
     let l = s.look
     let h = std.num.min(if s.menu.name == "editMessage" { s.edit_h(mut v) } else { 640.0 }, s.h - 32.0)
-    let st = v.style(ui.Style { bg: paint(if l.dark { 0x1F1F1F } else { 0xF5F5F7 }), border_w: 0.9, border: paint(if l.dark { 0x3B3B3B } else { 0xCDCDCD }), radius: 16.0, shadow_blur: 36.0, shadow_dy: 10.0, shadow_alpha: 0.28 })
+    let st = v.style(ui.Style { bg: paint(sheet_fill(l.dark)), border_w: 0.9, border: paint(if l.dark { 0x3B3B3B } else { 0xCDCDCD }), radius: 16.0, shadow_blur: 36.0, shadow_dy: 10.0, shadow_alpha: 0.28 })
     v.col("sheet", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("card", ui.Box { w:.Fixed { pt: 480.0 }, h: .Fixed { pt: h }, style: st }) { mut v =>
             v.stack("heading", ui.Box { h:.Fixed { pt:56.0 } }) { mut v =>
@@ -198,7 +202,7 @@ pub fn panel_field(s: Fio, mut v: ui.View<Msg>, hint: str, search: bool) {
 }
 
 pub fn group_style(mut v: ui.View<Msg>, l: Look) -> ui.StyleId {
-    v.style(ui.Style { bg:paint(if l.dark { 0x323232 } else { 0xFFFFFF }), radius: 11.0 })
+    v.style(ui.Style { bg:paint(group_fill(l.dark)), radius: 11.0 })
 }
 
 priv fn profile_card(s: Fio, mut v: ui.View<Msg>) {

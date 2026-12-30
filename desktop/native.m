@@ -299,10 +299,46 @@ void fio_ui_offer_release(void) { forget_offer(); }
 
 @end
 
+// The family a person chose for messages, or nil for the system font. The scene registers the same
+// family with the renderer, so what is typed, measured and drawn is one font.
+static NSString *g_message_font;
+
+static CTFontDescriptorRef copy_family(NSString *family) {
+    NSDictionary *want = @{ (id)kCTFontFamilyNameAttribute : family,
+                            (id)kCTFontTraitsAttribute : @{ (id)kCTFontWeightTrait : @0.0 } };
+    CTFontDescriptorRef desc = CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)want);
+    NSSet *must = [NSSet setWithObject:(id)kCTFontFamilyNameAttribute];
+    CTFontDescriptorRef found = CTFontDescriptorCreateMatchingFontDescriptor(desc, (__bridge CFSetRef)must);
+    CFRelease(desc);
+    return found;
+}
+
+uint64_t fio_ui_font_known(const uint8_t *name, size_t len) {
+    @autoreleasepool {
+        NSString *family = text_of(name, len);
+        CTFontDescriptorRef found = family.length ? copy_family(family) : NULL;
+        if (!found) return 0;
+        CFRelease(found);
+        return 1;
+    }
+}
+
+void fio_ui_message_font(const uint8_t *name, size_t len) {
+    @autoreleasepool { g_message_font = len ? text_of(name, len) : nil; }
+}
+
+static CTFontRef copy_message_font(CGFloat size) {
+    CTFontDescriptorRef found = g_message_font ? copy_family(g_message_font) : NULL;
+    if (!found) return CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, NULL);
+    CTFontRef font = CTFontCreateWithFontDescriptor(found, size, NULL);
+    CFRelease(found);
+    return font;
+}
+
 static void restyle(FioTextView *tv) {
     NSMutableParagraphStyle *p = [[NSMutableParagraphStyle alloc] init];
     p.minimumLineHeight = p.maximumLineHeight = g_line;
-    NSFont *font = [NSFont systemFontOfSize:g_size];
+    NSFont *font = g_message_font ? (__bridge_transfer NSFont *)copy_message_font(g_size) : [NSFont systemFontOfSize:g_size];
     // A fixed line height hangs all its extra space above the glyphs. Lift the baseline to centre them.
     CGFloat lift = (g_line - (font.ascender - font.descender)) / 2.0;
     tv.typingAttributes = @{ NSFontAttributeName : font, NSForegroundColorAttributeName : g_ink,
@@ -546,7 +582,7 @@ uint64_t fio_ui_voice_position(void) { return g_player ? (uint64_t)(g_player.cur
 // many numbers there are, which may be more than `cap`.
 uint64_t fio_ui_break_lines(const uint8_t *bytes, size_t len, double size, double width, uint32_t *out, size_t cap) {
     @autoreleasepool {
-        CTFontRef font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, NULL);
+        CTFontRef font = copy_message_font(size);
         NSString *text = text_of(bytes, len);
         NSAttributedString *styled = [[NSAttributedString alloc] initWithString:text
                                                                      attributes:@{ (id)kCTFontAttributeName : (__bridge id)font }];
@@ -764,6 +800,15 @@ int fio_ui_settings_folder(void) {
     @autoreleasepool {
         const char *path = fio_private_home().fileSystemRepresentation;
         return path ? open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW) : -1;
+    }
+}
+
+// Finder, not the default editor: TextEdit can turn straight quotes into curly ones, which JSON refuses.
+void fio_ui_theme_reveal(void) {
+    if (g_offscreen) return;
+    @autoreleasepool {
+        NSURL *file = [fio_private_home() URLByAppendingPathComponent:@"theme.json"];
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ file ]];
     }
 }
 

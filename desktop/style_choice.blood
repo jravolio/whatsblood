@@ -71,7 +71,7 @@ pub fn Fio.tint_name(s: Fio, key: str) -> str {
         "rose" => s.tr("Rosa", "Rose")
         "amber" => s.tr("Âmbar", "Amber")
         "graphite" => s.tr("Grafite", "Graphite")
-        _ => s.tr("Verde", "Green")
+        _ => if s.house == palette(DEFAULT_TINT, s.look.dark) { s.tr("Verde", "Green") } else { s.tr("Meu visual", "My look") }
     }
 }
 
@@ -138,14 +138,17 @@ priv fn first_known(own: str, all: str) -> str {
 
 pub fn Fio.worn(s: Fio, chat: u64) -> Worn {
     let own = s.prefs.chat_style(s.store_id(), chat)
-    let paper = match own.paper { "on" => true, "off" => false, _ => s.prefs.paper }
+    let paper = match own.paper { "on" => true, "off" => false, _ => s.prefs.paper && !s.look.bare }
     Worn { tint: first_known(own.tint, s.prefs.tint), wall: first_known(own.wall, s.prefs.wall), paper, own: !own.blank() }
 }
 
+/// Green is the look's own colours, which a person's file may have changed.
+pub fn Fio.palette(s: Fio, tint: str) -> Palette { if tint == DEFAULT_TINT { s.house } else { palette(tint, s.look.dark) } }
+
 pub fn Fio.dress(mut s: Fio) {
     let worn = s.worn(s.open)
-    let p = palette(worn.tint, s.look.dark)
-    s.look.canvas = palette(worn.wall, s.look.dark).canvas
+    let p = s.palette(worn.tint)
+    s.look.canvas = s.palette(worn.wall).canvas
     s.look.mine = p.mine
     s.look.mine_soft = p.mine_soft
     s.look.on_mine = p.on_mine
@@ -263,6 +266,7 @@ priv fn Fio.scope_note(s: Fio, chat: u64, own: bool) -> str {
         if own { return s.tr("Só em $title.", "Only in $title.") }
         return s.tr("$title usa o tema padrão das conversas.", "$title uses the default chat theme.")
     }
+    if s.look.bare && s.prefs.paper { return s.tr("Seu theme.json desliga o desenho. Cada conversa ainda pode ligar o seu.", "Your theme.json turns the pattern off. Each chat can still turn its own on.") }
     match s.prefs.styled_chats(s.store_id()) {
         0 => s.tr("Vale para todas as conversas. Para mudar só uma, abra o menu dela.", "Applies to all chats. To change just one, open its menu.")
         1 => s.tr("Vale para todas as conversas, menos 1 que tem tema próprio.", "Applies to all chats except 1 with its own theme.")
@@ -303,8 +307,8 @@ priv fn wallpaper(s: Fio, mut v: ui.View<Msg>, on: bool, w: f32, h: f32) {
 
 priv fn preview(s: Fio, mut v: ui.View<Msg>, worn: Worn) {
     let l = s.look
-    let p = palette(worn.tint, l.dark)
-    let wall = v.style(ui.Style { bg: paint(palette(worn.wall, l.dark).canvas), radius: 11.0, clip_children: true })
+    let p = s.palette(worn.tint)
+    let wall = v.style(ui.Style { bg: paint(s.palette(worn.wall).canvas), radius: 11.0, clip_children: true })
     let high = 3.0 * (l.body_line + 2.0 * l.bubble_y) + l.apart + l.near + 24.0
     v.stack("preview", ui.Box { h: .Fixed { pt: high }, style: wall }) { mut v =>
         wallpaper(s, mut v, worn.paper, PAGE_W, high)
@@ -323,14 +327,11 @@ priv fn sample(s: Fio, mut v: ui.View<Msg>, p: Palette, key: str, text: str, min
     let l = s.look
     let bg = if mine { p.mine } else { l.raised }
     let soft = if mine { p.mine_soft } else { l.faint }
-    let far: f32 = 12.0
-    let hook = if ends { 0.0 } else { far }
-    let radii = if mine { ui.CornerRadii.new(far, far, hook, far) } else { ui.CornerRadii.new(far, far, far, hook) }
-    let base = if l.dark { ui.Style {} } else { ui.Style { shadow_blur: 1.5, shadow_dy: 0.5, shadow_alpha: 0.12 } }
-    let st = v.style(ui.Style { bg: paint(bg), radii: .Some(radii), ..base })
+    let shape = Bubble { bg, mine, pointed: ends && l.tails }
+    let st = v.style(shape.style(l))
     v.col(key, ui.Box { align: if mine { .End } else { .Start } }) { mut v =>
         v.row("line", ui.Box { w: .Hug, align: .End }) { mut v =>
-            if !mine { tail(mut v, bg, false) }
+            if !mine { shape.hang(mut v) }
             v.row("in", ui.Box { w: .Hug, gap: 12.0, align: .End, pad: ui.Insets.xy(l.bubble_x, l.bubble_y), style: st }) { mut v =>
                 say(mut v, "t", text, body_font(l), l.ink)
                 v.row("sent", ui.Box { w: .Hug, h: .Fixed { pt: 14.0 }, gap: 3.0, align: .Center }) { mut v =>
@@ -338,7 +339,7 @@ priv fn sample(s: Fio, mut v: ui.View<Msg>, p: Palette, key: str, text: str, min
                     if mine { ticks(mut v, soft) }
                 }
             }
-            if mine { if ends { tail(mut v, bg, true) } else { v.spacer("tail", .Fixed { pt: TAIL }, .Fixed { pt: 1.0 }) } }
+            if mine { shape.hang(mut v) }
         }
     }
 }
@@ -358,8 +359,8 @@ priv fn swatch(s: Fio, mut v: ui.View<Msg>, part: str, key: str, worn: Worn) {
     let l = s.look
     let on = match part { "tint" => worn.tint == key, "wall" => worn.wall == key, _ => worn.tint == key && worn.wall == key }
     let name = if part == "wall" { s.wall_name(key) } else { s.tint_name(key) }
-    let p = palette(if part == "wall" { worn.tint } else { key }, l.dark)
-    let canvas = palette(if part == "tint" { worn.wall } else { key }, l.dark).canvas
+    let p = s.palette(if part == "wall" { worn.tint } else { key })
+    let canvas = s.palette(if part == "tint" { worn.wall } else { key }).canvas
     let hit = v.style(ui.Style { bg: wash(l.ink, 0.0), hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), radius: 15.0 })
     let edge = v.style(ui.Style { bg: paint(canvas), radius: 11.0, clip_children: true, border_w: if on { 2.0 } else { 1.0 }, border: paint(if on { l.accent } else { l.line }) })
     let theirs = v.style(ui.Style { bg: paint(l.raised), radius: 8.0 })

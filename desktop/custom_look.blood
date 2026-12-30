@@ -1,0 +1,494 @@
+/// The person's own look: `theme.json` beside their settings. It holds numbers, switches, font names
+/// and colours, never code, a path or an address. A file is taken whole or refused whole, so a typo
+/// leaves the last good look on. See docs/CUSTOMIZATION.md.
+namespace desktop
+
+pub const CUSTOM_CAP: u64 = 32768
+priv const NAME_CAP: u64 = 60
+
+/// Why a file was refused. Every one names the setting to look at.
+pub enum LookFault {
+    /// A link, a pipe, another person's file, an empty one or one over the limit.
+    Unsafe
+    Syntax { line: u64, column: u64 }
+    Unknown { at: str }
+    Kind { at: str, want: Want }
+    Range { at: str, lo: f32, hi: f32 }
+    Font { at: str, name: str }
+    SenderNames { on: str, has: f32 }
+    /// Words that would be hard to read on what is behind them.
+    Contrast { at: str, on: str, has: f32, least: f32 }
+}
+
+@derive(Copy, Eq)
+pub enum Want { Group, Number, Switch, Words, Side, Color, Version }
+
+pub struct NumberSet { key: str, value: f32 }
+pub struct SwitchSet { key: str, on: bool }
+pub struct ColorSet { key: str, rgb: u32 }
+
+/// What one appearance changes. `side` reaches only the chat list.
+pub struct Tones { main: Vec<ColorSet> = [], side: Vec<ColorSet> = [] }
+
+pub struct Custom {
+    name: str = ""
+    numbers: Vec<NumberSet> = []
+    switches: Vec<SwitchSet> = []
+    font: str = ""
+    message_font: str = ""
+    light: Tones = Tones {}
+    dark: Tones = Tones {}
+}
+
+/// A look ready to draw: the window, the chat list, and the bubble and wall a chat has until it
+/// gets a theme of its own.
+pub struct Outfit { look: Look, rail: Look, house: Palette }
+
+/// What Settings says about the file.
+pub struct CustomNote {
+    here: bool = false
+    // A file can be present at launch but fail to load. Later errors keep an applied look.
+    applied: bool = false
+    name: str = ""
+    fault: Option<LookFault> = .None
+    /// The number of the copy the last reset kept.
+    kept: u64 = 0
+}
+
+/// The least and most a number may be.
+pub fn limits(key: str) -> Option<(f32, f32)> {
+    match key {
+        "sidebar_width" => .Some((260.0, 480.0))
+        "header_height" => .Some((44.0, 72.0))
+        "row_height" => .Some((32.0, 112.0))
+        "row_margin" => .Some((0.0, 24.0))
+        "row_radius" => .Some((0.0, 20.0))
+        "avatar_size" => .Some((20.0, 64.0))
+        "conversation_width" => .Some((480.0, 1600.0))
+        "message_width" => .Some((280.0, 900.0))
+        "bubble_radius" => .Some((0.0, 20.0))
+        "bubble_padding_x" => .Some((6.0, 24.0))
+        "bubble_padding_y" => .Some((3.0, 20.0))
+        "message_gap" => .Some((0.0, 16.0))
+        "group_gap" => .Some((4.0, 40.0))
+        "wallpaper_strength" => .Some((0.0, 3.0))
+        "title_size" => .Some((12.0, 22.0))
+        "name_size" => .Some((11.0, 22.0))
+        "preview_size" => .Some((10.0, 20.0))
+        "message_size" => .Some((11.0, 28.0))
+        "message_line" => .Some((14.0, 48.0))
+        _ => .None
+    }
+}
+
+priv fn in_text(key: str) -> bool {
+    match key { "title_size" | "name_size" | "preview_size" | "message_size" | "message_line" => true, _ => false }
+}
+
+priv fn is_switch(key: str) -> bool {
+    match key { "row_preview" | "row_dividers" | "bubble_tails" | "wallpaper" => true, _ => false }
+}
+
+/// Puts one colour in place. False when there is no such colour.
+priv fn Look.tint(mut l: Look, key: str, rgb: u32) -> bool {
+    match key {
+        "background" => l.panel = rgb
+        "conversation" => l.canvas = rgb
+        "bar" => l.bar = rgb
+        "incoming_bubble" => l.raised = rgb
+        "floating" => l.float = rgb
+        "search_field" => l.well = rgb
+        "reply_field" => l.slot = rgb
+        "button" => l.button = rgb
+        "profile_button" => l.pill = rgb
+        "divider" => l.line = rgb
+        "text" => l.ink = rgb
+        "text_secondary" => l.soft = rgb
+        "text_tertiary" => l.faint = rgb
+        "text_disabled" => l.idle = rgb
+        "accent" => l.accent = rgb
+        "primary_button" => l.solid = rgb
+        "primary_button_text" => l.on_solid = rgb
+        "badge" => l.badge = rgb
+        "badge_text" => l.on_badge = rgb
+        "outgoing_bubble" => l.mine = rgb
+        "outgoing_detail" => l.mine_soft = rgb
+        "outgoing_accent" => l.on_mine = rgb
+        "outgoing_played" => l.played = rgb
+        "tint" => l.chip = rgb
+        "tint_text" => l.on_chip = rgb
+        "selected" => l.chosen = rgb
+        "selected_text" => l.on_chosen = rgb
+        "highlight" => l.mark = rgb
+        "picked_message" => l.thread = rgb
+        _ => return false
+    }
+    true
+}
+
+/// The colours the chat list draws with. The rest belong to the conversation.
+priv fn on_side(key: str) -> bool {
+    match key {
+        "background" | "search_field" | "button" | "profile_button" | "divider" | "floating" | "text" | "text_secondary" | "text_tertiary" | "text_disabled" => true
+        "accent" | "primary_button" | "primary_button_text" | "badge" | "badge_text" | "tint" | "tint_text" | "selected" | "selected_text" | "highlight" => true
+        _ => false
+    }
+}
+
+// Reading the file
+
+priv fn syntax(src: [u8], bad: std.json.Bad) -> LookFault {
+    let at = bad.location(src)
+    .Syntax { line: at.line, column: at.column }
+}
+
+priv fn group_at(c: std.json.Cursor, src: [u8], at: str) fails { LookFault } {
+    let kind = c.kind() catch { bad => fail syntax(src, bad) }
+    if kind != std.json.Kind.Object { fail .Kind { at: at.clone(), want: .Group } }
+}
+
+priv fn words_at(c: std.json.Cursor, at: str, cap: u64) -> str fails { LookFault } {
+    let text = c.as_str() catch { std.json.Bad { .. } => fail .Kind { at: at.clone(), want: .Words } }
+    if text.len() > cap { fail .Kind { at: at.clone(), want: .Words } }
+    for b in std.bytes.of_str(text) { if b < 32 || b == 127 { fail .Kind { at: at.clone(), want: .Words } } }
+    text
+}
+
+/// `#RRGGBB` and nothing else.
+pub fn hex_color(text: str) -> Option<u32> {
+    if text.len() != 7 || text.byte(0) != 35 { return .None }
+    let rgb: u32 = 0
+    for i in 1..7 {
+        let b = text.byte(i)
+        let digit = if b >= 48 && b <= 57 { b - 48 } else if b >= 65 && b <= 70 { b - 55 } else if b >= 97 && b <= 102 { b - 87 } else { return .None }
+        rgb = rgb * 16 + digit.to_u32()
+    }
+    .Some(rgb)
+}
+
+priv fn read_tones(c: std.json.Cursor, src: [u8], at: str, side: bool) -> Tones fails { LookFault } {
+    group_at(c, src, at)?
+    let out = Tones {}
+    let scratch = look_of(1, false)
+    let walk = c
+    loop {
+        let next = walk.next_field() catch { bad => fail syntax(src, bad) }
+        let .Some(f) = next else { break }
+        let key = f.key_str() catch { bad => fail syntax(src, bad) }
+        let here = "$at.$key"
+        if key == "sidebar" && !side {
+            let inner = read_tones(f.value, src, here, true)?
+            out.side = inner.main
+            continue
+        }
+        if side && !on_side(key) || !scratch.tint(key, 0) { fail .Unknown { at: move here } }
+        let text = f.value.as_str() catch { std.json.Bad { .. } => fail .Kind { at: move here, want: .Color } }
+        let .Some(rgb) = hex_color(text) else { fail .Kind { at: move here, want: .Color } }
+        out.main.push(ColorSet { key: move key, rgb })
+    }
+    out
+}
+
+priv fn Custom.read_shape(mut out: Custom, c: std.json.Cursor, src: [u8], at: str) fails { LookFault } {
+    group_at(c, src, at)?
+    let walk = c
+    loop {
+        let next = walk.next_field() catch { bad => fail syntax(src, bad) }
+        let .Some(f) = next else { break }
+        let key = f.key_str() catch { bad => fail syntax(src, bad) }
+        let here = "$at.$key"
+        let text = at == "text"
+        if text && (key == "font" || key == "message_font") {
+            let family = words_at(f.value, here, NAME_CAP)?
+            // The renderer takes a name with a slash as a file to open.
+            if family.contains("/") || family.starts_with(".") { fail .Font { at: move here, name: move family } }
+            if key == "font" { out.font = move family } else { out.message_font = move family }
+            continue
+        }
+        if !text && key == "sidebar_side" {
+            let where = f.value.as_str() catch { std.json.Bad { .. } => fail .Kind { at: move here, want: .Side } }
+            if where != "left" && where != "right" { fail .Kind { at: move here, want: .Side } }
+            out.switches.push(SwitchSet { key: "sidebar_right", on: where == "right" })
+            continue
+        }
+        if !text && is_switch(key) {
+            let on = f.value.as_bool() catch { std.json.Bad { .. } => fail .Kind { at: move here, want: .Switch } }
+            out.switches.push(SwitchSet { key: move key, on })
+            continue
+        }
+        let .Some((lo, hi)) = limits(key) else { fail .Unknown { at: move here } }
+        if in_text(key) != text { fail .Unknown { at: move here } }
+        let value = f.value.as_f64() catch { std.json.Bad { .. } => fail .Kind { at: move here, want: .Number } }
+        if !(value >= lo.to_f64() && value <= hi.to_f64()) { fail .Range { at: move here, lo, hi } }
+        out.numbers.push(NumberSet { key: move key, value: value.to_f32() })
+    }
+}
+
+/// Reads a whole file, or says what is wrong with it.
+pub fn read_custom(src: [u8]) -> Custom fails { LookFault } {
+    if src.len == 0 || src.len > CUSTOM_CAP { fail .Unsafe }
+    let root = std.json.Cursor.new(src)
+    // One pass over everything first, so a missing brace is reported where it is.
+    let whole = root
+    whole.skip_value() catch { bad => fail syntax(src, bad) }
+    if !whole.at_end() { fail syntax(src, std.json.Bad { at: whole.offset(), expected: "", found: .Other }) }
+    group_at(root, src, "theme.json")?
+    let out = Custom {}
+    let walk = root
+    loop {
+        let next = walk.next_field() catch { bad => fail syntax(src, bad) }
+        let .Some(f) = next else { break }
+        let key = f.key_str() catch { bad => fail syntax(src, bad) }
+        match key {
+            "version" => {
+                let n = f.value.as_u64() catch { std.json.Bad { .. } => fail .Kind { at: move key, want: .Version } }
+                if n != 1 { fail .Kind { at: move key, want: .Version } }
+            }
+            "name" => out.name = words_at(f.value, key, NAME_CAP)?
+            "layout" | "text" => out.read_shape(f.value, src, key)?
+            "light" => out.light = read_tones(f.value, src, key, false)?
+            "dark" => out.dark = read_tones(f.value, src, key, false)?
+            _ => fail .Unknown { at: move key }
+        }
+    }
+    // Both appearances are checked now, so changing to dark at night cannot fail.
+    for variant in 1..5 { for dark in [false, true] { out.dress(look_of(variant, dark)).check()? } }
+    out
+}
+
+// Wearing it
+
+priv fn Look.set_number(mut l: Look, key: str, x: f32) {
+    match key {
+        "sidebar_width" => l.side = x
+        "header_height" => l.header = x
+        "row_height" => l.row = x
+        "row_margin" => l.row_margin = x
+        "row_radius" => l.row_round = x
+        "avatar_size" => l.face = x
+        "conversation_width" => l.column = x
+        "message_width" => l.message_w = x
+        "bubble_radius" => l.round = x
+        "bubble_padding_x" => l.bubble_x = x
+        "bubble_padding_y" => l.bubble_y = x
+        "message_gap" => l.near = x
+        "group_gap" => l.apart = x
+        "wallpaper_strength" => l.paper_ink = std.num.min(l.paper_ink * x, 1.0)
+        "title_size" => l.title_pt = x
+        "name_size" => l.name_pt = x
+        "preview_size" => l.gist_pt = x
+        "message_size" => l.body_pt = x
+        "message_line" => l.body_line = x
+        _ => {}
+    }
+}
+
+priv fn Look.set_switch(mut l: Look, key: str, on: bool) {
+    match key {
+        "sidebar_right" => l.side_right = on
+        "row_preview" => l.row_gist = on
+        "row_dividers" => l.row_rules = on
+        "bubble_tails" => l.tails = on
+        "wallpaper" => l.bare = !on
+        _ => {}
+    }
+}
+
+/// A line for type of this size: 13 on 17, 14 on 18, 17 on 22.
+priv fn line_for(pt: f32) -> f32 { std.f32.round(pt * 1.3) }
+
+/// Text always keeps the room it needs, whatever heights the file asks for.
+priv fn Look.make_room(mut l: Look) {
+    l.title_line = line_for(l.title_pt)
+    l.header = std.num.max(l.header, l.title_line + 20.0)
+    l.apart = std.num.max(l.apart, l.near)
+    l.body_line = std.num.max(l.body_line, std.f32.ceil(l.body_pt * 1.15))
+    let line = std.num.max(l.row_line, 20.0)
+    let words = if l.row_gist { 2.0 * line + 2.0 } else { line }
+    l.row = std.num.max(l.row, std.num.max(words, l.face) + 7.0)
+}
+
+pub fn Custom.dress(c: Custom, move base: Look) -> Outfit {
+    let l = move base
+    let (sized, spaced) = (false, false)
+    for n in c.numbers {
+        l.set_number(n.key, n.value)
+        if n.key == "message_size" { sized = true }
+        if n.key == "message_line" { spaced = true }
+        if n.key == "name_size" || n.key == "preview_size" { l.row_line = line_for(std.num.max(l.name_pt, l.gist_pt)) }
+    }
+    if sized && !spaced { l.body_line = line_for(l.body_pt) }
+    for n in c.switches { l.set_switch(n.key, n.on) }
+    l.own_face = !c.font.is_empty()
+    l.own_body = !c.message_font.is_empty()
+    if !c.numbers.is_empty() { l.make_room() }
+    let tones = if l.dark { c.dark } else { c.light }
+    for t in tones.main { let _ = l.tint(t.key, t.rgb) }
+    let rail = l.clone()
+    // A new background takes what floats on it along, until the file says otherwise.
+    for t in tones.side { if t.key == "background" { rail.panel = t.rgb; rail.pill = t.rgb; rail.float = t.rgb } }
+    for t in tones.side { let _ = rail.tint(t.key, t.rgb) }
+    let house = Palette { canvas: l.canvas, mine: l.mine, mine_soft: l.mine_soft, on_mine: l.on_mine, played: l.played }
+    Outfit { look: move l, rail: move rail, house }
+}
+
+// Reading comfort
+
+priv fn channel(c: u32) -> f64 {
+    let x = c.to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn luminance(rgb: u32) -> f64 { 0.2126 * channel((rgb >> 16) & 255) + 0.7152 * channel((rgb >> 8) & 255) + 0.0722 * channel(rgb & 255) }
+
+/// How far apart two colours are, from 1 to 21, as WCAG counts it.
+pub fn legibility(a: u32, b: u32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b))
+    (if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }).to_f32()
+}
+
+priv struct Pair { at: str, ink: u32, on: str, under: u32, least: f32 }
+
+priv fn pair(at: str, ink: u32, on: str, under: u32, least: f32) -> Pair { Pair { at: at.clone(), ink, on: on.clone(), under, least } }
+
+pub fn Outfit.check(o: Outfit) fails { LookFault } {
+    let l = o.look
+    let r = o.rail
+    let mode = if l.dark { "dark" } else { "light" }
+    let all: Vec<Pair> = [
+        pair("text", l.ink, "settings", sheet_fill(l.dark), 4.5)
+        pair("text", l.ink, "settings", group_fill(l.dark), 4.5)
+        pair("text", l.ink, "background", l.panel, 4.5)
+        pair("text", l.ink, "bar", l.bar, 4.5)
+        pair("text", l.ink, "incoming_bubble", l.raised, 4.5)
+        pair("text", l.ink, "outgoing_bubble", l.mine, 4.5)
+        pair("text", l.ink, "floating", l.float, 4.5)
+        pair("text", l.ink, "reply_field", l.slot, 4.5)
+        pair("text", l.ink, "button", l.button, 4.5)
+        pair("text", l.ink, "selected", l.chosen, 4.5)
+        pair("text", l.ink, "highlight", l.mark, 4.5)
+        pair("text_secondary", l.soft, "settings", sheet_fill(l.dark), 4.5)
+        pair("text_secondary", l.soft, "settings", group_fill(l.dark), 4.5)
+        pair("text_secondary", l.soft, "bar", l.bar, 4.5)
+        pair("text_secondary", l.soft, "floating", l.float, 4.5)
+        pair("text_secondary", l.soft, "incoming_bubble", l.raised, 4.5)
+        pair("text_tertiary", l.faint, "incoming_bubble", l.raised, 4.5)
+        pair("text_tertiary", l.faint, "reply_field", l.slot, 4.5)
+        pair("text_disabled", l.idle, "button", l.button, 2.5)
+        pair("accent", l.accent, "incoming_bubble", l.raised, 4.5)
+        pair("accent", l.accent, "bar", l.bar, 4.5)
+        pair("accent", l.accent, "floating", l.float, 4.5)
+        pair("primary_button_text", l.on_solid, "primary_button", l.solid, 4.5)
+        pair("badge_text", l.on_badge, "badge", l.badge, 4.5)
+        pair("tint_text", l.on_chip, "tint", l.chip, 4.5)
+        pair("outgoing_detail", l.mine_soft, "outgoing_bubble", l.mine, 4.5)
+        pair("outgoing_accent", l.on_mine, "outgoing_bubble", l.mine, 4.5)
+        pair("outgoing_played", l.played, "outgoing_bubble", l.mine, 3.0)
+        pair("sidebar.text", r.ink, "sidebar.background", r.panel, 4.5)
+        pair("sidebar.text", r.ink, "sidebar.selected", r.chosen, 4.5)
+        pair("sidebar.text", r.ink, "sidebar.button", r.button, 4.5)
+        pair("sidebar.text", r.ink, "sidebar.floating", r.float, 4.5)
+        pair("sidebar.text", r.ink, "sidebar.profile_button", r.pill, 4.5)
+        pair("sidebar.text", r.ink, "sidebar.highlight", r.mark, 4.5)
+        pair("sidebar.text_secondary", r.soft, "sidebar.background", r.panel, 4.5)
+        pair("sidebar.text_tertiary", r.faint, "sidebar.background", r.panel, 4.5)
+        pair("sidebar.text_tertiary", r.faint, "sidebar.search_field", r.well, 4.5)
+        pair("sidebar.selected_text", r.on_chosen, "sidebar.selected", r.chosen, 4.5)
+        pair("sidebar.accent", r.accent, "sidebar.background", r.panel, 4.5)
+        pair("sidebar.primary_button_text", r.on_solid, "sidebar.primary_button", r.solid, 4.5)
+        pair("sidebar.badge_text", r.on_badge, "sidebar.badge", r.badge, 4.5)
+        pair("sidebar.tint_text", r.on_chip, "sidebar.tint", r.chip, 4.5)
+    ]
+    for p in all {
+        let has = legibility(p.ink, p.under)
+        if has < p.least { fail .Contrast { at: "$mode.${p.at}", on: "$mode.${p.on}", has, least: p.least } }
+    }
+    // Group chats use eight fixed sender colours on the incoming bubble.
+    for hue in 0..8 {
+        let has = legibility(name_ink(l, hue), l.raised)
+        if has < 4.5 { fail .SenderNames { on: "$mode.incoming_bubble", has } }
+    }
+    // A chat can wear any of the built-in themes over this look.
+    for t in tints() {
+        let has = legibility(l.ink, palette(t, l.dark).mine)
+        if has < 4.5 { fail .Contrast { at: "$mode.text", on: t.clone(), has, least: 4.5 } }
+    }
+}
+
+/// Takes on a look. Rows and line breaks were measured for the old one, so both are found again.
+pub fn Fio.put_on(mut s: Fio, move o: Outfit) {
+    s.look = move o.look
+    s.rail = move o.rail
+    s.house = o.house
+    s.breaks.clear()
+    s.refit_side()
+}
+
+// Settings
+
+pub fn Fio.fault_words(s: Fio, f: LookFault) -> str {
+    match f {
+        .Unsafe => s.tr("theme.json precisa ser um arquivo comum, seu, com até 32 KB.", "theme.json has to be an ordinary file of yours, up to 32 KB.")
+        .Syntax { line, column } => s.tr("O JSON tem um erro na linha $line, coluna $column.", "The JSON has a mistake at line $line, column $column.")
+        .Unknown { at } => s.tr("Não existe a opção $at.", "There is no setting called $at.")
+        .Kind { at, want } => match want {
+            .Group => s.tr("$at precisa ser um grupo entre chaves.", "$at has to be a group in braces.")
+            .Number => s.tr("$at precisa ser um número.", "$at has to be a number.")
+            .Switch => s.tr("$at precisa ser true ou false.", "$at has to be true or false.")
+            .Words => s.tr("$at precisa ser um texto curto.", "$at has to be a short piece of text.")
+            .Side => s.tr("$at precisa ser left ou right.", "$at has to be left or right.")
+            .Color => s.tr("$at precisa ser uma cor como #1B69B6.", "$at has to be a color like #1B69B6.")
+            .Version => s.tr("Este WhatsBlood lê a versão 1 do arquivo.", "This WhatsBlood reads version 1 of the file.")
+        }
+        .Range { at, lo, hi } => s.tr("$at precisa ficar entre ${short_number(lo)} e ${short_number(hi)}.", "$at has to be between ${short_number(lo)} and ${short_number(hi)}.")
+        .Font { at, name } => s.tr("$at: a fonte $name não está instalada neste Mac.", "$at: the font $name isn’t installed on this Mac.")
+        .SenderNames { on, has } => s.tr("O contraste dos nomes no grupo sobre $on é ${short_number(has)} e precisa ser de pelo menos 4,5.", "The contrast of sender names on $on is ${short_number(has)} and needs to be at least 4.5.")
+        .Contrast { at, on, has, least } => s.tr("Difícil de ler: $at sobre $on tem contraste ${short_number(has)} e precisa de ${short_number(least)}.", "Hard to read: $at on $on has a contrast of ${short_number(has)} and needs ${short_number(least)}.")
+    }
+}
+
+/// One decimal at most, and none when it says nothing. Rounded down, so 4.46 never reads as 4.5.
+pub fn short_number(x: f32) -> str {
+    let tenths = std.f32.floor(x * 10.0 + 0.001).to_u64()
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+pub fn Fio.custom_value(s: Fio) -> str {
+    if !(s.custom.fault is .None) { return s.tr("Com erro", "Has a problem") }
+    if !s.custom.here { return s.tr("Original", "Original") }
+    if s.custom.name.is_empty() { s.tr("Personalizado", "Custom") } else { s.custom.name.clone() }
+}
+
+pub fn Fio.look_in_use(s: Fio) -> str {
+    if s.custom.applied { s.tr("O visual anterior continua em uso.", "Your previous look is still in use.") }
+    else { s.tr("O visual original está em uso.", "You’re using the original look.") }
+}
+
+pub fn Fio.custom_command(mut s: Fio, name: str) -> bool {
+    if name != "lookFile" && name != "lookReset" { return false }
+    if s.menu.name == "customLook" { s.acts.push(.CustomLook(name.clone())) }
+    true
+}
+
+pub fn custom_page(s: Fio, mut v: ui.View<Msg>) {
+    let c = s.custom
+    if c.fault is .Some(f) {
+        let st = v.style(ui.Style { bg: paint(s.look.mark), radius: 11.0 })
+        v.row("fault", ui.Box { gap: 8.0, pad: ui.Insets.xy(15.0, 12.0), style: st }) { mut v =>
+            v.system_symbol("s", "exclamationmark.triangle", 18.0, 13.0, 1, .Color { color: ui.Color.from_rgb(s.look.ink, 1.0) })
+            v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+                say_fill(mut v, "what", s.fault_words(f), plain(ui.FACE_MEDIUM), s.look.ink)
+                say_fill(mut v, "then", s.look_in_use(), plain(ui.FACE_REGULAR), s.look.ink)
+            }
+        }
+        v.describe_live_polite()
+        gap_h(mut v, "after", 16.0)
+    }
+    let rows: Vec<Choice> = [item("lookFile", if c.here { s.tr("Mostrar o arquivo no Finder", "Show the file in Finder") } else { s.tr("Usar Slate e mostrar no Finder", "Use Slate and show in Finder") }, "doc.text")]
+    if c.here { rows.push(item("lookReset", s.tr("Voltar ao visual original", "Go back to the original look"), "arrow.uturn.backward")) }
+    groups(s, mut v, rows)
+    let words = if c.here { s.tr("Edite theme.json em qualquer editor de texto. A janela muda assim que você salva. O tema de uma conversa continua valendo só para ela.", "Edit theme.json in any text editor. The window changes as soon as you save. A chat’s own theme still applies to that chat.") }
+        else if c.kept > 0 { s.tr("O visual original voltou. Seu arquivo ficou guardado como theme-old-${c.kept}.json.", "The original look is back. Your file was kept as theme-old-${c.kept}.json.") }
+        else { s.tr("Slate mostra mais conversas e aumenta a letra das mensagens. Você pode editar as cores e o layout em theme.json.", "Slate fits more chats and makes messages easier to read with larger type. Edit theme.json to change colors, text and layout.") }
+    v.col("note", ui.Box { pad: ui.Insets.xy(12.0, 12.0) }) { mut v => say_fill(mut v, "text", words, typed(12.5, 17.0, ui.FACE_REGULAR), s.look.soft) }
+}

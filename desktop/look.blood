@@ -1,5 +1,6 @@
 /// How the window looks: one list, one conversation, white or near-black, with green for what is
 /// yours or needs you. The four variations change only the wallpaper, the spacing or the type size.
+/// A person's `theme.json` changes any of it. See custom_look.blood.
 namespace desktop
 
 pub struct Look {
@@ -10,6 +11,8 @@ pub struct Look {
     paper: bool = true
     /// This variant never draws it.
     plain: bool = false
+    /// No wallpaper until a chat asks for one.
+    bare: bool = false
     paper_ink: f32
     /// Behind the chat list.
     panel: u32
@@ -25,6 +28,8 @@ pub struct Look {
     slot: u32
     /// Round buttons that sit on a panel or a bar.
     button: u32
+    /// Your own button under the chat list.
+    pill: u32
     line: u32
     ink: u32
     soft: u32
@@ -58,6 +63,12 @@ pub struct Look {
     // Spacing and type, in points.
     /// A chat's row, its separator included.
     row: f32 = 69.0
+    /// Beside a row's card, and the card's corners.
+    row_margin: f32 = 16.0
+    row_round: f32 = 8.0
+    /// The last message under the name, and the line between two rows.
+    row_gist: bool = true
+    row_rules: bool = true
     face: f32 = 48.0
     name_pt: f32 = 14.0
     gist_pt: f32 = 13.0
@@ -70,6 +81,20 @@ pub struct Look {
     apart: f32 = 12.0
     body_pt: f32 = 13.0
     body_line: f32 = 16.0
+    title_pt: f32 = 14.0
+    title_line: f32 = 18.0
+    /// Names and previews, or messages, use the fonts in the person's file.
+    own_face: bool = false
+    own_body: bool = false
+    round: f32 = 12.0
+    tails: bool = true
+    /// The widest a message gets, and the whole conversation. 0 fills the window.
+    message_w: f32 = 540.0
+    column: f32 = 0.0
+    // The window's two columns.
+    side: f32 = 320.0
+    side_right: bool = false
+    header: f32 = 56.0
 }
 
 /// How tall a chat's row is, so the list can place one before it has been laid out.
@@ -88,7 +113,7 @@ pub fn look_of(variant: u64, dark: bool) -> Look {
 priv fn day() -> Look {
     Look {
         dark: false, paper_ink: 0.17
-        canvas: 0xF4EFE8, panel: 0xFFFFFF, bar: 0xF8F7F5, raised: 0xFFFFFF, float: 0xFFFFFF, well: 0xF1F1F0, slot: 0xFFFFFF, button: 0xEBEBE9, line: 0xE4E3E1
+        canvas: 0xF4EFE8, panel: 0xFFFFFF, bar: 0xF8F7F5, raised: 0xFFFFFF, float: 0xFFFFFF, well: 0xF1F1F0, slot: 0xFFFFFF, button: 0xEBEBE9, pill: 0xFFFFFF, line: 0xE4E3E1
         ink: 0x0A0A0A, soft: 0x5A5F5D, faint: 0x676C6A, idle: 0x8A8F8D
         accent: 0x087A45, solid: 0x00A859, on_solid: 0x051F12, badge: 0x098749, on_badge: 0xFFFFFF
         mine: 0xD9FDD3, mine_soft: 0x4F6B55, on_mine: 0x135E3C, played: 0x087A45, chip: 0xD9FDD3, on_chip: 0x135E3C, chosen: 0xE6E6E5, on_chosen: 0x515654, mark: 0xFCF1D5, thread: 0x00A859
@@ -98,7 +123,7 @@ priv fn day() -> Look {
 priv fn night() -> Look {
     Look {
         dark: true, paper_ink: 0.078
-        canvas: 0x0B0B0B, panel: 0x1F1F1F, bar: 0x101010, raised: 0x242626, float: 0x242626, well: 0x191919, slot: 0x191919, button: 0x2E2E2E, line: 0x323232
+        canvas: 0x0B0B0B, panel: 0x1F1F1F, bar: 0x101010, raised: 0x242626, float: 0x242626, well: 0x191919, slot: 0x191919, button: 0x2E2E2E, pill: 0x1B1A1A, line: 0x323232
         ink: 0xF7F8F8, soft: 0x9C9C9C, faint: 0x9C9C9C, idle: 0x7C807E
         accent: 0x28C467, solid: 0x28C467, on_solid: 0x0B1F14, badge: 0x28C467, on_badge: 0x0B1F14
         mine: 0x174B39, mine_soft: 0xAFBDB6, on_mine: 0xD9FDD3, played: 0x28C467, chip: 0x113529, on_chip: 0xD9FDD3, chosen: 0x494949, on_chosen: 0xCACACA, mark: 0x4A3F1C, thread: 0x28C467

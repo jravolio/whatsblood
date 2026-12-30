@@ -211,12 +211,13 @@ priv fn menu_card(s: Fio, mut v: ui.View<Msg>, items: Vec<Choice>, kind: str, ke
     let over = s.over_menu(kind)
     let w: f32 = if nav { 254.0 } else if short { 153.0 } else { REACT_W }
     for i in items { if i.group { height += gap } }
+    let chat_at = (s.main_end() - REACT_W - 16.0, s.look.header - 7.0)
     let (a, b): (f32, f32) = match kind {
-        "nav" => (16.0, s.h - height - 61.0)
-        "list" => (81.0, 47.0)
-        "chat" => (s.w - w - 16.0, 49.0)
-        "attach" => (s.side_w() + 16.0, s.h - height - 51.0)
-        "emoji" => (s.w - w - 60.0, s.h - height - 51.0)
+        "nav" => (s.side_x() + 16.0, s.h - height - 61.0)
+        "list" => (s.side_x() + s.side_lead() - 3.0, s.look.header - 9.0)
+        "chat" => chat_at
+        "attach" => (s.main_x() + s.margin(), s.h - height - 51.0)
+        "emoji" => (s.main_end() - w - 60.0, s.h - height - 51.0)
         "muteMenu" | "pinMenu" => {
             let entries = s.parent_items()
             let above = s.over_menu(s.menu.parent())
@@ -227,8 +228,12 @@ priv fn menu_card(s: Fio, mut v: ui.View<Msg>, items: Vec<Choice>, kind: str, ke
                 if entry.key == kind { start = size-10.0 }
                 size += pitch
             }
-            let top = std.num.clamp(s.menu.y,6.0,s.h-size-above-6.0) + above
-            (if s.menu.x + 225.0 + w + 4.0 < s.w { s.menu.x + 222.0 } else { s.menu.x - w + 3.0 }, top+start)
+            // The chat menu hugs the conversation's right edge, even with the list on the right.
+            let chat = s.menu.parent() == "chat"
+            let (left, y) = if chat { chat_at } else { (s.menu.x, s.menu.y) }
+            let top = std.num.clamp(y,6.0,s.h-size-above-6.0) + above
+            let right = !chat && left + REACT_W + w + 4.0 < s.w
+            (if right { left + REACT_W - 3.0 } else { left - w + 3.0 }, top+start)
         }
         _ => (s.menu.x, s.menu.y)
     }
@@ -287,7 +292,7 @@ priv fn emoji_picker(s: Fio, mut v: ui.View<Msg>) {
     let icons = emojis()
     let card = v.style(ui.Style { bg:paint(l.panel), border:paint(l.line), border_w:0.8, radius:14.0, shadow_blur:22.0, shadow_dy:4.0, shadow_alpha:0.22 })
     let key = v.style(ui.Style { bg:wash(l.ink,0.0), hover_bg:paint(l.chosen), pressed_bg:paint(l.button), radius:8.0 })
-    v.col("pop",ui.Box { pad:ui.Insets { left:s.w-356.0, top:s.h-h-51.0 } }) { mut v =>
+    v.col("pop",ui.Box { pad:ui.Insets { left:s.main_end()-s.margin()-340.0, top:s.h-h-51.0 } }) { mut v =>
         v.col("menu",ui.Box { w:.Fixed { pt:288.0 }, h:.Fixed { pt:h }, style:card, pad:ui.Insets.xy(8.0,8.0) }) { mut v =>
             for row in 0..4 {
                 v.row_ix(row,ui.Box { h:.Fixed { pt:34.0 } }) { mut v =>

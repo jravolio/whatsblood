@@ -103,9 +103,13 @@ The default style is Standard. To open another version, quit the existing window
 FIO_LANGUAGE=en FIO_THEME=dark ./scripts/window
 ```
 
-## Run a local add-on
+## Customize your workspace
 
-An add-on is a small program that reads chats or suggests replies through `wblood`. Use a source checkout or a kit you build from one. The 0.3.0 downloads and Homebrew packages do not include add-ons. Add-ons run under your account. Review the code first, then follow the [add-on guide](PLUGINS.md).
+For these features, [build from source](#build-and-verify) or use a kit from the current source. They are unavailable in the 0.3.0 downloads and Homebrew packages.
+
+Choose **Settings › Appearance › Custom look › Use Slate and show in Finder**. Edit `theme.json` in a text editor. Saving applies the new layout to open windows. A bad edit keeps the last working look until you fix it or restart. The [appearance guide](CUSTOMIZATION.md) includes five layouts and the exact settings for type, color and spacing. Per-chat bubble and wallpaper choices still apply.
+
+[Local add-ons](PLUGINS.md) can read chats and suggest replies through `wblood`. They run under your account. Review the code first.
 
 ## What stays on disk
 

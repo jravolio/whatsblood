@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "name": "Compact inbox",
+  "layout": {
+    "sidebar_width": 280,
+    "header_height": 44,
+    "row_height": 34,
+    "row_preview": false,
+    "row_dividers": false,
+    "row_margin": 6,
+    "row_radius": 6,
+    "avatar_size": 24,
+    "message_width": 640,
+    "message_gap": 2,
+    "group_gap": 8,
+    "bubble_radius": 6,
+    "bubble_tails": false,
+    "bubble_padding_x": 10,
+    "bubble_padding_y": 5,
+    "wallpaper": false
+  },
+  "text": {
+    "title_size": 13,
+    "name_size": 13,
+    "preview_size": 12,
+    "message_size": 13,
+    "message_line": 17
+  }
+}

@@ -12,6 +12,7 @@ pub fn Fio.choose(mut s: Fio, name: str, chat: u64, id: u64) {
     }
     if s.media_command(name, chat, id) { return }
     if s.style_command(name) { return }
+    if s.custom_command(name) { return }
     if s.card_command(name, chat, id) { return }
     if name == "more" { s.menu.more = !s.menu.more; return }
     if name == "moreItems" { s.collect(true); return }
@@ -98,10 +99,7 @@ pub fn Fio.choose(mut s: Fio, name: str, chat: u64, id: u64) {
         }
         _ => {
             s.menu = Panel { name:name.clone(), chat:c, id:m, revision }
-            if s.menu.submenu() {
-                s.menu.x = if old == "chat" { s.w-241.0 } else { x }
-                s.menu.y = if old == "chat" { 49.0 } else { y }
-            }
+            if s.menu.submenu() { s.menu.x = x; s.menu.y = y }
             if s.menu.submenu() || nested && s.menu.modal() && name != "settings" { s.menu.trail = prior.visited() }
             if name == "name" { s.menu.field.set(s.prefs.name) }
             if name == "about" { s.menu.field.set(s.prefs.about) }

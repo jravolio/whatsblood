@@ -32,6 +32,7 @@ pub fn Fio.option_value(s: Fio, key: str) -> str {
             _ => s.tr("Igual ao sistema","System default")
         }
     }
+    if key=="customLook" && s.menu.name=="appearance" { return s.custom_value() }
     if s.menu.name=="account" && key=="language" {
         return match s.prefs.language {
             "pt" => "Português (Brasil)"
@@ -60,6 +61,7 @@ priv fn Fio.keywords(s: Fio, key: str) -> str {
         "display" => s.tr("Igual ao sistema | Escura | Clara | Modo escuro", "System default | Dark | Light | Dark mode")
         "profile" => s.tr("Nome | Recado | Alterar foto", "Name | About | Change photo")
         "language" => "Português | English"
+        "customLook" => s.tr("Fonte | Tamanho do texto | Largura da lista | Cores | Espaçamento | theme.json", "Font | Text size | Sidebar width | Colors | Spacing | Density | theme.json")
         "animations" => s.tr("Reproduzir GIFs automaticamente", "Autoplay GIFs")
         _ => ""
     }
@@ -74,6 +76,7 @@ pub fn Fio.settings_matches(s: Fio, text: str) -> Vec<Choice> {
         item("language",s.tr("Idioma do app","App language"),"globe")
         item("display",s.tr("Aparência do app","App appearance"),"circle.lefthalf.filled")
         item("animations",s.tr("Animações","Animations"),"play.circle")
+        item("customLook",s.tr("Visual personalizado","Custom look"),"slider.horizontal.3")
         item("chatTheme",s.tr("Tema padrão das conversas","Default chat theme"),"paintbrush")
         item("chatBubble",s.tr("Balão de conversa","Chat bubble"),"bubble.right")
         item("chatWall",s.tr("Papel de parede","Wallpaper"),"photo")

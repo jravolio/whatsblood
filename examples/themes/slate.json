@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "name": "Slate",
+  "layout": {
+    "sidebar_width": 328,
+    "header_height": 52,
+    "row_height": 54,
+    "row_margin": 10,
+    "row_dividers": false,
+    "avatar_size": 34,
+    "conversation_width": 840,
+    "message_width": 580,
+    "message_gap": 3,
+    "group_gap": 12,
+    "bubble_tails": false,
+    "bubble_radius": 9,
+    "wallpaper": false
+  },
+  "text": {
+    "name_size": 14,
+    "preview_size": 12,
+    "message_size": 15,
+    "message_line": 20
+  },
+  "light": {
+    "conversation": "#FFFFFF",
+    "bar": "#FFFFFF",
+    "incoming_bubble": "#F0F2F5",
+    "outgoing_bubble": "#DFEBFF",
+    "outgoing_detail": "#435B80",
+    "outgoing_accent": "#184DA1",
+    "outgoing_played": "#356BC2",
+    "text": "#172032",
+    "text_tertiary": "#52627A",
+    "accent": "#204FA6",
+    "primary_button": "#2559B1",
+    "primary_button_text": "#FFFFFF",
+    "badge": "#2559B1",
+    "badge_text": "#FFFFFF",
+    "sidebar": {
+      "background": "#F6F7F9",
+      "search_field": "#E8EBF0",
+      "selected": "#DDE7F7",
+      "selected_text": "#344766"
+    }
+  },
+  "dark": {
+    "conversation": "#171A1F",
+    "bar": "#171A1F",
+    "incoming_bubble": "#292E36",
+    "outgoing_bubble": "#203D6A",
+    "outgoing_detail": "#C3D7F9",
+    "outgoing_accent": "#A7CCFF",
+    "outgoing_played": "#88B5FB",
+    "text": "#F3F5FA",
+    "text_tertiary": "#ACB7C7",
+    "accent": "#90BBFF",
+    "primary_button": "#90BBFF",
+    "primary_button_text": "#112C52",
+    "badge": "#90BBFF",
+    "badge_text": "#112C52",
+    "sidebar": {
+      "background": "#101318",
+      "search_field": "#23272E",
+      "selected": "#233652",
+      "selected_text": "#C8DAF6"
+    }
+  }
+}
