@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "id": "catch-up",
+  "name": "Catch up",
+  "version": "1.0.0",
+  "description": "Finds chats waiting on you and sums up what one chat needs. Reads only.",
+  "runtime": "python3",
+  "entry": "main.py",
+  "commands": {
+    "waiting": {
+      "description": "List chats where someone else wrote last, unread ones first. Shows 10 unless you give a number.",
+      "usage": "[COUNT]",
+      "permissions": ["chats"]
+    },
+    "brief": {
+      "description": "For one chat, collect messages since your last one, open questions, links and files. Reads the latest 50 unless you give a number up to 100.",
+      "usage": "[COUNT]",
+      "permissions": ["messages"]
+    }
+  }
+}

@@ -4,15 +4,21 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 from desktop import invoke, verify_png
 from harness import ART, BUILD, ROOT, isolated, wait_until
 from headless import closed
+import kit_addons
+
+sys.path.insert(0, str(ROOT/'packaging'))
+import kit_files  # noqa: E402
 
 KIT = 'WhatsBlood for Mac'
 NAME = 'WhatsBlood-macOS-arm64.zip'
+TOP = ('wblood', 'fio', 'LICENSE')
 
 
 def run(cmd, **kwargs):
@@ -52,6 +58,7 @@ def verify_kit(path):
             wait_until(lambda:closed(app))
         assert cli('status')==initial
         wait_until(lambda:closed(app))
+    kit_addons.verify(path)
     run(['/usr/bin/codesign', '--verify', '--strict', '--deep', bundle])
 
 
@@ -62,15 +69,18 @@ def main():
         stage=tmp/KIT
         stage.mkdir()
         run(['/usr/bin/ditto', BUILD/'WhatsBlood.app', stage/'WhatsBlood.app'])
-        for name in ('wblood', 'fio', 'LICENSE'):
+        for name in TOP:
             shutil.copy2(ROOT/name,stage/name)
         shutil.copy2(ROOT/'docs/AGENT.md',stage/'AGENT.md')
+        kit_files.copy(stage)
         out=tmp/NAME
         run(['/usr/bin/ditto','-c','-k','--norsrc','--keepParent',stage,out])
         with zipfile.ZipFile(out) as z:
             assert z.testzip() is None
             expected={str(p.relative_to(tmp)) for p in stage.rglob('*') if p.is_file()}
             assert {file for file in z.namelist() if not file.endswith('/')}==expected
+            loose={file[len(KIT)+1:] for file in expected if '/WhatsBlood.app/' not in file}
+            assert loose=={*TOP,'AGENT.md',*kit_files.listed()},loose
             assert [x for x in z.namelist() if '.sqlite' in x]==[KIT+'/WhatsBlood.app/Contents/Resources/seed.sqlite']
         extracted=tmp/'Cópia local'
         run(['/usr/bin/ditto','-x','-k',out,extracted])

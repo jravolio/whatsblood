@@ -24,6 +24,10 @@ A plain command needs a running engine. A one-shot command reuses a compatible s
 
 The [Mac launcher](packaging/README.md) and [Linux launcher](scripts/linux_session.py) keep separate archives. Nothing synchronizes between computers. Each watcher tracks its own archive identity and sequence. A crash before saving the checkpoint can replay an event, so consumers should deduplicate on both values.
 
+## Add-ons
+
+[Add-ons](docs/PLUGINS.md) run as local processes. The host checks a command's grants and chat selection, then calls `wblood` for each permitted operation. A proposal still waits for the owner's review. The grants apply to the API. Add-on code runs with the owner's operating system privileges.
+
 ## Trust boundary
 
 The agent listener has no send, approval or editor access. These restrictions apply to that interface. The owner of the operating system account can access the other socket and the unencrypted files. Use only trusted processes and synthetic data.

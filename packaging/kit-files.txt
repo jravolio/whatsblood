@@ -1,0 +1,15 @@
+# Files both downloadable kits carry at the same path as in the source.
+# Nothing else under sdk/, examples/ or docs/ ships. Add a line to include a file.
+cli/README.md
+docs/AGENT.md
+docs/PLUGINS.md
+examples/plugins/away-note/main.py
+examples/plugins/away-note/plugin.json
+examples/plugins/catch-up/main.py
+examples/plugins/catch-up/plugin.json
+sdk/host.py
+sdk/manifest.py
+sdk/python/wblood_plugin.py
+sdk/runner.py
+sdk/template/main.py
+sdk/template/plugin.json

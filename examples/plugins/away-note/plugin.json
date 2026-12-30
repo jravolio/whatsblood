@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "id": "away-note",
+  "name": "Away note",
+  "version": "1.0.0",
+  "description": "Suggests a short holding reply to the latest message in one chat. You review it in WhatsBlood.",
+  "runtime": "python3",
+  "entry": "main.py",
+  "commands": {
+    "preview": {
+      "description": "Show the reply without saving anything.",
+      "usage": "[TEXT, where {sender} becomes the sender's name]",
+      "permissions": ["messages"]
+    },
+    "propose": {
+      "description": "Save the reply as a proposal for you to review. Nothing is sent.",
+      "usage": "[TEXT, where {sender} becomes the sender's name]",
+      "permissions": ["messages", "propose"]
+    }
+  }
+}

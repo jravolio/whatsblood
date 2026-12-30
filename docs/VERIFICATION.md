@@ -1,5 +1,15 @@
 # Verification
 
+## Add-on checks
+
+The [build and test commands](../CONTRIBUTING.md#test-a-change) exercise the following paths with disposable synthetic data.
+
+| What to check | How it is exercised |
+|---|---|
+| [Add-ons](../qa/test_plugins.py) | The launcher runs examples and a newly created add-on. Tests check grants, scope, retries, proposal review and process cleanup. |
+| [Kit contents](../qa/test_kit_files.py) | Copies the listed files and checks that nothing else ships and that links between the guides work. |
+| [Unpacked kits](../qa/kit_addons.py) | Both packers run the documented commands from a different directory and check that the kit remains unchanged. |
+
 ## WhatsBlood 0.3.0
 
 Checked on December 29, 2026 with Blood 0.0.25. All chats, recordings and file offers were synthetic. No personal accounts, live microphone input or network delivery were involved.
