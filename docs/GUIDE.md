@@ -20,7 +20,7 @@ On macOS 26 or later, open [System Settings → Appearance → Icon & widget sty
 
 To run `wblood` from any directory, open a terminal in the checkout or unpacked kit and run `export PATH="$PATH:$PWD"`. The launcher finds the app relative to its own location. Moving just the launcher or symlinking it into a different directory breaks that lookup.
 
-Upgrading from the published 0.3.0 or earlier? Finish any edits and quit the previous copy first. Then open the new app. It starts with a fresh sample archive in a [new data folder](#what-stays-on-disk). Your earlier edits and proposals stay on disk in the previous folder, and this version does not read them. In a portable kit, use the included `wblood` executable so the CLI and app versions match.
+**Updating from 0.3.0 or earlier?** Copy out any edits or drafts you want to keep. Quit the app and stop any headless session. Version 0.4.0 starts with a fresh sample archive in a [new data folder](#what-stays-on-disk). The previous archive stays on disk. WhatsBlood won’t import its messages, drafts or pending suggestions. Use the `wblood` executable from the same kit as the app and start a new checkpoint file for `wblood watch`.
 
 Try a search with the app closed. The examples use a built checkout or portable kit. With Homebrew, replace `./wblood` with `wblood` and `./scripts/headless` with `wblood-headless` from any folder.
 

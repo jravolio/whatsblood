@@ -35,6 +35,8 @@ An agent can look up a voice note and suggest a reply while you keep typing. It 
 
 The app is signed ad hoc and has no Apple notarization. Gatekeeper may block it. [Build from source](docs/GUIDE.md#build-and-verify) or see the [release notes and checksums](https://github.com/jravolio/whatsblood/releases/latest).
 
+**Updating from 0.3.0 or earlier?** Copy out any edits or drafts you want to keep, then quit the app and stop any headless session. Version 0.4.0 starts with a fresh sample archive. Your [previous archive stays on disk](docs/GUIDE.md#what-stays-on-disk) and its contents won’t appear in the new app.
+
 ## Homebrew
 
 For the **Mac app and CLI** together, use [Homebrew](https://brew.sh/) instead of the disk image. This puts `wblood` on your PATH for agents.

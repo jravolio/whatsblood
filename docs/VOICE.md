@@ -4,7 +4,7 @@
 
 ## What you need
 
-Use WhatsBlood 0.4.0 or later: the Mac app from the [disk image](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood.dmg), the full [Mac kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-macOS-arm64.zip), the [Linux kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-CLI-linux-x86_64.tar.gz) or a source build. Version 0.3.0 came out before this feature. Your copy has it if the chat menu shows **Export writing style** or `./wblood voice --help` lists `--from`.
+Writing profiles need WhatsBlood 0.4.0 or later. To export from the Mac menus, install the app from the [disk image](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood.dmg). For the CLI, use the full [Mac kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-macOS-arm64.zip), the [Linux kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-CLI-linux-x86_64.tar.gz) or a source build.
 
 | Copy | Export from the menus | `./wblood voice` and `--from` |
 |---|---|---|

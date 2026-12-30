@@ -4,6 +4,8 @@ This local build runs without a screen. It has 100,000 invented messages. It has
 
 Use a trusted Linux account. The launchers need /usr/bin/python3 with SQLite, Linux process descriptors, /proc and glibc. The engine includes its own SQLite with full-text search. This copy was tested on Ubuntu 24.04 x86_64. There is no installation step or service at login.
 
+**Updating from 0.3.0 or earlier?** Save any edits you need and stop the previous headless session. Version 0.4.0 starts with a fresh sample in `~/.whatsblood-offline` and leaves the previous archive untouched. Use the new `wblood` and `scripts/headless` together. Update scripts that set the data folder or socket to use `WBLOOD_DATA_HOME` and `WBLOOD_SOCKET`.
+
 ## One request
 
 Run inside this folder.
