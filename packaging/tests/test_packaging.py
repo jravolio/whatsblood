@@ -272,15 +272,19 @@ class Bundle(Case):
         (root / 'build/WhatsBlood.app').mkdir()
         self.rejected(root, 'was not made by this script')
 
-    def test_command_never_starts_another_version(self):
+    def test_commands_never_start_another_version(self):
         shutil.copy2(PACKAGING.parent / 'wblood', self.tmp / 'wblood')
-        app = self.tmp / 'WhatsBlood.app/Contents'
-        (app / 'MacOS').mkdir(parents=True)
-        (app / 'MacOS/WhatsBlood').write_text('#!/bin/sh\ntouch "$(dirname "$0")/started"\n')
-        (app / 'MacOS/WhatsBlood').chmod(0o755)
-        done = run(self.tmp / 'wblood', '--once', 'status')
-        self.assertEqual((done.returncode, json.loads(done.stderr)['error']), (3, 'not_built'))
-        self.assertFalse((app / 'MacOS/started').exists())
+        shutil.copytree(PACKAGING.parent / 'scripts', self.tmp / 'scripts')
+        app = self.tmp / 'build/WhatsBlood.app/Contents/MacOS'
+        app.mkdir(parents=True)
+        (app / 'WhatsBlood').write_text('#!/bin/sh\ntouch "$(dirname "$0")/started"\n')
+        (app / 'WhatsBlood').chmod(0o755)
+        for command in (('wblood', '--once', 'status'), ('scripts/headless',), ('scripts/window',), ('scripts/window', '2')):
+            with self.subTest(command=command):
+                done = run(self.tmp / command[0], *command[1:])
+                self.assertFalse((app / 'started').exists())
+                self.assertEqual(done.returncode, 3)
+                self.assertIn('./scripts/local bundle', done.stderr)
 
     def test_rejects_missing_and_linked_inputs(self):
         root = self.fixture()

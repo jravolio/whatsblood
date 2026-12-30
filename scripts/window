@@ -10,6 +10,8 @@ if [ "$#" -eq 1 ]; then
         *) echo "Choose 1, 2, 3 or 4." >&2; exit 64 ;;
     esac
 fi
+# An older build has no such helper and would open its own archive.
+if [ ! -x "$app/Helpers/wblood" ]; then echo "Build this version first with ./scripts/local bundle." >&2; exit 3; fi
 export WBLOOD_SOCKET="${WBLOOD_SOCKET:-/tmp/wblood-demo-$(id -u)/ipc}"
 if [ -S "$WBLOOD_SOCKET" ] && "$app/Helpers/wblood" status >/dev/null 2>&1; then
     # A one-shot query can finish between the status request and the attach.
