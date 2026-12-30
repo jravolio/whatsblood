@@ -23,6 +23,10 @@ Run ./scripts/headless in one terminal and leave it open. After it reports ready
 
 For an isolated test choose a fresh private folder and export both FIO_DATA_HOME and FIO_SOCKET to every participant. Keep the socket path under 96 bytes. The archive is unencrypted. There is no Linux network sandbox. Messages, drafts and watch checkpoints on disk can be read by processes with access to this login.
 
+## Writing profiles
+
+`./wblood --once voice --global --markdown` prints writing patterns across the sample. Use `--chat 1` in place of `--global` for one conversation. To include your own rules, add `--from VOICE.md`. Redirect to a new file to keep the original safe. See the [writing profile guide](docs/VOICE.md).
+
 ## Add-ons
 
 Small local programs can read chats and suggest replies through `wblood`. Two examples and a template are included.

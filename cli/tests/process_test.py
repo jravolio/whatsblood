@@ -200,14 +200,17 @@ class CommandTest(EngineCase):
     def test_help_works_without_an_engine(self):
         result = self.fio("--help", env={})
         self.assertEqual((result.returncode, result.stderr), (0, b""))
-        for command in ("status", "chats", "messages", "search", "pins", "stars", "media", "changes", "watch", "draft"):
+        for command in ("status", "chats", "messages", "search", "pins", "stars", "media", "voice", "changes", "watch", "draft"):
             self.assertIn(command.encode(), result.stdout)
         self.assertLess(result.stdout.count(b"\n"), 70)
         self.assertLess(self.fio("-h", env={}).stdout.count(b"\n"), 40)
-        for command in ("messages", "watch", "draft"):
+        for command in ("messages", "watch", "draft", "voice"):
             help_text = self.fio(command, "--help", env={})
             self.assertEqual(help_text.returncode, 0)
             self.assertIn(b"--", help_text.stdout)
+            if command == "voice":
+                for option in (b"--chat", b"--global", b"--from", b"--markdown"):
+                    self.assertIn(option, help_text.stdout)
 
     def test_help_answers_what_the_trial_agents_asked(self):
         def words(*args):

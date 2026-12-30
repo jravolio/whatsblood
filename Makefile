@@ -50,6 +50,7 @@ system: engine cli seed
 	$(PYTHON) qa/test_management.py -v
 	$(PYTHON) qa/test_message_actions.py -v
 	$(PYTHON) qa/test_search_dates.py -v
+	$(PYTHON) qa/test_voice.py -v
 	$(PYTHON) qa/test_plugins.py -v
 	$(PYTHON) qa/test_kit_files.py -v
 
@@ -95,6 +96,7 @@ test: check system processes bundle
 	$(PYTHON) qa/coexist.py
 	$(PYTHON) qa/preferences.py
 	$(PYTHON) qa/customization.py
+	$(PYTHON) qa/voice_desktop.py
 	$(PYTHON) qa/thumbnails.py
 	$(PYTHON) qa/recorded.py
 	$(PYTHON) qa/pictures.py

@@ -7,7 +7,7 @@ import shutil
 import stat
 
 API = 1
-PERMISSIONS = ('status', 'chats', 'messages', 'search', 'pins', 'stars', 'media', 'changes', 'propose')
+PERMISSIONS = ('status', 'chats', 'messages', 'search', 'pins', 'stars', 'media', 'changes', 'voice', 'propose')
 MANIFEST_BYTES = 65536
 NAME = re.compile(r'[a-z0-9]+(-[a-z0-9]+)*')
 NAME_RULE = 'up to 40 lowercase letters, digits and single hyphens'

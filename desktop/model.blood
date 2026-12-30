@@ -67,6 +67,9 @@ pub enum Ticket {
     /// A page of the files the storage pages measure.
     Sizes { gen: u64 }
     Export { gen: u64 }
+    /// How the person writes, then whether the archive is still the one it was read from.
+    VoiceFile { gen: u64 }
+    VoiceFileCheck { gen: u64 }
     Create
     Chats
     Changes
@@ -100,6 +103,8 @@ pub enum Act {
     Preferences(str)
     AnotherWindow(u64)
     Export { title: str, data: str }
+    /// Markdown, under the whole name to suggest. `note` is shown while choosing where it goes.
+    ExportVoice { name: str, note: str, data: str }
     Authenticate { chat: u64, revision: u64, lock: bool }
     Insert { chat: u64, text: str, mode: Insertion }
     /// Replaces the reply, without undo.
@@ -269,6 +274,7 @@ pub struct Fio {
     notices: Notices = Notices {}
     collection: Collection = Collection {}
     transcript: Transcript = Transcript {}
+    voice_file: VoiceFile = VoiceFile {}
     authorized_chat: u64 = 0
     authorized_revision: u64 = 0
     queue_open: u64 = 0
@@ -574,6 +580,8 @@ pub fn Fio.apply(mut s: Fio, move d: Done) {
         .ChangeAll { gen } => s.take_sweep(gen, r)
         .Sizes { gen } => s.sized(gen, move r)
         .Export { gen } => s.exported(gen, r)
+        .VoiceFile { gen } => s.take_voice_file(gen, r)
+        .VoiceFileCheck { gen } => s.offer_voice_file(gen, r)
         .Create => {
             s.pending_change = false
             if r.ok && r.chat > 0 { s.queue_open = r.chat; s.ask_chats() }
@@ -671,7 +679,7 @@ priv fn Fio.take_events(mut s: Fio, r: WireResult) {
     s.storage_changed()
     let drafts: Vec<u64> = []
     for e in r.events {
-        if e.kind == "read" && e.target >= 4503599627370496 {
+        if e.kind == "read" && e.target >= MANAGEMENT_EVENT {
             s.on_management(e)
             continue
         }

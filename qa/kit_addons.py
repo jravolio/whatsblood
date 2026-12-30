@@ -66,6 +66,19 @@ def verify(kit):
         initial = ask('--once', 'status')
         assert initial['synthetic'] and initial['seq'] == 0
 
+        # A caller's VOICE.md lives outside the kit and may cover more than one chat.
+        source = away / 'VOICE.md'
+        rules = '## Global\nGive a short answer.\n\n## Chat 1\nUse the nickname.\n\n## Chat 2\nEnd with a question.\n'
+        source.write_text(rules)
+        for args in (['--global'], ['--chat', 1]):
+            profile = ask('--once', 'voice', *args, '--from', source.name)
+            text = run('--once', 'voice', *args, '--from', source.name, '--markdown')
+            assert profile['markdown'] == text and 'Give a short answer.' in text
+            assert ('Use the nickname.' in text) == ('--chat' in args)
+            assert 'End with a question.' not in text
+            assert source.read_text() == rules
+        assert ask('--once', 'status') == initial
+
         # The guide's own commands, from the kit folder. Only the last one proposes a reply.
         guide = (kit / 'docs/PLUGINS.md').read_text().split('## Try one', 1)[1]
         examples = [shlex.split(x) for x in re.search(r'```sh\n(.*?)```', guide, re.S).group(1).splitlines()]
@@ -99,7 +112,7 @@ def verify(kit):
     after = contents(kit)
     changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
     assert not changed, ('using add-ons changed the kit', sorted(changed))
-    print('Verified add-ons from %s: 4 guide commands, a new add-on and an unchanged kit.' % kit.name)
+    print('Verified add-ons from %s: VOICE.md, 4 guide commands, a new add-on and an unchanged kit.' % kit.name)
 
 
 if __name__ == '__main__':

@@ -16,6 +16,7 @@ The visual reference is WhatsApp for Mac in Brazilian Portuguese. WhatsBlood use
 | [panel.blood](../desktop/panel.blood), [menu.blood](../desktop/menu.blood), [section_icons.blood](../desktop/section_icons.blood) | Floating profile, section icons, anchored context menus, submenus and dismissal |
 | [pages.blood](../desktop/pages.blood), [settings.blood](../desktop/settings.blood) | Searchable settings, profile, contact details, account limitations and confirmations |
 | [commands.blood](../desktop/commands.blood), [manage.blood](../desktop/manage.blood) | Menu actions, history changes, collection pages, guarded export and visibility |
+| [voice_file.blood](../desktop/voice_file.blood) | Checks the scope, archive and recent changes before offering a [writing profile](VOICE.md) in the Mac save panel |
 | [transfer.blood](../desktop/transfer.blood), [clips.m](../desktop/clips.m) | Private file copies, in-app viewer, profile picture, microphone capture and playback source |
 | [recording.blood](../desktop/recording.blood), [paste.blood](../desktop/paste.blood) | Gesture state, review, resuming a recording and accepting one user-initiated paste or drop |
 | [thumbs.blood](../desktop/thumbs.blood), [thumb_queue.h](../desktop/thumb_queue.h) | Visible attachment requests, cache lifetime and background decoder queue |

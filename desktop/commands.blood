@@ -45,6 +45,7 @@ pub fn Fio.choose(mut s: Fio, name: str, chat: u64, id: u64) {
         else if s.chat(c) is .Some(row) { row.revision } else { 0 }
     let prior = std.mem.replace(mut s.menu, Panel {})
     if old == "export" { s.transcript = Transcript { gen:s.transcript.gen+1 } }
+    if prior.voice_file() { s.voice_file = VoiceFile { gen:s.voice_file.gen+1 } }
     if old == "stars" || old == "media" || old == "mediaHere" || old == "starsHere" || old == "pinsHere" { s.collection = Collection { gen:s.collection.gen+1 } }
     if name.starts_with("react:") { s.react(c, m, revision, name[6..name.len()]); return }
     match name {
@@ -114,6 +115,7 @@ pub fn Fio.choose(mut s: Fio, name: str, chat: u64, id: u64) {
                 s.acts.push(.Write { chat: EDITOR, text: move words })
             }
             if name == "export" { s.start_export(c, revision) }
+            if s.menu.voice_file() { s.start_voice_file(name == "voiceFileAll") }
             if s.menu.collection() { s.collect(false) }
         }
     }

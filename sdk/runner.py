@@ -31,6 +31,7 @@ METHODS = {
     'stars': ('stars', PAGE, ()),
     'media': ('media', PAGE, ()),
     'changes': ('changes', dict(after=int, limit=int), ()),
+    'voice': ('voice', {'chat': int, 'global': bool}, ()),
     'propose': ('propose', dict(chat=int, revision=int, key=str, body=str), ('chat', 'revision', 'key', 'body')),
     'proposal': ('propose', dict(key=str), ('key',)),
 }
@@ -114,6 +115,8 @@ class Broker:
         missing = [name for name in required if name not in params]
         if missing:
             raise CallRefused('bad_args', '%s needs %s' % (method, missing[0]))
+        if method == 'voice' and params != {'global': True} and (set(params) != {'chat'} or not params['chat']):
+            raise CallRefused('bad_args', 'voice takes either a positive chat or global as true')
         if 'chat' in allowed:
             self.in_scope(params.get('chat'))
 

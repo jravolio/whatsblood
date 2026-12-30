@@ -4,7 +4,7 @@ The Blood engine is the sole database writer. The desktop and the CLI talk to di
 
 | Endpoint | Allowed operations |
 |---|---|
-| `$FIO_SOCKET.agent` | `status`, `chats`, `messages`, `search`, `changes`, `draft`, `proposal`, `pinnedMessages`, `starredMessages`, `sharedMedia` |
+| `$FIO_SOCKET.agent` | `status`, `chats`, `messages`, `search`, `changes`, `draft`, `proposal`, `pinnedMessages`, `starredMessages`, `sharedMedia`, `voice` |
 | `$FIO_SOCKET` | All agent operations plus `drafts`, `approve`, `dismiss`, `send`, `read`, `incoming`, `resume`, `compose`, `remember`, `directory`, `create`, `manage`, `attach`, `stars`, `media`, `pins`, `createPoll`, `createEvent`, `previewAll`, `manageAll` |
 
 The listener determines the client's capabilities. No flag changes the role. The CLI has no send path. A process with unrestricted access as the same local user can open the desktop socket or the database directly. This split is useful for trusted tools only. Use separate OS identities or a broker before attaching untrusted agents or using real data.
@@ -24,6 +24,7 @@ Identifiers are positive integers. A missing numeric field defaults to zero. A m
 | `messages` with `chat`, optional `limit` and one of `before`, `after`, `around` | Oldest first, with `revision`, `has_more`, `has_gap`. |
 | `search` with `query`, optional `chat`, `before`, `limit`, `since`, `until` | Newest matching `messages` first and `has_more`. Searches text, the supplied voice transcript, file labels and captions. For a date-only search, omit the words and provide a chat and at least one time bound. |
 | `pinnedMessages`, `starredMessages`, `sharedMedia` | The agent CLI calls these for `pins`, `stars` and `media`. They follow chat visibility rules and omit private attachment keys. Use `before` and `limit` to page. |
+| `voice` with either `chat` or `all:true` | How the owner writes in that chat, or across every readable one. See [Voice](#voice). |
 | `changes` with optional `after`, `store`, `limit` | Ascending `events`, the next checkpoint `seq`, and `store`. Always keep the response cursor, including when a page contains no visible events. |
 | `draft` with `chat`, `agent`, `revision`, `body`, optional `key` | The proposal `id`. It remains pending until human review or a newer message. |
 | `proposal` with `agent`, `key` | `id`, `chat`, `agent`, `body`, original `revision`, and `state` (`pending`, `accepted`, `stale`, `dismissed`). |
@@ -39,6 +40,29 @@ An attached file has `file` set and a filename in `body`. A new recording has a 
 An event contains `seq`, `chat`, `kind` (`draft`, `dismiss`, `message`, `read`), `target` and `revision`. It never contains a message body or editor text. Each archive gets a random 32-character ID on first open. A different `store` on a change request yields `store_changed`. The CLI uses this check when resuming `watch`. Message IDs, change cursors and revisions serve different purposes.
 
 A query is at most 512 UTF-8 bytes. A message or proposal is at most 4,000 bytes, and an agent label is at most 128 bytes. New text must be nonblank. A draft key is 1–96 ASCII letters, digits, dots, underscores or hyphens. The engine saves the unique pair `(agent, key)` with the proposal in one transaction. Repeating the exact original payload returns the original ID, even after review. Another payload under that pair fails with `key_conflict`. Names and keys do not authenticate a caller.
+
+## Voice
+
+`store` is optional. When supplied, it must match the archive that takes the measurements or the request fails with `store_changed`. The app uses the ID of the open archive. For a file tied to an archive, the CLI checks the ID returned by `status` against the file, then sends that ID back with the request. The rules stay in the CLI.
+
+`voice` describes the owner's writing from the text they sent. It takes exactly one of `chat` and `all:true`, or fails with `bad_request`. A restricted chat fails with `restricted`. A missing, deleted or locked one fails with `not_found`, except that the app is told `restricted` for a locked one. The whole reply comes from one snapshot, writes nothing, and is the same every time until the archive changes.
+
+| Field | Meaning |
+|---|---|
+| `format` | 1. It changes if a field changes its meaning. |
+| `scope` | `chat` or `global`. Only `chat` has `chat`, `title` and `revision`. |
+| `sample` | `messages`, `chats` and `words` measured, `per_chat_limit`, `has_more` if older messages were left out, `has_gap`, `strength`, and `first_day` and `last_day` in UTC when there is a message. |
+| `length` | Median and 90th percentile, in words and in characters without spaces. Absent when nothing was measured. |
+| `habits` | Each is `messages` out of `of`: `short` (three words or fewer), `several_lines`, `lowercase_start`, `full_stop`, `no_end_mark`, `question`, `exclamation`, `repeated_marks`, `ellipsis`, `emoji`. `of` leaves out messages the question makes no sense for, so it can be 0. |
+| `scripts` | Writing systems, by the one most letters of a message are in. |
+| `openers`, `closers`, `replies`, `phrases`, `emoji` | Up to 8 each, as `text` with the `messages` and `chats` it was in. |
+| `markdown` | The same findings as a file, at most a few KB. |
+
+`strength` is `none` at 0 messages, `sparse` below 20, `fair` below 100, and `good` from there.
+
+Profiles use visible text messages with `mine` set. They skip attachments and captions, voice messages, polls, events, unsent editors and unchanged messages sent through proposal approval. The message event at the revision immediately after an accepted proposal identifies its message. Other replies with the same words still count. Lines that start with `>` and text between matching quotation marks are taken out first. A quote may span lines. Apostrophes inside words still count as part of the word. A chat's sample is the newest 2,000 messages found in its newest 20,000. A global one takes the same number from each chat, between 10 and 200 and about 5,000 in all, from the newest 1,000 of each and 100,000 overall.
+
+A listed text needs 3 messages in a chat, or 3 different chats in a global reply. Links, addresses and tokens containing digits or markup are left out of the measurements. The word lists also filter likely names. A global reply has no chat ID, title or archive ID. See [the voice guide](VOICE.md) for the limits of that.
 
 ## Window operations
 

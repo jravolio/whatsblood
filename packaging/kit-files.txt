@@ -4,6 +4,7 @@ cli/README.md
 docs/AGENT.md
 docs/CUSTOMIZATION.md
 docs/PLUGINS.md
+docs/VOICE.md
 examples/plugins/away-note/main.py
 examples/plugins/away-note/plugin.json
 examples/plugins/catch-up/main.py

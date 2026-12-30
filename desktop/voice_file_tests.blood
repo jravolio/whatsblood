@@ -1,0 +1,180 @@
+/// Shares its helpers with `memory_tests.blood`, `model_tests.blood` and `all_chats_tests.blood`.
+namespace desktop
+
+priv fn voice_of(chat: u64, revision: u64) -> WireResult {
+    WireResult { ok: true, scope: if chat == 0 { "global" } else { "chat" }, chat, revision, markdown: "# How I write\n" }
+}
+
+priv fn same_archive(events: Vec<WireEvent>) -> WireResult { WireResult { ok: true, store: STORE, events: events.clone() } }
+
+/// Asked for from chat 2's own menu, or for all chats from the settings.
+priv fn wanting(everywhere: bool) -> Fio {
+    let s = if everywhere { in_settings() } else { home(stored(1, [])) }
+    s.seq = 40
+    if everywhere { s.act(action("voiceFileAll")) } else {
+        s.act(.Menu { name: "row", chat: 2, id: 0 })
+        s.act(action("voiceFile"))
+    }
+    s
+}
+
+priv fn measure(mut s: Fio, move r: WireResult) {
+    let gen = s.voice_file.gen
+    s.jobs.clear()
+    done(mut s, .VoiceFile { gen }, move r)
+}
+
+priv fn confirm_archive(mut s: Fio, move r: WireResult) {
+    let gen = s.voice_file.gen
+    done(mut s, .VoiceFileCheck { gen }, move r)
+}
+
+/// The names of the files offered, whatever their format.
+priv fn on_offer(s: Fio) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in s.acts {
+        if a is .ExportVoice { name, .. } { out.push(name.clone()) }
+        if a is .Export { title, .. } { out.push("$title.txt") }
+    }
+    out
+}
+
+priv fn has_choice(items: Vec<Choice>, key: str) -> bool {
+    for c in items { if c.key == key { return true } }
+    false
+}
+
+test "a chat's file and the global one are asked for by name and offered under different names" {
+    for everywhere in [false, true] {
+        let s = wanting(everywhere)
+        let r = last_of(s, "voice")
+        assert r.store == STORE
+        assert asked(s, "voice") == 1 && r.all == everywhere && r.chat == (if everywhere { 0 } else { 2 })
+        measure(mut s, voice_of(r.chat, if everywhere { 0 } else { 1 }))
+        // Nothing is offered until the archive is known to be the same one.
+        let check = last_of(s, "changes")
+        assert on_offer(s).is_empty() && check.store == STORE && check.after == 40
+        confirm_archive(mut s, same_archive([]))
+        assert on_offer(s) == [if everywhere { "VOICE.md" } else { "VOICE-chat-2.md" }]
+        assert s.menu.name == (if everywhere { "chats" } else { "" }) && s.open == 1
+        for op in ["send", "read", "approve", "dismiss", "compose", "manage"] { assert asked(s, op) == 0 }
+    }
+}
+
+test "one chat never becomes every chat" {
+    for chat in [0u64, 3, 99] {
+        let s = home(stored(1, []))
+        s.act(.Menu { name: "voiceFile", chat, id: 0 })
+        assert asked(s, "voice") == 0 && on_offer(s).is_empty() && s.menu.name == "info"
+    }
+    assert wire_encode(WireRequest { op: "voice", chat: 2 }).to_str()? == "{\"op\":\"voice\",\"chat\":2}\n"
+    assert wire_encode(WireRequest { op: "voice", all: true }).to_str()? == "{\"op\":\"voice\",\"all\":true}\n"
+}
+
+test "an answer about something else is not offered" {
+    let wrong = [voice_of(0, 0), voice_of(5, 1), voice_of(2, 9), WireResult { markdown: "", ..voice_of(2, 1) }, WireResult { ok: true }, failed("restricted")]
+    for r in wrong {
+        let s = wanting(false)
+        measure(mut s, r.clone())
+        assert asked(s, "changes") == 0 && on_offer(s).is_empty() && s.menu.name == "info"
+    }
+    let s = wanting(true)
+    measure(mut s, voice_of(2, 1))
+    assert on_offer(s).is_empty() && s.menu.name == "info"
+}
+
+test "a late answer after closing or asking again is dropped" {
+    let s = wanting(false)
+    let old = s.voice_file.gen
+    s.act(action("close"))
+    done(mut s, .VoiceFile { gen: old }, voice_of(2, 1))
+    assert on_offer(s).is_empty() && !s.menu.up()
+    s.act(.Menu { name: "voiceFile", chat: 5, id: 0 })
+    s.jobs.clear()
+    done(mut s, .VoiceFile { gen: old }, voice_of(2, 1))
+    assert asked(s, "changes") == 0 && on_offer(s).is_empty() && s.menu.name == "voiceFile"
+    measure(mut s, voice_of(5, 1))
+    done(mut s, .VoiceFileCheck { gen: old }, same_archive([]))
+    assert on_offer(s).is_empty()
+    confirm_archive(mut s, same_archive([]))
+    assert on_offer(s) == ["VOICE-chat-5.md"]
+}
+
+test "another archive, a hidden chat or erased words stop the file" {
+    let locked = WireEvent { seq: 41, chat: 5, kind: "read", target: ACCESS_EVENT, revision: 1 }
+    let erased = WireEvent { target: ERASED_EVENT, ..locked.clone() }
+    for bad in [failed("store_changed"), WireResult { ok: true, store: "other" }, same_archive([locked.clone()]), same_archive([erased])] {
+        let s = wanting(true)
+        measure(mut s, voice_of(0, 0))
+        confirm_archive(mut s, bad.clone())
+        assert on_offer(s).is_empty() && s.menu.name == "info"
+    }
+    // Reading, starring or a new message elsewhere takes nothing back.
+    let star = WireEvent { target: FIRST_STAR_EVENT + 2, ..locked.clone() }
+    let all = wanting(true)
+    measure(mut all, voice_of(0, 0))
+    confirm_archive(mut all, same_archive([star, WireEvent { seq: 42, chat: 2, kind: "message", target: 90, revision: 2 }]))
+    assert on_offer(all) == ["VOICE.md"]
+    // For one chat only that chat matters.
+    let one = wanting(false)
+    measure(mut one, voice_of(2, 1))
+    confirm_archive(mut one, same_archive([locked]))
+    assert on_offer(one) == ["VOICE-chat-2.md"]
+    let newer = wanting(false)
+    measure(mut newer, voice_of(2, 1))
+    confirm_archive(mut newer, same_archive([WireEvent { seq: 41, chat: 2, kind: "message", target: 90, revision: 2 }]))
+    assert on_offer(newer).is_empty() && newer.menu.name == "info"
+}
+
+test "a chat that is locked or removed meanwhile takes both files with it" {
+    for everywhere in [false, true] {
+        for gone in [false, true] {
+            let s = wanting(everywhere)
+            measure(mut s, voice_of(if everywhere { 0 } else { 2 }, if everywhere { 0 } else { 1 }))
+            let gen = s.voice_file.gen
+            let next: Vec<WireChat> = [chat_of(1, false), chat_of(3, true), chat_of(5, false)]
+            if !gone { next.push(chat_of(2, true)) }
+            done(mut s, .Chats, WireResult { ok: true, chats: next })
+            done(mut s, .VoiceFileCheck { gen }, same_archive([]))
+            assert on_offer(s).is_empty() && s.menu.name != "voiceFile" && s.menu.name != "voiceFileAll"
+        }
+    }
+}
+
+test "without a known archive nothing is measured" {
+    let s = Fio.new(look_of(1, false))
+    s.act(action("voiceFileAll"))
+    assert asked(s, "voice") == 0 && s.menu.name == "info"
+}
+
+test "it sits beside Export chat, only where there is something to read" {
+    for pt in [false, true] {
+        let s = home(stored(1, []))
+        s.pt = pt
+        for name in ["row", "chat"] {
+            s.act(.Menu { name: name.clone(), chat: 2, id: 0 })
+            let keys = [c.key.clone() for c in s.choices()]
+            let beside = false
+            for i in 1..keys.len() { if keys[i] == "voiceFile" { beside = keys[i - 1] == "export" } }
+            assert beside
+        }
+        s.act(.Menu { name: "row", chat: 3, id: 0 })
+        assert !has_choice(s.choices(), "voiceFile")
+        s.act(action("settings"))
+        assert has_choice(s.settings_matches("voice.md"), "voiceFileAll")
+        assert has_choice(s.settings_matches(if pt { "estilo de escrita" } else { "writing style" }), "voiceFileAll")
+        assert s.option_value("voiceFileAll") == (if pt { "Todas as conversas" } else { "All chats" })
+        assert asked(s, "voice") == 0
+        s.chats.retain { c => c.restricted }
+        assert !has_choice(s.settings_matches("voice.md"), "voiceFileAll")
+    }
+}
+
+test "a transcript is still text, in a file named after the chat" {
+    let s = home(stored(1, []))
+    s.act(.Menu { name: "row", chat: 2, id: 0 })
+    s.act(action("export"))
+    let gen = s.transcript.gen
+    done(mut s, .Export { gen }, WireResult { ok: true, revision: 1 })
+    assert on_offer(s) == ["Chat 2.txt"]
+}

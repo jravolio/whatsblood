@@ -32,6 +32,7 @@ pub fn Fio.option_value(s: Fio, key: str) -> str {
             _ => s.tr("Igual ao sistema","System default")
         }
     }
+    if key=="voiceFileAll" { return s.tr("Todas as conversas", "All chats") }
     if key=="customLook" && s.menu.name=="appearance" { return s.custom_value() }
     if s.menu.name=="account" && key=="language" {
         return match s.prefs.language {
@@ -62,6 +63,7 @@ priv fn Fio.keywords(s: Fio, key: str) -> str {
         "profile" => s.tr("Nome | Recado | Alterar foto", "Name | About | Change photo")
         "language" => "Português | English"
         "customLook" => s.tr("Fonte | Tamanho do texto | Largura da lista | Cores | Espaçamento | theme.json", "Font | Text size | Sidebar width | Colors | Spacing | Density | theme.json")
+        "voiceFileAll" => s.tr("VOICE.md | Jeito de escrever | Tom | Agentes", "VOICE.md | How I write | Tone of voice | Agents")
         "animations" => s.tr("Reproduzir GIFs automaticamente", "Autoplay GIFs")
         _ => ""
     }
@@ -85,6 +87,7 @@ pub fn Fio.settings_matches(s: Fio, text: str) -> Vec<Choice> {
         item("blocked",s.tr("Contatos bloqueados","Blocked contacts"),"nosign")
     ]
     for c in more { rows.push(c.clone()) }
+    if s.has_voice() { rows.push(item("voiceFileAll",s.voice_file_label(),"text.quote")) }
     let shown:Vec<Choice>=[]
     for c in rows {
         if fold(c.text).contains(query) || fold(s.keywords(c.key)).contains(query) {

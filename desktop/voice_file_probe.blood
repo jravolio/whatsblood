@@ -1,0 +1,101 @@
+/// Exports a VOICE.md by clicks against a live engine. Offscreen there is no save panel, so the file
+/// that would have been offered is compared with the engine's own answer. See qa/voice_desktop.py.
+namespace desktop
+
+priv const KEPT_WORDS: str = "Uma resposta pela metade"
+
+priv fn menu_row(name: str) -> ui.Id { ui.key("root").child("pop").child("menu").child(name) }
+
+priv fn Stage.await_offer(mut g: Stage, pipes: Pipes) -> bool needs { ui.WindowHost, Native, Clips } {
+    let start = std.perf.now_ns()
+    while g.offered.name.is_empty() && std.perf.now_ns() - start < 5_000_000_000 { let _ = g.turn(pipes, 5) }
+    let _ = g.settle(pipes, WAIT_MS)
+    !g.offered.name.is_empty()
+}
+
+priv fn Stage.show_menu(mut g: Stage, pipes: Pipes, name: str, chat: u64) needs { ui.WindowHost, Native, Clips } {
+    g.offered = Offered {}
+    g.app.act(.Menu { name: name.clone(), chat, id: 0 })
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+}
+
+/// What was offered is exactly what the engine says about `chat`, or about all of them at 0.
+priv fn Probe.same_voice(mut p: Probe, g: Stage, name: str, chat: u64) needs { std.os.Libc } {
+    let r = wire_call(p.socket, WireRequest { op: "voice", chat, all: chat == 0 })
+    let file = if chat == 0 { "VOICE.md" } else { "VOICE-chat-$chat.md" }
+    p.check(name, "engine", r.ok && g.offered.name == file && g.offered.data == r.markdown, "${g.offered.name}, ${g.offered.data.len()} of ${r.markdown.len()} bytes, page ${g.app.menu.name}")
+}
+
+priv fn Probe.row_shows(mut p: Probe, g: Stage, name: str, id: ui.Id) {
+    let r = g.w.rect_of(id) ?? ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+    p.check(name, "scene", r.h > 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= g.app.w && r.y + r.h <= g.app.h, "${r.x},${r.y} ${r.w}x${r.h}")
+}
+
+/// Chat 2 is asked about while another one is open with something half written.
+pub fn voice_files(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.os.Libc } {
+    Native.probe_type(KEPT_WORDS)
+    let _ = g.settle(pipes, WAIT_MS)
+    let open = g.app.open
+
+    for name in ["row", "chat"] {
+        g.show_menu(pipes, name, 2)
+        p.row_shows(g, "${name}_menu_has_the_export", menu_row("voiceFile"))
+        p.row_shows(g, "${name}_menu_still_ends_in_the_window", menu_row("delete"))
+        p.look_over(g, "${name}_menu")
+        let hit = g.click(menu_row("voiceFile"))
+        let got = hit && g.await_offer(pipes)
+        p.check("${name}_menu_closes", "scene", got && !g.app.menu.up(), g.app.menu.name)
+        p.same_voice(g, "${name}_menu_exports_that_chat", 2)
+    }
+
+    g.show_menu(pipes, "contact", 2)
+    let there = g.seek_row(pipes, "contact", "voiceFile") && g.await_offer(pipes)
+    p.check("contact_page_stays", "scene", there && g.app.menu.name == "contact", g.app.menu.name)
+    p.same_voice(g, "contact_page_exports_that_chat", 2)
+
+    g.offered = Offered {}
+    let page = g.preference_page(pipes, "chats")
+    p.look_over(g, "chats_page")
+    let all = page && g.seek_row(pipes, "chats", "voiceFileAll") && g.await_offer(pipes)
+    p.check("settings_stay_on_chats", "scene", all && g.app.menu.name == "chats" && g.app.menu.parent() == "settings", g.app.menu.name)
+    p.same_voice(g, "settings_export_every_chat", 0)
+    g.close_panel(pipes)
+
+    g.show_menu(pipes, "settings", 0)
+    let card = ui.key("root").child("sheet").child("card")
+    let _ = g.click(card.child("box").child("input").child("field"))
+    let _ = g.settle(pipes, WAIT_MS)
+    g.type_text("voice.md")
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("searching_alone_exports_nothing", "scene", g.offered.name.is_empty() && g.app.menu.name == "settings", g.offered.name)
+    p.look_over(g, "settings_search")
+    let found = g.click(page_id("settings").child("g0").child("voiceFileAll")) && g.await_offer(pipes)
+    p.check("settings_search_finds_it", "scene", found, g.app.menu.field.value)
+    p.same_voice(g, "search_result_exports_every_chat", 0)
+    g.close_panel(pipes)
+
+    g.show_menu(pipes, "row", 3)
+    p.check("protected_chat_offers_no_export", "scene", g.app.menu.name == "row" && g.w.rect_of(menu_row("voiceFile")) is .None && g.w.rect_of(menu_row("export")) is .None, "")
+    g.close_panel(pipes)
+
+    g.show_menu(pipes, "row", 6)
+    let title = if g.app.chat(6) is .Some(c) { c.title.clone() } else { "" }
+    let text = g.click(menu_row("export")) && g.await_offer(pipes)
+    p.check("transcript_is_still_text", "engine", text && g.offered.name == "$title.txt" && g.offered.data.starts_with("$title\n\n[") && !g.offered.data.contains("# How I write"), g.offered.name)
+
+    p.check("writing_and_chat_are_untouched", "native", g.app.open == open && composer_text(open) == KEPT_WORDS && Native.composer_focused() == 1, composer_text(open))
+    g.empty_composer(pipes)
+}
+
+/// qa/voice_desktop.py changes something between the engine's answer and this window.
+pub fn voice_file_refused(mut p: Probe, mut g: Stage, pipes: Pipes, everywhere: bool) needs { ui.WindowHost, Native, Clips } {
+    g.offered = Offered {}
+    let hit = if everywhere { g.preference_page(pipes, "chats") && g.seek_row(pipes, "chats", "voiceFileAll") }
+        else { g.show_menu(pipes, "row", 2); g.click(menu_row("voiceFile")) }
+    let told = g.wait(pipes, 5000, { s => s.menu.name == "info" })
+    g.run_for(pipes, 600)
+    p.check("refused_file_is_not_offered", "engine", hit && told && g.offered.name.is_empty(), "${g.app.menu.name} ${g.offered.name}")
+    p.check("refusal_says_why", "scene", g.app.menu.name == "info" && !g.app.menu.detail.is_empty(), g.app.menu.detail)
+    p.look_over(g, "refusal")
+}

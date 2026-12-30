@@ -250,3 +250,118 @@ test "changes must move forward" {
     let repeated = (try parse_changes(line, 3)).is_err()
     assert repeated
 }
+
+test "voice takes one chat or all of them, and one kind of output" {
+    assert parse(["voice", "--chat", "2"])? is .Voice { chat: .Some(2), global: false, markdown: false, .. }
+    assert parse(["voice", "--global", "--markdown"])? is .Voice { chat: .None, global: true, markdown: true, .. }
+    assert refusal(["voice", "--global", "--json"]) == ""
+    assert refusal(["voice"]) == "bad_args"
+    assert refusal(["voice", "--chat", "2", "--global"]) == "bad_args"
+    assert refusal(["voice", "--chat", "0"]) == "bad_args"
+    assert refusal(["voice", "--chat", "9223372036854775808"]) == "bad_args"
+    assert refusal(["voice", "--global", "--json", "--markdown"]) == "bad_args"
+    assert refusal(["voice", "Marina"]) == "usage"
+    assert parse(["voice", "--chat", "2", "--from", "VOICE.md"])? is .Voice { chat: .Some(2), from: .Some("VOICE.md"), .. }
+    assert refusal(["voice", "--global", "--from", ""]) == "bad_args"
+    assert refusal(["voice", "--from", "VOICE.md"]) == "bad_args"
+    assert std.json.encode(ChatVoiceRequest { chat: 2 }) == "{\"op\":\"voice\",\"chat\":2}"
+    assert std.json.encode(GlobalVoiceRequest {}) == "{\"op\":\"voice\",\"all\":true}"
+}
+
+test "a voice reply must be about what was asked" {
+    let one = "{\"ok\":true,\"scope\":\"chat\",\"chat\":2,\"markdown\":\"# a\\n\"}"
+    let all = "{\"ok\":true,\"scope\":\"global\",\"markdown\":\"# b\\n\"}"
+    assert voice_text(one, 2)? == "# a\n" && voice_text(all, 0)? == "# b\n"
+    for (line, chat) in [(one.clone(), 3u64), (one.clone(), 0), (all.clone(), 2), ("{\"ok\":true}", 0), ("{\"ok\":true,\"scope\":\"global\",\"markdown\":\"\"}", 0)] { assert (try voice_text(line, chat)).is_err() }
+}
+
+priv fn export(chat: u64, measured: str) -> str {
+    let title = if chat == 0 { "" } else { " in chat $chat" }
+    "# How I write$title\n\nUse this here.\n\n## My rules\n\n- (Hint)\n\n$VOICE_START\n\n$measured\n\n$VOICE_END\n"
+}
+
+priv fn merged(text: str, chat: u64) -> str fails { Failure } {
+    merge_voice(parse_voice(text)?, export(chat, "new"), chat)?
+}
+
+priv fn voice_error(text: str, chat: u64) -> str {
+    try {
+        let _ = merged(text, chat)?
+        ""
+    } catch {
+        Failure { error, detail, .. } => if detail.contains("secret") { "leaked" } else { error },
+    }
+}
+
+test "a new export of the same kind changes only the measured part" {
+    for chat in [0u64, 2] {
+        assert merged(export(chat, "old"), chat)? == export(chat, "new")
+        let edited = export(chat, "old").replace("- (Hint)", "- Mine  \n\n```\n## Chat 9\n```").replace(VOICE_END, "$VOICE_END\nafter, no newline")
+        let once = merged(edited.trim().clone(), chat)?
+        assert once == edited.trim().replace("\nold\n", "\nnew\n")
+        assert merged(once, chat)? == once
+    }
+    assert merged(export(2, "old").replace("\n", "\r\n"), 2)? == export(2, "new").replace("\n", "\r\n")
+}
+
+test "plain Markdown is for every chat, and a section only for its own" {
+    assert merged("Be brief.", 0)? == export(0, "new").replace("- (Hint)", "Be brief.")
+    let all = "Be brief.\n\n## Chat 1\nonly one\n### Global tone\nstill one\n\n## Chat 12\nonly twelve\n\n## Global\n\nNo slang.\n"
+    let everyone = merged(all, 0)?
+    assert everyone == export(0, "new").replace("- (Hint)", "Be brief.\n\nNo slang.")
+    let one = merged(all, 1)?
+    assert one.contains("## My rules\n\nonly one\n### Global tone\nstill one\n\n$VOICE_START")
+    assert one.ends_with("\n## Global\n\n$GLOBAL_NOTE\n\nBe brief.\n\nNo slang.\n") && !one.contains("twelve")
+    let two = merged(all, 2)?
+    assert two.contains("- (Hint)") && !two.contains("only") && !two.contains("still")
+    for (text, chat) in [(everyone, 0u64), (one.clone(), 1), (two, 2)] { assert merged(text, chat)? == text }
+    assert voice_error(one, 2) == "wrong_chat"
+}
+
+test "a global export is a starting point for a chat, without its measurements" {
+    assert merged(export(0, "old"), 3)? == export(3, "new")
+    let edited = export(0, "old").replace("Use this here.", GLOBAL_INTRO).replace("- (Hint)", "- No slang.\n\n## Chat 3\n\n- Tease.\n\n## Chat 4\n\n- secret")
+    let three = merged(edited, 3)?
+    assert three == "${export(3, "new").replace("- (Hint)", "- Tease.")}\n## Global\n\n$GLOBAL_NOTE\n\n- No slang.\n"
+    assert merged(three, 3)? == three
+    assert !merged(edited, 0)?.contains("secret")
+}
+
+test "a file about another chat, or one that is unclear, is refused without quoting it" {
+    assert voice_error(export(2, "secret"), 0) == "wrong_chat"
+    assert voice_error(export(2, "secret"), 3) == "wrong_chat"
+    assert voice_error("# How I write in chat 2\nsecret", 0) == "wrong_chat"
+    for heading in ["# Chat 2", "### Chat 2", "##Chat 2", "## Chat 02", "## Chat 0", "## Chat 2: secret", "## Chat Ana", "## Chats 1 and 2", "## Chat #2", "## **Chat 2**",
+        "##\u{a0}Chat 2", "## Chat\u{a0}2", "## Chat 9223372036854775808", "Chat 2\n------", "### Global", "- ## Chat 2", "1. ## Chat 2", "> ## Global", "1. a\n   ```\n   b\n    ```\n## Chat 2", "- a\n  ```\n## Chat 2", "# How I write in chat two", "## How I write in chat 2"] {
+        assert voice_error("hi\n\n$heading\n\nsecret\n", 0) == "bad_voice"
+    }
+    for heading in ["## chat 2", "  ## Chat 2 ##", "##\tCHAT 2  "] { assert !merged("hi\n\n$heading\n\nsecret\n", 0)?.contains("secret") }
+    for heading in ["    ## Chat 2", "\u{a0}## Chat 2", "    Chat 2\n    ------", "#Chat 2", "## Ch\u{200e}at 2", "- [X] ## Chat 2",
+        "<!-- ## Chat 2\nsecret\n-->", "<!-- ## Chat 2 -->", "<!-- saved --> ## Chat 2", "<!-- saved\n--> ## Chat 2"] {
+        assert voice_error("hi\n\n$heading\n\nsecret\n", 0) == "bad_voice"
+    }
+    for heading in ["## Chatty", "#chat is a tag", "    ## Tone", "Chat 2 is fine", "- Chat 2 is fine", "- #global", "- a\n  ```\n  b\n  ```", "## Tone"] { assert voice_error("hi\n\n$heading\n", 0) == "" }
+    let old = export(0, "secret")
+    for text in ["", " \n\n", "a\u{0}b", "a\r## Chat 2\rsecret", "```\n## Chat 2\nsecret", "$old$old", "hi\n## Chat 2\n$old", old.replace(VOICE_END, ""), old.replace(VOICE_START, ""),
+        old.replace(VOICE_END, "$VOICE_END secret"), old.replace(VOICE_END, VOICE_START), old.replace("# How I write", "# secret"), "$old\n$VOICE_START\n$VOICE_END"] {
+        assert voice_error(text, 0) == "bad_voice"
+    }
+}
+
+test "a file can name its store, and every version of it keeps that line" {
+    let id = "0123456789abcdef0123456789abcdef"
+    let text = "<!-- wblood:store $id -->\n\nBe brief.\n"
+    let file = parse_voice(text)?
+    check_voice_store(file, id)?
+    assert (try check_voice_store(file, id.replace("0", "1"))).is_err()
+    for chat in [0u64, 2] {
+        let once = merged(text, chat)?
+        assert parse_voice(once)?.store == id && merged(once, chat)? == once
+    }
+    for line in ["<!-- wblood:store abc -->", "<!-- wblood:store $id", "$text$text", "see <!-- wblood:store $id -->"] { assert voice_error(line, 0) == "bad_voice" }
+}
+
+test "only the markdown of a reply is replaced" {
+    let line = "{\"ok\":true,\"title\":\"\\\"markdown\\\":\\\"a\\\"\",\"markdown\":\"a\"}"
+    assert with_markdown(line, "b \"c\"\n")? == "{\"ok\":true,\"title\":\"\\\"markdown\\\":\\\"a\\\"\",\"markdown\":\"b \\\"c\\\"\\n\"}"
+}

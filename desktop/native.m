@@ -864,16 +864,34 @@ uint64_t fio_ui_new_window(uint64_t chat) {
     }
 }
 
+static uint64_t save_export(NSString *name, UTType *type, NSString *note, const uint8_t *data, size_t n) {
+    if (!type) return 2;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.allowedContentTypes = @[type];
+    panel.nameFieldStringValue = name;
+    if (note) {
+        panel.message = note;
+        panel.extensionHidden = NO;
+    }
+    panel.canCreateDirectories = YES;
+    if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
+    return [[NSData dataWithBytes:data length:n] writeToURL:panel.URL options:NSDataWritingAtomic error:nil] ? 1 : 2;
+}
+
 uint64_t fio_ui_export(const uint8_t *title, size_t title_len, const uint8_t *data, size_t n) {
     if (g_offscreen) return 0;
     @autoreleasepool {
-        NSSavePanel *panel = [NSSavePanel savePanel];
-        panel.allowedContentTypes = @[UTTypePlainText];
         NSString *safe = [text_of(title, title_len) stringByReplacingOccurrencesOfString:@"/" withString:@"-"];
-        panel.nameFieldStringValue = [safe stringByAppendingString:@".txt"];
-        panel.canCreateDirectories = YES;
-        if ([panel runModal] != NSModalResponseOK || !panel.URL) return 0;
-        return [[NSData dataWithBytes:data length:n] writeToURL:panel.URL options:NSDataWritingAtomic error:nil] ? 1 : 2;
+        return save_export([safe stringByAppendingString:@".txt"], UTTypePlainText, nil, data, n);
+    }
+}
+
+// Suggests `name` whole. The format is the caller's, never read out of the name.
+uint64_t fio_ui_export_markdown(const uint8_t *name, size_t name_len, const uint8_t *note, size_t note_len, const uint8_t *data, size_t n) {
+    if (g_offscreen) return 0;
+    @autoreleasepool {
+        UTType *type = [UTType typeWithFilenameExtension:@"md" conformingToType:UTTypeText];
+        return save_export(text_of(name, name_len), type, text_of(note, note_len), data, n);
     }
 }
 
