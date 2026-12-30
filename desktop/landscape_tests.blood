@@ -1,0 +1,198 @@
+namespace desktop
+
+priv fn drifting_setup() -> Setup { Setup { page: .Welcome, shader: .Ready, since: 1, landscape: 1 } }
+
+test "the backdrop loops every 24 seconds at 30 frames a second" {
+    let p = drifting_setup()
+    assert !p.drift(5000, true) && p.clock == 0
+    assert !p.drift(5032, true) && p.clock == 0 && p.rest(5032) == 1
+    assert p.drift(5033, true) && p.clock == 33
+    assert !p.drift(5040, true) && p.rest(5040) == 26
+    assert p.rest(9000) == 1
+    p.clock = LANDSCAPE_LOOP_MS - 10
+    assert p.drift(5066, true) && p.clock == 23
+}
+
+test "the intro moves the backdrop with each of its own frames" {
+    let p = drifting_setup()
+    assert !p.drift(100, true)
+    assert p.drift(116, true) && p.clock == 16
+    assert !p.drift(116, true)
+}
+
+test "a window in the background pauses the backdrop and picks up where it was" {
+    let p = drifting_setup()
+    let _ = p.drift(5000, true)
+    assert p.drift(5040, true) && p.clock == 40
+    assert !p.drift(5080, false) && p.clock == 40 && p.ticked == 0
+    assert !p.drift(90000, true) && p.clock == 40
+    assert p.drift(90033, true) && p.clock == 73
+    // One late turn can't make it jump.
+    assert p.drift(95000, true) && p.clock == 173
+}
+
+test "the backdrop asks for no frames without motion, a shader or a page that shows it" {
+    for i in 0..3 {
+        let q = drifting_setup()
+        match i {
+            0 => q.reduced = true
+            1 => q.shader = .Missing
+            _ => q.page = .Sample
+        }
+        assert !q.drifting(true) && !q.drift(5000, true) && !q.drift(6000, true) && q.clock == 0
+    }
+}
+
+test "changing page, theme or scene keeps the backdrop's place in the loop" {
+    let s = Inbox.new(look_of(1, false))
+    s.launch(Options {})
+    s.setup.shader = .Ready
+    s.setup.clock = 7250
+    s.act(action("themeDark"))
+    s.act(.Menu { name:"landscape", chat:0, id:3 })
+    s.act(action("tour"))
+    s.act(.Escape)
+    assert s.setup.page == .Welcome && s.setup.landscape == 3 && s.setup.clock == 7250
+}
+
+priv fn about(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.0005 }
+
+test "the shader gets plain numbers with the seconds split for 16-bit floats" {
+    let p = drifting_setup()
+    p.landscape = 4
+    p.clock = 23500
+    let a = p.backdrop(0, true, 1180.0, 760.0)
+    assert a.material == LANDSCAPE_SLOT && a.at.w == 1180.0 && a.at.h == 760.0
+    assert a.fill.r == 380.0 && a.fill.g == 0.0 && a.fill.b == 0.0 && a.fill.a == 1.0
+    assert a.border_w == 1.0 && a.radius == 0.0
+    assert a.border_color.r == 0.5 && a.border_color.g == 0.0 && a.border_color.b == 0.0 && a.border_color.a == 1.0
+    p.page = .Tour
+    p.from = p.page.near()
+    let dark = p.backdrop(0, true, 10.0, 10.0)
+    assert dark.border_color.b == 1.0 && dark.border_w == 1.0 && dark.radius == 0.0
+    assert about(strength(p.near(0), true), 0.26) && about(strength(p.near(0), false), 0.42)
+    // The theme and scene never reach into the seconds, and the largest number is still exact.
+    p.landscape = LANDSCAPES
+    for clock in [0u64, 999, 1000, 23999] {
+        p.clock = clock
+        for night in [false, true] {
+            let code = p.backdrop(0, night, 10.0, 10.0).fill.r.to_u64()
+            assert code % 8 == LANDSCAPES && code / 8 % 2 == (if night { 1 } else { 0 }) && code / 16 == clock / 1000 && code < 2048
+        }
+    }
+}
+
+test "changing course halfway starts from what is on screen" {
+    let p = drifting_setup()
+    p.clock = 7250
+    p.go(.Tour, 1000)
+    let _ = p.follow(1000)
+    let turns: Vec<(SetupPage, u64)> = [(SetupPage.Welcome, 1100), (SetupPage.Tour, 1200), (SetupPage.Welcome, 1300)]
+    for (page, at) in turns {
+        let shown = p.near(at)
+        assert shown > 0.0 && shown < 1.0
+        p.go(page, at)
+        assert p.near(at) == shown
+        assert p.follow(at) && p.near(at) == shown && p.turning()
+    }
+    let _ = p.follow(1300 + TURN_MS)
+    assert p.near(1300 + TURN_MS) == 0.0 && p.clock == 7250
+}
+
+test "each step eases the backdrop to its page and stops there" {
+    let p = drifting_setup()
+    p.go(.Tour, 1000)
+    // A click can be handled long after the clock was last read. The motion starts at its first frame.
+    assert p.near(1400) == 0.0
+    assert p.follow(1400) && p.near(1400) == 0.0
+    let last: f32 = 0.0
+    for i in 1..40 {
+        let ms = 1400 + i * 16
+        assert p.follow(ms)
+        let near = p.near(ms)
+        assert near > last && near <= 1.0
+        last = near
+    }
+    assert p.follow(1400 + TURN_MS) && p.near(1400 + TURN_MS) == 1.0
+    assert !p.follow(1400 + TURN_MS + 16) && !p.turning()
+    p.go(.Welcome, 3000)
+    let _ = p.follow(3000)
+    assert p.near(3200) < 1.0 && p.near(3200) > 0.0
+    let _ = p.follow(3000 + TURN_MS)
+    assert p.near(3000 + TURN_MS) == 0.0 && !p.turning()
+}
+
+test "a page that opens over nothing is already in place" {
+    let s = Inbox.new(look_of(1, false))
+    s.launch(Options {})
+    assert s.setup.near(0) == 0.0 && !s.setup.turning()
+    s.act(action("tour"))
+    s.act(action("samples"))
+    assert !s.setup.turning() && !s.setup.follow(50)
+    s.show_setup()
+    assert s.setup.page == .Welcome && s.setup.near(0) == 0.0 && !s.setup.turning()
+}
+
+test "reduced motion goes straight to each page" {
+    let p = drifting_setup()
+    p.reduced = true
+    for page in [SetupPage.Tour, SetupPage.Welcome] {
+        p.go(page, 1000)
+        assert p.near(1000) == page.near() && !p.turning() && !p.follow(1000)
+    }
+}
+
+test "setup snapshots show each page's finished backdrop" {
+    let cases: Vec<(str, f32)> = [("setup-welcome", 0.0), ("setup-tour", 1.0)]
+    for (scene, near) in cases {
+        let s = Inbox.new(look_of(1, false))
+        s.setup.reduced = true
+        s.launch(Options { snapshot:"out.png", scene:scene.clone() })
+        let mark = s.setup.backdrop(0, false, 10.0, 10.0)
+        assert mark.border_color.b == near && mark.border_w == 1.0 && mark.radius == 0.0
+    }
+}
+
+test "only a setup snapshot takes the backdrop clock" {
+    let still = Options { snapshot:"out.png", scene:"setup-welcome", setup_ms:.Some(30250) }
+    let s = Inbox.new(look_of(1, false))
+    s.launch(still)
+    assert still.shows_setup() && s.setup.clock == 6250
+    for o in [Options { setup_ms:.Some(6250) }, Options { snapshot:"out.png", setup_ms:.Some(6250) },
+        Options { probe:"qa.json", scene:"setup-welcome", setup_ms:.Some(6250) }] {
+        let t = Inbox.new(look_of(1, false))
+        t.launch(o)
+        assert !o.shows_setup() && t.setup.clock == 0
+    }
+}
+
+test "setup paints the shader over the whole window and leaves it out of the inbox" {
+    let s = Inbox.new(look_of(1, false))
+    s.w = 820.0
+    s.h = 520.0
+    s.setup.reduced = true
+    s.launch(Options {})
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(s, mut sh, ui.OutlineText {})
+    assert w.slab.v.decl.paints.is_empty()
+    s.setup.shader = .Ready
+    for page in [SetupPage.Welcome, SetupPage.Tour] {
+        s.setup.page = page
+        w.invalidate()
+        let _ = w.step(s, mut sh, ui.OutlineText {})
+        assert w.slab.v.decl.paints.len() == 1
+        let mark = w.slab.v.decl.paints[0].mark
+        assert mark.material == LANDSCAPE_SLOT && mark.at.w == 820.0 && mark.at.h == 520.0
+    }
+    s.setup.page = .Sample
+    w.invalidate()
+    let _ = w.step(s, mut sh, ui.OutlineText {})
+    assert w.slab.v.decl.paints.is_empty()
+}
+
+test "the landscape shader has the entry point the window registers" {
+    let msl = landscape_msl()
+    assert std.text.contains(msl, "wb_landscape") && std.text.contains(msl, "wb_inks[50]")
+    assert std.text.contains(msl, "wb_fade = float2(0.58f, 0.74f)")
+}

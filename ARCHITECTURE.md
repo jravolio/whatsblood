@@ -24,6 +24,10 @@ A plain command needs a running engine. A one-shot command reuses a compatible s
 
 The [Mac launcher](packaging/README.md) and [Linux launcher](scripts/linux_session.py) keep separate archives. Nothing synchronizes between computers. Each watcher tracks its own archive identity and sequence. A crash before saving the checkpoint can replay an event, so consumers should deduplicate on both values.
 
+## First launch
+
+From version 0.4.1, the Mac app draws a welcome screen in Blood before the sample inbox. The [setup code](desktop/setup.blood) has no web view, account sign-in or network request. The window requests no chats until someone opens the inbox. The landscape, language and theme are window preferences, stored outside the message database. The archive and both socket interfaces are the same as in 0.4.0. The CLI and headless sessions skip this screen.
+
 ## Personalization
 
 - [Writing profiles](docs/VOICE.md) use the engine's read-only `voice` request. It samples visible outgoing text in one snapshot, with a cap per chat. The CLI merges the selected sections of an explicit `--from` file locally. Its contents stay out of the engine and the archive.

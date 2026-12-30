@@ -93,6 +93,7 @@ test: check system processes bundle
 	$(PYTHON) qa/archive.py
 	$(PYTHON) qa/no_focus.py
 	$(PYTHON) qa/desktop.py verify
+	$(PYTHON) qa/desktop.py setup
 	$(PYTHON) qa/coexist.py
 	$(PYTHON) qa/preferences.py
 	$(PYTHON) qa/customization.py

@@ -2,6 +2,9 @@
 namespace desktop
 
 pub shareable extern service Native {
+    /// Blood's own `ui` host exports this. It compiles a fragment shader for `PaintRect.material`
+    /// and returns `slot`, or 0 when it could not.
+    fn register_material(host:u64, slot:u32, msl:[u8], name:[u8]) -> u32 = "blood_mac_register_material";
     fn settings_load(mut out: [u8]) -> u64 = "wblood_ui_settings_load";
     fn settings_save(data: [u8]) -> u64 = "wblood_ui_settings_save";
     fn settings_lock() -> u64 = "wblood_ui_settings_lock";
@@ -41,6 +44,8 @@ pub shareable extern service Native {
     fn focus_scene() = "wblood_ui_focus_scene";
     fn composer_focused() -> u64 = "wblood_ui_composer_focused";
     fn window_active() -> u64 = "wblood_ui_window_active";
+    /// 0 while the window is fully covered, minimized or hidden.
+    fn window_seen() -> u64 = "wblood_ui_window_seen";
     fn system_dark() -> u64 = "wblood_ui_system_dark";
     fn pt_br() -> u64 = "wblood_ui_pt_br";
     fn reduce_motion() -> u64 = "wblood_ui_reduce_motion";

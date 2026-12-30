@@ -35,6 +35,8 @@ An agent can look up a voice note and suggest a reply while you keep typing. It 
 
 The app is signed ad hoc and has no Apple notarization. Gatekeeper may block it. [Build from source](docs/GUIDE.md#build-and-verify) or see the [release notes and checksums](https://github.com/jravolio/whatsblood/releases/latest).
 
+From version 0.4.1, the first launch opens a [welcome screen](docs/GUIDE.md#first-launch). Pick a landscape, language and theme, then explore the sample chats. You don’t need an account or an internet connection.
+
 **Updating from 0.3.0 or earlier?** Copy out any edits or drafts you want to keep, then quit the app and stop any headless session. Version 0.4.0 starts with a fresh sample archive. Your [previous archive stays on disk](docs/GUIDE.md#what-stays-on-disk) and its contents won’t appear in the new app.
 
 ## Homebrew

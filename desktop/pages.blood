@@ -20,6 +20,7 @@ priv fn Inbox.options_for(s: Inbox) -> Vec<Choice> {
             rows
         }
         "account" => [
+            item("setup", s.tr("Tour de boas-vindas", "Welcome tour"), "sparkles")
             item("profile", s.tr("Editar perfil", "Edit profile"), "person.crop.circle")
             item("language", s.tr("Idioma do app", "App language"), "globe")
             item("privacy", s.tr("Privacidade", "Privacy"), "lock")

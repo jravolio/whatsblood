@@ -1,5 +1,17 @@
 # Verification
 
+## Welcome tour checks
+
+The [setup run](../desktop/PROBES.md#setup-motion) covers the landscape loop, five distinct scenes, simulated drags and archive isolation. [Page tests](../desktop/setup_tests.blood) cover saved choices, keyboard input, small windows and reopening the tour.
+
+These checks use a hidden window and synthetic profiles. They cannot show how a real drag feels, what VoiceOver says or how an existing profile behaves after an update.
+
+Check these by hand on a Mac, starting with the [live first launch](../desktop/PROBES.md#live-first-launch):
+
+- With a restored draft, reopen the tour. Focus **Back to chats** and hold Return until the inbox opens. The draft must stay unsent and unchanged.
+- Use VoiceOver to reach every control. It must announce each landscape’s name and selection in both languages, since the circles have no visible label.
+- Drag the window, then repeat with Reduce Motion on.
+
 ## Personalization checks
 
 The [build and test commands](../CONTRIBUTING.md#test-a-change) exercise the following paths with disposable synthetic data.

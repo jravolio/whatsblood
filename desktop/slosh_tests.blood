@@ -1,0 +1,369 @@
+namespace desktop
+
+priv fn spot_at(x: f32, y: f32) -> Spot { Spot { x, y, w: 1180.0, h: 760.0 } }
+
+/// A window that was seen at rest a moment ago.
+priv fn calm() -> Slosh {
+    let p = Slosh {}
+    let _ = p.follow(1000, spot_at(0.0, 0.0))
+    p
+}
+
+/// Moves by `dx`, `dy` over `ms`, looking every `every` ms, and returns the time it ended.
+priv fn haul(mut p: Slosh, from: u64, dx: f32, dy: f32, ms: u64, every: u64) -> u64 {
+    let start = p.spot
+    let t: u64 = 0
+    while t < ms {
+        t = std.num.min(t + every, ms)
+        let k = t.to_f32() / ms.to_f32()
+        let _ = p.follow(from + t, spot_at(start.x + dx * k, start.y + dy * k))
+    }
+    from + ms
+}
+
+priv fn linger(mut p: Slosh, from: u64, ms: u64, every: u64) -> u64 { haul(mut p, from, 0.0, 0.0, ms, every) }
+
+priv fn motion(p: Slosh) -> f32 {
+    let s = p.sway()
+    std.num.max(std.f32.abs(s.tilt), std.num.max(std.f32.abs(s.heave), std.f32.abs(s.chop)))
+}
+
+test "the water is flat until the window moves, and asks for nothing" {
+    let p = Slosh {}
+    assert p.still() && motion(p) == 0.0
+    // The first look is only where the window is, wherever that may be.
+    assert !p.follow(1000, spot_at(900.0, -400.0)) && p.still()
+    for i in 1..200 { assert !p.follow(1000 + i * 16, spot_at(900.0, -400.0)) }
+    assert p.still() && motion(p) == 0.0
+}
+
+test "water piles up behind the window in all four directions" {
+    let right = calm()
+    let _ = haul(mut right, 1000, 120.0, 0.0, 120, 16)
+    assert right.sway().tilt < -0.15 && std.f32.abs(right.sway().heave) < 0.001
+    let left = calm()
+    let _ = haul(mut left, 1000, -120.0, 0.0, 120, 16)
+    assert left.sway().tilt > 0.15 && std.f32.abs(left.sway().tilt + right.sway().tilt) < 0.001
+    let up = calm()
+    let _ = haul(mut up, 1000, 0.0, 120.0, 120, 16)
+    assert up.sway().heave < -0.15 && std.f32.abs(up.sway().tilt) < 0.001
+    let down = calm()
+    let _ = haul(mut down, 1000, 0.0, -120.0, 120, 16)
+    assert down.sway().heave > 0.15
+}
+
+test "stopping throws the water the other way before it rebounds and settles" {
+    let p = calm()
+    let ms = haul(mut p, 1000, 400.0, 0.0, 400, 16)
+    let turns: u64 = 0
+    let side: f32 = 0.0
+    let highest: f32 = 0.0
+    for _ in 0..500 {
+        ms = linger(mut p, ms, 16, 16)
+        let tilt = p.sway().tilt
+        highest = std.num.max(highest, tilt)
+        if std.f32.abs(tilt) > 0.02 {
+            let now: f32 = if tilt > 0.0 { 1.0 } else { -1.0 }
+            if now != side { side = now; turns += 1 }
+        }
+    }
+    assert highest > 0.2 && turns >= 3
+    let here = p.spot
+    assert p.still() && !p.follow(ms + 16, here) && motion(p) == 0.0
+}
+
+test "each second leaves less movement than the one before" {
+    let p = calm()
+    let ms = haul(mut p, 1000, 300.0, 180.0, 200, 16)
+    let before: f32 = 2.0
+    for _ in 0..5 {
+        let most: f32 = 0.0
+        for _ in 0..62 { ms = linger(mut p, ms, 16, 16); most = std.num.max(most, motion(p)) }
+        assert most < before * 0.75
+        before = most
+    }
+    assert before < 0.05
+}
+
+test "the small waves are not a copy of the large ones" {
+    let p = calm()
+    let ms = haul(mut p, 1000, 300.0, 0.0, 200, 16)
+    let (same, other) = (false, false)
+    for _ in 0..90 {
+        ms = linger(mut p, ms, 16, 16)
+        let s = p.sway()
+        if std.f32.abs(s.chop) > 0.01 { if s.chop * s.tilt > 0.0 { same = true } else { other = true } }
+    }
+    assert same && other
+}
+
+test "30, 60 and 120 looks a second end up with the same water" {
+    let shown: Vec<Sway> = []
+    for every in [8u64, 16, 32] {
+        let p = calm()
+        let ms = haul(mut p, 1000, 256.0, 128.0, 256, every)
+        let _ = linger(mut p, ms, 384, every)
+        shown.push(p.sway())
+    }
+    for s in shown {
+        assert std.f32.abs(s.tilt - shown[0].tilt) < 0.06 && std.f32.abs(s.heave - shown[0].heave) < 0.06
+        assert std.f32.abs(s.chop - shown[0].chop) < 0.08
+    }
+}
+
+test "looks that come too close together are one look" {
+    let p = calm()
+    assert !p.follow(1001, spot_at(40.0, 0.0)) && !p.follow(1003, spot_at(60.0, 0.0)) && p.spot.x == 0.0
+    assert p.follow(1016, spot_at(80.0, 0.0)) && p.spot.x == 80.0
+    assert !p.follow(1016, spot_at(90.0, 0.0)) && !p.follow(900, spot_at(90.0, 0.0)) && p.spot.x == 80.0
+}
+
+test "shaking the window as hard as possible stays within bounds" {
+    let p = calm()
+    let ms: u64 = 1000
+    for i in 0..2000 {
+        ms += 16
+        let far: f32 = if i % 24 < 12 { 400.0 } else { 0.0 }
+        let _ = p.follow(ms, spot_at(far, -far))
+        let s = p.sway()
+        for v in [s.tilt, s.heave, s.chop] { assert std.f32.is_finite(v) && v > -1.0 && v < 1.0 }
+    }
+    let _ = linger(mut p, ms, 12000, 16)
+    assert p.still()
+}
+
+test "a window that was placed, resized or unseen for long only says where it is" {
+    let placed = calm()
+    assert !placed.follow(1016, spot_at(1400.0, 0.0)) && placed.still() && placed.spot.x == 1400.0
+    let sized = calm()
+    assert !sized.follow(1016, Spot { x: -60.0, y: 0.0, w: 1240.0, h: 760.0 }) && sized.still()
+    let late = calm()
+    assert !late.follow(60000, spot_at(300.0, 0.0)) && late.still()
+    // It moves again from the new place.
+    assert placed.follow(1032, spot_at(1430.0, 0.0)) && placed.sway().tilt < 0.0
+}
+
+test "a placed window does not stop water that is already moving" {
+    let p = calm()
+    let ms = haul(mut p, 1000, 200.0, 0.0, 200, 16)
+    let before = p.sway().tilt
+    assert p.follow(ms + 16, spot_at(1700.0, 0.0))
+    assert std.f32.abs(p.sway().tilt - before) < 0.12 && !p.still()
+}
+
+test "a drag that held the app up still moves the water when it ends" {
+    let p = calm()
+    assert p.follow(2400, spot_at(500.0, 0.0))
+    assert p.sway().tilt > 0.0 && p.sway().tilt < 0.6
+    let q = calm()
+    assert q.follow(2400, spot_at(0.0, -300.0)) && q.sway().heave < 0.0
+    // Nothing moved, so a slow turn is only a slow turn.
+    let r = calm()
+    assert !r.follow(2400, spot_at(0.0, 0.0)) && r.still()
+    let _ = linger(mut p, 2400, 12000, 16)
+    assert p.still()
+}
+
+priv fn pool() -> Setup { Setup { page: .Welcome, shader: .Ready, since: 1 } }
+
+test "only a backdrop that is moving takes part" {
+    let from: Option<Spot> = .Some(spot_at(0.0, 0.0))
+    let to: Option<Spot> = .Some(spot_at(60.0, 0.0))
+    for i in 0..5 {
+        let p = pool()
+        match i {
+            0 => p.reduced = true
+            1 => p.shader = .Missing
+            2 => p.page = .Sample
+            3 => p.hidden = true
+            _ => {}
+        }
+        let active = i != 4
+        assert !p.sway(1000, active, from) && !p.sway(1016, active, to) && p.slosh.still() && !p.sloshing(active)
+    }
+    let p = pool()
+    assert !p.sway(1000, true, from) && p.sway(1016, true, to) && p.sloshing(true) && !p.sloshing(false)
+    // Without a place to compare there is nothing to feel.
+    let q = pool()
+    assert !q.sway(1000, true, .None) && !q.sway(1016, true, to) && q.slosh.still()
+}
+
+test "a pause keeps the water and forgets the place" {
+    let p = pool()
+    let _ = p.sway(1000, true, .Some(spot_at(0.0, 0.0)))
+    for i in 1..8 { let _ = p.sway(1000 + i * 16, true, .Some(spot_at(i.to_f32() * 20.0, 0.0))) }
+    let held = p.slosh.sway().tilt
+    assert held < -0.1
+    assert !p.sway(1200, false, .Some(spot_at(900.0, 0.0))) && p.slosh.sway().tilt == held
+    // The window went elsewhere in the meantime. That is not a push.
+    assert !p.sway(9000, true, .Some(spot_at(900.0, 300.0))) && p.slosh.sway().tilt == held
+    assert p.sway(9016, true, .Some(spot_at(900.0, 300.0))) && std.f32.abs(p.slosh.sway().tilt - held) < 0.12
+    // Reduced motion and pages without water start flat again.
+    p.reduced = true
+    assert !p.sway(9032, true, .Some(spot_at(900.0, 300.0))) && p.slosh.still() && p.slosh.sway().tilt == 0.0
+}
+
+test "leaving the backdrop empties it and coming back finds it flat" {
+    let p = pool()
+    let _ = p.sway(1000, true, .Some(spot_at(0.0, 0.0)))
+    let _ = p.sway(1016, true, .Some(spot_at(80.0, 40.0)))
+    // Another page of setup is the same water.
+    p.go(.Tour, 1016)
+    assert !p.slosh.still()
+    p.go(.Sample, 1016)
+    assert p.slosh.still() && p.slosh.ms == 0 && p.slosh.sway().tilt == 0.0
+    p.go(.Welcome, 1032)
+    assert !p.sway(1032, true, .Some(spot_at(300.0, 40.0))) && p.slosh.still()
+}
+
+test "moving water draws every frame and never hurries the loop" {
+    let p = pool()
+    p.ticked = 5000
+    p.since = 1
+    assert !p.drift(5016, true)
+    let _ = p.sway(5016, true, .Some(spot_at(0.0, 0.0)))
+    let _ = p.sway(5032, true, .Some(spot_at(50.0, 0.0)))
+    p.ticked = 5016
+    assert p.drift(5032, true) && p.clock == 16
+}
+
+test "the sway reaches the shader and leaves everything else in place" {
+    let p = pool()
+    p.landscape = 5
+    p.clock = 6000
+    let still = p.backdrop(0, true, 1180.0, 760.0)
+    let _ = p.sway(1000, true, .Some(spot_at(0.0, 0.0)))
+    let _ = p.sway(1016, true, .Some(spot_at(40.0, -30.0)))
+    let _ = p.sway(1032, true, .Some(spot_at(80.0, -60.0)))
+    let mark = p.backdrop(0, true, 1180.0, 760.0)
+    let s = p.slosh.sway()
+    assert mark.fill.g == s.tilt && mark.fill.b == s.heave && mark.border_color.g == s.chop
+    assert s.tilt < 0.0 && s.heave > 0.0 && s.chop != 0.0
+    assert mark.fill.r == still.fill.r && mark.border_w == still.border_w && mark.radius == still.radius
+    assert mark.border_color.r == still.border_color.r && mark.border_color.b == still.border_color.b
+    assert mark.at.w == still.at.w && mark.at.h == still.at.h
+}
+
+test "Blood is a fifth scene for setup alone" {
+    let s = Inbox.new(look_of(1, false))
+    s.launch(Options {})
+    assert s.setup.landscape == 1
+    s.act(.Menu { name: "landscape", chat: 0, id: 5 })
+    assert s.setup.landscape == 5
+    s.act(.Menu { name: "landscape", chat: 0, id: 6 })
+    s.act(.Menu { name: "landscape", chat: 0, id: 0 })
+    assert s.setup.landscape == 5
+    s.act(action("samples"))
+    let saved = decode_preferences(std.bytes.of_str(std.json.encode(s.prefs))) ?? Preferences {}
+    assert saved.landscape == 5
+    let next = Inbox.new(look_of(1, false))
+    next.prefs = saved
+    next.launch(Options {})
+    assert next.setup.landscape == 5
+    let shot = Inbox.new(look_of(4, false))
+    shot.launch(Options { snapshot: "out.png", scene: "setup-welcome", variant: 4, landscape: 5 })
+    assert shot.setup.landscape == 5
+    for dark in [false, true] {
+        for n in 1..LANDSCAPES { assert daylight(n, dark).ridge != daylight(5, dark).ridge }
+    }
+}
+
+test "all five scenes fit the smallest window and say their names" {
+    for pt in [false, true] {
+        let s = Inbox.new(look_of(1, false))
+        s.w = 820.0
+        s.h = 520.0
+        s.pt = pt
+        s.setup.reduced = true
+        s.launch(Options {})
+        s.act(.Menu { name: "landscape", chat: 0, id: 2 })
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s, mut sh, ui.OutlineText {})
+        let names = if pt { ["Lagoa", "Dunas", "Serra", "Órbita", "Blood"] } else { ["Lagoon", "Dunes", "Summit", "Orbit", "Blood"] }
+        let right: f32 = 0.0
+        for n in 0..LANDSCAPES {
+            // The Mac names a switch and gives its state. It turns a radio button into a plain group.
+            let .Some(node) = w.a11y.node(named(w, names[n])) else { assert false; return }
+            assert node.role == .Switch && ((node.flags & ui.CHECKED) != 0) == (n == 1)
+            let .Some(r) = w.rect_of(node.id) else { assert false; return }
+            assert r.x >= right && r.y >= 0.0 && r.w == 36.0 && r.h == 36.0 && r.x + r.w <= s.w && r.y + r.h <= s.h
+            right = r.x + r.w
+        }
+        let steps = ui.key("root").child("setup").child("steps")
+        let .Some(last) = w.rect_of(steps.child("body").child("samples")) else { assert false; return }
+        let .Some(bar) = w.rect_of(steps.child("scenes")) else { assert false; return }
+        assert last.y + last.h <= bar.y
+    }
+}
+
+test "a snapshot drag is read whole or not at all" {
+    assert parse_drag("320,-90,480") is .Some(d) && d.dx == 320.0 && d.dy == -90.0 && d.at == 480
+    for bad in ["", "1,2", "1,2,3,4", "a,2,3", "1,2,-3", "601,0,0", "0,-601,0", "0,0,20001"] { assert parse_drag(bad) is .None }
+    assert drag_part(0) == 0.0 && drag_part(DRAG_MS / 2) == 0.5 && drag_part(DRAG_MS) == 1.0 && drag_part(9000) == 1.0
+}
+
+/// The looks `Stage.play_drag` takes, without its window.
+priv fn played(dx: f32, dy: f32, until: u64) -> Slosh {
+    let p = Slosh {}
+    let ms: u64 = 0
+    while ms <= until {
+        let part = drag_part(ms)
+        let _ = p.follow(1000 + ms, spot_at(200.0 + part * dx, 200.0 + part * dy))
+        ms += 8
+    }
+    p
+}
+
+test "a snapshot drag shows the push, the throw and flat water at the end" {
+    assert played(280.0, 0.0, 160).sway().tilt < -0.2 && played(-280.0, 0.0, 160).sway().tilt > 0.2
+    assert played(280.0, 0.0, 560).sway().tilt > 0.2 && played(-280.0, 0.0, 560).sway().tilt < -0.2
+    assert played(0.0, 280.0, 160).sway().heave < -0.1 && played(0.0, -280.0, 160).sway().heave > 0.1
+    for (dx, dy) in [(280.0f32, 0.0f32), (-280.0, 0.0), (0.0, 280.0), (0.0, -280.0), (600.0, 600.0)] {
+        let end = played(dx, dy, 10000)
+        assert end.still() && motion(end) == 0.0
+    }
+}
+
+test "an entrance still plays in a window that comes forward in time" {
+    let p = pool()
+    p.since = 1000
+    assert !p.animate(1016, false) && p.animate(1100, true) && p.animating(1100, true)
+    assert p.animate(1880, true) && !p.animate(1896, true)
+}
+
+test "Reduce Motion takes effect at once and leaves without a jump" {
+    let p = pool()
+    p.clock = 7250
+    let _ = p.sway(1000, true, .Some(spot_at(0.0, 0.0)))
+    let _ = p.sway(1016, true, .Some(spot_at(80.0, 40.0)))
+    p.go(.Tour, 1016)
+    let _ = p.animate(1032, true)
+    assert p.animating(1100, true) && !p.slosh.still()
+    assert p.reduce(true, 1100) && !p.reduce(true, 1100)
+    assert p.slosh.still() && p.slosh.ms == 0 && p.near(1100) == 1.0
+    assert !p.animate(1116, true) && !p.animating(1116, true) && !p.drift(1116, true)
+    assert p.reduce(false, 1132)
+    assert !p.turning() && !p.animating(1132, true) && p.near(1132) == 1.0
+    assert !p.sway(1132, true, .Some(spot_at(600.0, 0.0))) && p.slosh.still()
+    assert !p.drift(1132, true) && p.clock == 7250
+    assert p.drift(1165, true) && p.clock == 7283
+    // It works the same after that.
+    p.go(.Welcome, 1200)
+    assert p.animate(1200, true) && p.turning()
+}
+
+test "a page that changes in the background is finished in one frame and stays so" {
+    let p = pool()
+    p.go(.Tour, 1000)
+    assert p.animate(1016, true) && p.animating(1016, true)
+    // The change of page finishes in one frame, and its entrance in one more.
+    assert p.animate(1032, false) && !p.turning() && p.near(1032) == 1.0
+    assert !p.animate(1048, false) && !p.animating(1048, false)
+    assert p.animate(1500, false)
+    for i in 1..100 { assert !p.animate(1500 + i * 500, false) && !p.animating(1500 + i * 500, false) }
+    assert !p.animate(60000, true) && p.near(60000) == 1.0
+    p.hidden = true
+    p.go(.Welcome, 61000)
+    assert p.animate(61000, true) && !p.turning() && p.near(61000) == 0.0 && !p.animating(61016, true)
+}

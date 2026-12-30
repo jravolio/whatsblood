@@ -231,6 +231,7 @@ pub struct Sending {
 }
 
 pub struct Inbox {
+    setup: Setup = Setup {}
     look: Look
     /// The same, with the colours of the chat list.
     rail: Look
@@ -239,6 +240,10 @@ pub struct Inbox {
     custom: CustomNote = CustomNote {}
     link: Link = .Connecting
     chats: Vec<WireChat> = []
+    /// The chats and the open one from before the tour, out of sight until the archive answers.
+    held: Vec<WireChat> = []
+    held_open: u64 = 0
+    held_top: i64 = 0
     side: ui.VList
     filter: InboxFilter = .All
     open: u64 = 0
@@ -312,7 +317,27 @@ pub fn Inbox.new(move look: Look) -> Inbox {
 }
 
 pub fn Inbox.start(mut s: Inbox) {
+    s.setup.sample_started = true
     s.ask_resume()
+    s.ask_chats()
+    s.ask_changes()
+}
+
+/// Back from the tour. A chat may have been locked or deleted meanwhile, so nothing loaded before
+/// shows until a new chat list says it still can. Without the engine it stays hidden.
+pub fn Inbox.back_to_chats(mut s: Inbox) {
+    if s.held.is_empty() {
+        s.held = std.mem.take(mut s.chats)
+        s.held_open = s.open
+        s.held_top = s.side.offset()
+    }
+    s.open = 0
+    s.find.gen += 1
+    s.find.open = false
+    s.find.busy = false
+    s.find.day.shut()
+    s.find.people.clear()
+    s.find.hits.clear()
     s.ask_chats()
     s.ask_changes()
 }
@@ -591,14 +616,18 @@ pub fn Inbox.apply(mut s: Inbox, move d: Done) {
             s.asking_chats = false
             let again = s.directory_changed
             s.directory_changed = false
-            if r.ok { s.take_chats(move r.chats) }
+            // A list asked for before coming back from the tour may miss a lock. The next one won't.
+            if r.ok && (!again || s.held.is_empty()) { s.take_chats(move r.chats) }
             // Locked meanwhile, here or in another window.
             if s.find.day.open && !s.day_allowed() { s.find.day.shut() }
             if again && r.ok && !s.asking_chats { s.ask_chats() }
         }
         .Changes => {
             s.asking_changes = false
-            if r.ok { s.take_events(r) }
+            if r.ok {
+                s.take_events(r)
+                if !s.held.is_empty() && !s.asking_chats { s.ask_chats() }
+            }
         }
         .Latest { chat } => s.take_latest(chat, move r)
         .Older { chat, before } => s.take_older(chat, before, move r)
@@ -648,13 +677,24 @@ pub fn Inbox.apply(mut s: Inbox, move d: Done) {
 }
 
 priv fn Inbox.take_chats(mut s: Inbox, move chats: Vec<WireChat>) {
-    let notices = std.mem.replace(mut s.notices, Notices {})
-    notices.arrive(s, chats, s.prefs.alerts)
-    s.notices = move notices
+    // The tour covers the chats, so nothing asks for attention from behind it.
+    if s.setup.page == .Sample {
+        let notices = std.mem.replace(mut s.notices, Notices {})
+        notices.arrive(s, chats, s.prefs.alerts)
+        s.notices = move notices
+    }
+    let back = !s.held.is_empty()
+    if back {
+        s.chats = std.mem.take(mut s.held)
+        if s.open == 0 { s.open = s.held_open }
+        // The unlock's own event can't tell while the chats are out of sight.
+        if s.any_unlocked(chats) { s.look_again() }
+    }
     s.check_visibility(chats)
     s.chats = move chats
     for c in s.chats { if !s.logged.contains(c.id) { s.logged.insert(c.id, c.revision) } }
     s.fit_side()
+    if back { let _ = s.side.scroll_to(s.held_top) }
     if s.queue_open != 0 && s.chat(s.queue_open) is .Some(_) {
         let next = s.queue_open
         s.queue_open = 0
@@ -662,7 +702,17 @@ priv fn Inbox.take_chats(mut s: Inbox, move chats: Vec<WireChat>) {
         s.show(next)
     }
     s.open_first()
-    if s.thread_at(s.open) is .Some(i) { if s.threads[i].tail && s.behind(i) { s.ask_newer(i) } }
+    if s.thread_at(s.open) is .Some(i) {
+        // Reconnecting loads the open chat, but there was none while they were out of sight.
+        if back && !s.threads[i].loaded && !s.threads[i].asking_newer { s.load(s.open) }
+        if s.threads[i].tail && s.behind(i) { s.ask_newer(i) }
+    }
+}
+
+/// Whether `next` opens up a chat that was locked in the list here.
+priv fn Inbox.any_unlocked(s: Inbox, next: Vec<WireChat>) -> bool {
+    for c in next { if !c.restricted && s.chat(c.id) is .Some(was) && was.restricted { return true } }
+    false
 }
 
 /// The chat has moved past what is on screen.
@@ -952,7 +1002,7 @@ priv fn Inbox.ensure_thread(mut s: Inbox, chat: u64) -> u64 {
 
 /// Opens `chat` where the person left it, or at its first unread message.
 pub fn Inbox.show(mut s: Inbox, chat: u64) {
-    if s.prefs.read && s.link is .Online && s.chat(chat) is .Some(c) && c.manual && !c.restricted {
+    if s.setup.page == .Sample && s.prefs.read && s.link is .Online && s.chat(chat) is .Some(c) && c.manual && !c.restricted {
         let store = s.store_id()
         if !store.is_empty() {
             s.ask(.Read { chat }, WireRequest { op:"manage", action:"read", chat, revision:c.revision, store })
@@ -1081,6 +1131,7 @@ priv fn Inbox.pick_message(mut s: Inbox, by: i64) {
 /// Work that follows from where the view is: load more near an edge, and mark read at the end. This
 /// runs every turn, so after a failure it waits instead of asking again at once.
 pub fn Inbox.tend(mut s: Inbox) {
+    if s.setup.page != .Sample { return }
     let .Some(i) = s.thread_at(s.open) else { return }
     if !s.threads[i].loaded || s.link is .Offline || s.ms < s.threads[i].retry_ms { return }
     if s.threads[i].list.offset() < ui.engine.units(NEAR) { s.ask_older(i) }
@@ -1251,6 +1302,7 @@ pub fn Inbox.hear(mut s: Inbox, playing: bool, position_ms: u64) {
 // Commands
 
 pub fn Inbox.act(mut s: Inbox, msg: Msg) {
+    if s.setup.page != .Sample { s.setup_action(msg); return }
     // Help covers the window, so nothing behind it answers until it closes.
     if s.help && !(msg is .Help || msg is .Escape) { return }
     if s.menu.name == "mic" {

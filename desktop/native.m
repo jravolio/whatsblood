@@ -213,7 +213,10 @@ void wblood_ui_offer_release(void) { forget_offer(); }
 }
 
 - (void)insertNewline:(id)sender {
-    BOOL plain = !([NSApp.currentEvent modifierFlags] & (NSEventModifierFlagShift | NSEventModifierFlagOption));
+    NSEvent *e = NSApp.currentEvent;
+    BOOL plain = !(e.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagOption));
+    // The Return that opened the inbox can still be down when a kept draft takes the keyboard.
+    if (plain && e.type == NSEventTypeKeyDown && e.isARepeat && !self.hasMarkedText) return;
     if (plain && !self.hasMarkedText) enqueue(CMD_SEND);
     else [self insertNewlineIgnoringFieldEditor:sender];
 }
@@ -520,6 +523,8 @@ uint64_t wblood_ui_composer_focused(void) {
 }
 
 uint64_t wblood_ui_window_active(void) { return g_offscreen || (g_window.isKeyWindow && g_window.isVisible) ? 1 : 0; }
+
+uint64_t wblood_ui_window_seen(void) { return g_offscreen || (g_window.occlusionState & NSWindowOcclusionStateVisible) ? 1 : 0; }
 
 uint64_t wblood_ui_system_dark(void) {
     @autoreleasepool {

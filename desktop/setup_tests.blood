@@ -1,0 +1,331 @@
+namespace desktop
+
+priv const STEPS: str = "steps"
+
+priv fn steps_id() -> ui.Id { ui.key("root").child("setup").child(STEPS) }
+
+/// The one control the Mac is told to call `name`, or no control. It reads the records that cross
+/// to the native accessibility tree.
+priv fn named(w: ui.Scene<Msg>, name: str) -> ui.Id {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let want = std.bytes.of_str(name)
+    let found = ui.Id.none()
+    for n in nodes {
+        if n.role == ui.engine.Role.Label.raw() || n.label_len.to_u64() != want.len() { continue }
+        let same = true
+        for i in 0..want.len() { if bytes[n.label_at.to_u64() + i] != want[i] { same = false } }
+        if !same { continue }
+        if !found.is_none() { return ui.Id.none() }
+        found = ui.Id { bits: n.id }
+    }
+    found
+}
+
+priv fn has_button(w: ui.Scene<Msg>, name: str) -> bool { w.a11y.node(named(w,name)) is .Some(n) && n.role == .Button }
+
+/// A first launch in the smallest window, with nothing still moving.
+priv fn first_run(pt: bool) -> Inbox {
+    let s = Inbox.new(look_of(1, false))
+    s.w = 820.0
+    s.h = 520.0
+    s.pt = pt
+    s.setup.reduced = true
+    s.launch(Options {})
+    move s
+}
+
+test "an upgrade from 0.4.0 offers setup once, keeps its settings and leaves the archive alone" {
+    let s = Inbox.new(look_of(1, false))
+    s.prefs = decode_preferences(std.bytes.of_str("{\"name\":\"Lu\",\"theme\":\"dark\",\"read\":false}")) ?? Preferences {}
+    s.launch(Options {})
+    assert s.setup.page == .Welcome && s.setup.landscape == 1
+    assert s.prefs.name == "Lu" && s.prefs.theme == "dark" && !s.prefs.read
+    s.act(.Send)
+    s.act(.Open(1))
+    s.act(.FindAnywhere)
+    s.act(.Escape)
+    assert s.open == 0 && !s.find.open && s.jobs.is_empty() && s.acts.is_empty()
+    s.act(action("samples"))
+    assert s.setup.page == .Sample && s.prefs.launch == "sample" && !s.jobs.is_empty()
+    let next = Inbox.new(look_of(1, false))
+    next.prefs = decode_preferences(std.bytes.of_str(std.json.encode(s.prefs))) ?? Preferences {}
+    next.launch(Options {})
+    assert next.setup.page == .Sample && !next.jobs.is_empty() && next.prefs.name == "Lu"
+}
+
+test "the tour leads to the sample inbox or back, and only opening the inbox is remembered" {
+    let s = first_run(false)
+    s.act(action("setupBack"))
+    assert s.setup.page == .Welcome
+    s.act(action("tour"))
+    assert s.setup.page == .Tour && s.prefs.launch == "" && s.jobs.is_empty() && s.acts.is_empty()
+    // The scenes are only on the welcome.
+    s.act(.Menu { name: "landscape", chat: 0, id: 4 })
+    assert s.setup.landscape == 1
+    s.act(.Escape)
+    assert s.setup.page == .Welcome && s.prefs.launch == ""
+    s.act(action("tour"))
+    s.act(action("samples"))
+    assert s.setup.page == .Sample && s.prefs.launch == "sample" && !s.jobs.is_empty()
+    assert s.acts.len() == 1 && s.acts[0] is .Preferences(field) && field == "launch"
+}
+
+test "snapshots, probes, secondary chats and returning people go straight to the inbox" {
+    for o in [Options { snapshot:"out.png" }, Options { probe:"qa.json" }, Options { open_chat:7 }] {
+        let s = Inbox.new(look_of(1, false))
+        s.launch(o)
+        assert s.setup.page == .Sample && s.setup.sample_started && !s.jobs.is_empty()
+    }
+    let known = Inbox.new(look_of(1, false))
+    known.prefs.launch = "sample"
+    known.launch(Options {})
+    assert known.setup.page == .Sample && !known.jobs.is_empty()
+    // A start page this version does not have shows the welcome.
+    let other = Inbox.new(look_of(1, false))
+    other.prefs.launch = "web"
+    other.launch(Options {})
+    assert other.setup.page == .Welcome && other.jobs.is_empty()
+}
+
+test "the tour opens again from settings and the profile menu without losing a draft or restarting the archive" {
+    for path in [["settings", "account"], ["nav", ""]] {
+        let s = at_home()
+        s.prefs.launch = "sample"
+        s.set_draft(1, "See you tonight")
+        for name in path { if !name.is_empty() { s.act(action(name)) } }
+        s.act(action("setup"))
+        assert s.setup.page == .Welcome && !s.menu.up()
+        s.act(action("tour"))
+        s.act(action("samples"))
+        assert s.setup.page == .Sample && s.draft(1) == "See you tonight"
+        assert asked(s, "resume") == 0 && s.acts.is_empty() && s.prefs.launch == "sample"
+    }
+}
+
+test "a scene is saved when it is chosen and leaves other windows' settings alone" {
+    let s = Inbox.new(look_of(1, false))
+    s.launch(Options {})
+    s.act(.Menu { name:"landscape", chat:0, id:3 })
+    s.act(.Menu { name:"landscape", chat:0, id:3 })
+    assert s.acts.len() == 1 && s.acts[0] is .Preferences(field) && field == "landscape" && s.prefs.launch == ""
+    let latest = Preferences { name:"Lucia", theme:"light", read:false, launch:"sample" }
+    latest.update_field("landscape", s.prefs)
+    let next = decode_preferences(std.bytes.of_str(std.json.encode(latest))) ?? Preferences {}
+    assert next.landscape == 3 && next.launch == "sample" && !next.read && next.theme == "light" && next.name == "Lucia"
+    // Closed before opening the inbox, it starts here again in the same scene.
+    let fresh = Inbox.new(look_of(1, false))
+    fresh.prefs = Preferences { landscape:3 }
+    fresh.launch(Options {})
+    assert fresh.setup.page == .Welcome && fresh.setup.landscape == 3
+    let odd = Inbox.new(look_of(1, false))
+    odd.prefs = Preferences { landscape:900 }
+    odd.launch(Options {})
+    assert odd.setup.landscape == LANDSCAPES
+}
+
+test "setup defaults to Lagoon and keeps language and appearance separate from startup" {
+    let s = Inbox.new(look_of(1, false))
+    s.launch(Options {})
+    assert s.setup.landscape == 1 && s.setup.moving(0) && !s.setup.moving(880)
+    s.act(action("languagePt"))
+    s.act(action("themeDark"))
+    assert s.prefs.language == "pt" && s.prefs.theme == "dark"
+    assert s.acts.len() == 2 && s.prefs.launch == "" && s.jobs.is_empty()
+    s.ms = 650
+    s.act(action("tour"))
+    assert s.setup.moving(650) && !s.setup.moving(890)
+    s.setup.reduced = true
+    assert !s.setup.moving(650)
+}
+
+priv fn setup_click(mut s:Inbox, mut w:ui.Scene<Msg>, id:ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    assert r.y >= 0.0 && r.y+r.h <= s.h && r.x >= 0.0 && r.x+r.w <= s.w
+    let (x,y) = (r.x+r.w*0.5,r.y+r.h*0.5)
+    w.input(mut s,.Move { x,y })
+    w.input(mut s,.Down { x,y })
+    w.input(mut s,.Up { x,y })
+}
+
+test "setup takes the pointer, a focused Return and Escape without leaking into the composer" {
+    let s = first_run(true)
+    let w = ui.Scene.new<Msg>(s.w,s.h)
+    let sh = ui.FakeShell {}
+    let steps = steps_id()
+    let body = steps.child("body")
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    assert w.surface(COMPOSER_SLOT) is .None
+    setup_click(mut s,mut w,named(w,"Serra"))
+    assert s.setup.landscape == 3 && !s.setup.moving(0)
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    let .Some(color) = w.a11y.node(named(w,"Serra")) else { assert false; return }
+    assert color.role == .Switch && (color.flags & ui.CHECKED) != 0
+    w.input(mut s,.Focus { id:named(w,"Blood") })
+    w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+    assert s.setup.landscape == 5 && s.setup.page == .Welcome
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    setup_click(mut s,mut w,body.child("tour"))
+    assert s.setup.page == .Tour
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    assert w.surface(COMPOSER_SLOT) is .None
+    setup_click(mut s,mut w,steps.child("bar").child("setupBack"))
+    assert s.setup.page == .Welcome
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    setup_click(mut s,mut w,body.child("tour"))
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    w.input(mut s,.Key { key:.Escape, mods:ui.Mods {} })
+    assert s.setup.page == .Welcome && s.jobs.is_empty()
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    setup_click(mut s,mut w,body.child("tour"))
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    w.input(mut s,.Focus { id:body.child("samples") })
+    w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+    assert !s.jobs.is_empty() && s.setup.page == .Sample
+}
+
+test "holding Return on the welcome stops at the tour" {
+    for focused in [false, true] {
+        let s = first_run(false)
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        if focused { w.input(mut s,.Focus { id:steps_id().child("body").child("tour") }) }
+        for _ in 0..6 {
+            w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+            let _ = w.step(s,mut sh,ui.OutlineText {})
+        }
+        assert s.setup.page == .Tour && s.acts.is_empty() && s.jobs.is_empty()
+    }
+}
+
+test "both pages fit the smallest window in both languages, with a problem to report too" {
+    for pt in [false, true] {
+        for unsaved in [false, true] {
+            let s = first_run(pt)
+            s.setup.unsaved = unsaved
+            let w = ui.Scene.new<Msg>(s.w,s.h)
+            let sh = ui.FakeShell {}
+            let body = steps_id().child("body")
+            let _ = w.step(s,mut sh,ui.OutlineText {})
+            assert w.rect_of(steps_id().child("error")).is_none() != unsaved
+            for name in ["tour", "samples"] {
+                let .Some(button) = w.rect_of(body.child(name)) else { assert false; return }
+                let .Some(label) = w.rect_of(body.child(name).child("label")) else { assert false; return }
+                assert label.x >= button.x && label.x+label.w <= button.x+button.w && label.h <= 22.0
+            }
+            let .Some(second) = w.rect_of(body.child("samples")) else { assert false; return }
+            let .Some(scenes) = w.rect_of(steps_id().child("scenes")) else { assert false; return }
+            assert second.y+second.h <= scenes.y && scenes.y+scenes.h <= s.h
+            s.act(action("tour"))
+            w.invalidate()
+            let _ = w.step(s,mut sh,ui.OutlineText {})
+            let .Some(bar) = w.rect_of(steps_id().child("bar")) else { assert false; return }
+            let .Some(title) = w.rect_of(body.child("title")) else { assert false; return }
+            let .Some(button) = w.rect_of(body.child("samples")) else { assert false; return }
+            let .Some(label) = w.rect_of(body.child("samples").child("label")) else { assert false; return }
+            assert title.y >= bar.y+bar.h && button.y+button.h <= s.h
+            assert label.x >= button.x+16.0 && label.x+label.w <= button.x+button.w-16.0 && label.h <= 22.0
+            let last = title.y+title.h
+            for name in ["group", "search", "reply"] {
+                let .Some(row) = w.rect_of(body.child("rows").child(name)) else { assert false; return }
+                assert row.y >= last && row.h < 60.0
+                last = row.y+row.h
+            }
+            assert last < button.y
+        }
+    }
+}
+
+test "changing language or appearance keeps the keyboard on the same control" {
+    let s = first_run(false)
+    let w = ui.Scene.new<Msg>(s.w,s.h)
+    let sh = ui.FakeShell {}
+    for page in [SetupPage.Welcome, SetupPage.Tour] {
+        if page == .Tour { s.act(action("tour")); w.invalidate() }
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        let language = named(w,if s.pt { "English" } else { "Português" })
+        let theme = named(w,if s.pt { "Modo escuro" } else { "Dark mode" })
+        assert !language.is_none() && !theme.is_none()
+        w.input(mut s,.Focus { id:language })
+        for want in ["pt", "en"] {
+            w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+            assert s.prefs.language == want && s.setup.page == page
+            s.pt = want == "pt"
+            w.invalidate()
+            let _ = w.step(s,mut sh,ui.OutlineText {})
+            assert w.focused() == language && named(w,if s.pt { "English" } else { "Português" }) == language
+        }
+        w.input(mut s,.Key { key:.Tab, mods:ui.Mods {} })
+        assert w.focused() == theme
+        for want in ["dark", "light"] {
+            w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+            assert s.prefs.theme == want && s.setup.page == page
+            s.look = look_of(1,want == "dark")
+            w.invalidate()
+            let _ = w.step(s,mut sh,ui.OutlineText {})
+            assert w.focused() == theme && named(w,if want == "dark" { "Light mode" } else { "Dark mode" }) == theme
+        }
+    }
+}
+
+test "a reopened tour offers the way back to the chats and Escape takes it" {
+    for pt in [false, true] { for click in [false, true] {
+        let back = if pt { "Voltar às conversas" } else { "Back to chats" }
+        let s = at_home()
+        s.w = 820.0
+        s.h = 520.0
+        s.pt = pt
+        s.setup.reduced = true
+        s.prefs.launch = "sample"
+        s.set_draft(1, "See you tonight")
+        s.act(action("setup"))
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert has_button(w,back)
+        s.act(action("tour"))
+        w.invalidate()
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert has_button(w,back)
+        w.input(mut s,.Key { key:.Escape, mods:ui.Mods {} })
+        assert s.setup.page == .Welcome
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        if click { setup_click(mut s,mut w,steps_id().child("body").child("samples")) }
+        else { w.input(mut s,.Key { key:.Escape, mods:ui.Mods {} }) }
+        // The chats wait for a fresh list, and nothing is read or saved to get it.
+        assert s.setup.page == .Sample && s.open == 0 && s.chats.is_empty() && s.acts.is_empty()
+        assert asked(s, "directory") == 1 && asked(s, "read") == 0 && asked(s, "manage") == 0
+        answer(mut s, .Chats, listing(false, 5))
+        assert s.open == 1 && s.draft(1) == "See you tonight"
+        assert asked(s, "read") == 0 && asked(s, "manage") == 0
+    } }
+    // Nothing is behind a first launch, so Escape stays and the button keeps its name.
+    let first = first_run(false)
+    first.act(.Escape)
+    assert first.setup.page == .Welcome && first.jobs.is_empty() && first.acts.is_empty()
+    let w = ui.Scene.new<Msg>(first.w,first.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(first,mut sh,ui.OutlineText {})
+    assert has_button(w,"Explore sample chats")
+}
+
+test "captions stay in the calm middle of the backdrop" {
+    // Past these edges the ridges and the sun of the dark scenes come too close to the text color.
+    for pt in [false, true] {
+        for wide in [820.0f32, 1180.0] {
+            for page in [SetupPage.Welcome, SetupPage.Tour] {
+                let s = first_run(pt)
+                s.w = wide
+                s.setup.page = page
+                let w = ui.Scene.new<Msg>(s.w,s.h)
+                let sh = ui.FakeShell {}
+                let _ = w.step(s,mut sh,ui.OutlineText {})
+                let .Some(r) = w.rect_of(steps_id().child("body").child("sub")) else { assert false; return }
+                assert r.w <= 340.0 && r.h <= 24.0
+            }
+        }
+    }
+}
