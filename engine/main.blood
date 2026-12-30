@@ -1,9 +1,9 @@
-/// `fiod --db PATH --socket PATH`: owns one synthetic archive and answers for it on two sockets.
-namespace fiod
+/// `wblood-engine --db PATH --socket PATH`: owns one synthetic archive and answers for it on two sockets.
+namespace engine
 
 const USAGE: str = """
-    usage: fiod --db PATH --socket PATH
-      --db PATH      an existing WhatsBlood archive; one fiod at a time may own it
+    usage: wblood-engine --db PATH --socket PATH
+      --db PATH      an existing WhatsBlood archive; one wblood-engine at a time may own it
       --socket PATH  absolute, under 96 bytes; agents use PATH.agent
     """
 const SOCKET_MAX: u64 = 96
@@ -58,15 +58,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Poll, std.sys.Ne
         0
     } catch {
         std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln(if kind is .Exists { "fiod: $path is already in use" } else { "fiod: $path: ${kind.message()}" })
+            std.sys.Stdio.eprintln(if kind is .Exists { "wblood-engine: $path is already in use" } else { "wblood-engine: $path: ${kind.message()}" })
             1
         },
         SqlError { code } => {
-            std.sys.Stdio.eprintln("fiod: ${o.db} is not a usable archive (SQLite error $code)")
+            std.sys.Stdio.eprintln("wblood-engine: ${o.db} is not a usable archive (SQLite error $code)")
             1
         },
         std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("fiod: --db holds a character no path can")
+            std.sys.Stdio.eprintln("wblood-engine: --db holds a character no path can")
             1
         },
     }

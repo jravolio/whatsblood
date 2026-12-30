@@ -52,25 +52,25 @@ int main(int argc, char **argv) {
         const char *words = "# How I write\n\nSão Paulo 🇧🇷\n";
         place = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"VOICE-chat-1.md"]];
         answer = NSModalResponseCancel;
-        REQUIRE(fio_ui_export_markdown(BYTES("VOICE-chat-1.md"), BYTES("Uma observação"), BYTES(words)) == 0);
+        REQUIRE(wblood_ui_export_markdown(BYTES("VOICE-chat-1.md"), BYTES("Uma observação"), BYTES(words)) == 0);
         REQUIRE(![NSFileManager.defaultManager fileExistsAtPath:place.path]);
         REQUIRE([suggested isEqualToString:@"VOICE-chat-1.md"] && [message isEqualToString:@"Uma observação"]);
         REQUIRE(types.count == 1 && [types[0].tags[UTTagClassFilenameExtension] containsObject:@"md"] && [types[0] conformsToType:UTTypeText]);
         answer = NSModalResponseOK;
-        REQUIRE(fio_ui_export_markdown(BYTES("VOICE-chat-1.md"), BYTES(""), BYTES(words)) == 1);
+        REQUIRE(wblood_ui_export_markdown(BYTES("VOICE-chat-1.md"), BYTES(""), BYTES(words)) == 1);
         REQUIRE([[NSData dataWithContentsOfURL:place] isEqualToData:[NSData dataWithBytes:words length:strlen(words)]]);
         // A place that cannot be written says so, and what was there stays.
         [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions : @0500 } ofItemAtPath:dir error:nil];
-        REQUIRE(fio_ui_export_markdown(BYTES("VOICE.md"), BYTES(""), BYTES("other")) == 2);
+        REQUIRE(wblood_ui_export_markdown(BYTES("VOICE.md"), BYTES(""), BYTES("other")) == 2);
         [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions : @0700 } ofItemAtPath:dir error:nil];
         REQUIRE([[NSData dataWithContentsOfURL:place] length] == strlen(words));
         // A transcript is text whatever its chat is called.
         place = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"chat.txt"]];
-        REQUIRE(fio_ui_export(BYTES("Rio/VOICE.md"), BYTES("Rio\n\n")) == 1);
+        REQUIRE(wblood_ui_export(BYTES("Rio/VOICE.md"), BYTES("Rio\n\n")) == 1);
         REQUIRE([suggested isEqualToString:@"Rio-VOICE.md.txt"] && [types isEqualToArray:@[ UTTypePlainText ]]);
         REQUIRE([[NSString stringWithContentsOfURL:place encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"Rio\n\n"]);
         g_offscreen = YES;
-        REQUIRE(fio_ui_export_markdown(BYTES("VOICE.md"), BYTES(""), BYTES(words)) == 0);
+        REQUIRE(wblood_ui_export_markdown(BYTES("VOICE.md"), BYTES(""), BYTES(words)) == 0);
         REQUIRE(!NSApp.active);
     }
     return 0;
@@ -91,7 +91,7 @@ def private(app):
     """Everything the archive holds apart from the messages, which are only counted."""
     out = {'messages': app.sql('select count(*), max(id), total(deleted) from messages')}
     for (table,) in app.sql("select name from sqlite_master where type='table' and name not like 'message_fts%'"
-                            " and name not like 'fiod_captions%' and name not like 'sqlite_%' and name<>'messages'"):
+                            " and name not like 'wblood_captions%' and name not like 'sqlite_%' and name<>'messages'"):
         out[table] = sorted(map(repr, app.sql(f'select * from "{table}"')))
     return out
 
@@ -112,7 +112,7 @@ def panel():
 def clicks(theme, size, language, look=None):
     with isolated() as app:
         if look:
-            data = Path(app.env['FIO_DATA_HOME'])
+            data = Path(app.env['WBLOOD_DATA_HOME'])
             data.mkdir(mode=0o700, exist_ok=True)
             (data / 'theme.json').write_bytes((ROOT / 'examples/themes' / (look + '.json')).read_bytes())
         lock(app, LOCKED)
@@ -135,7 +135,7 @@ def clicks(theme, size, language, look=None):
 def run(app, name, scene, theme='light', size='1180x760', language='en', **env):
     out = app.home / f'{name}.json'
     try:
-        probe(BUILD / 'FioUI', dict(app.env, FIO_SCENE=scene, FIO_THEME=theme, FIO_SIZE=size, FIO_LANGUAGE=language, **env), out)
+        probe(BUILD / 'WhatsBloodUI', dict(app.env, WBLOOD_SCENE=scene, WBLOOD_THEME=theme, WBLOOD_SIZE=size, WBLOOD_LANGUAGE=language, **env), out)
     finally:
         if out.is_file():
             (OUT / out.name).write_bytes(out.read_bytes())
@@ -190,7 +190,7 @@ def late(kind, everywhere):
         assert app.req('status')['store'] != other.req('status')['store']
         with relay(app, after) as path:
             scene = 'voiceFileLateAll' if everywhere else 'voiceFileLate'
-            run(app, f'{kind}-{"all" if everywhere else "chat"}', scene, FIO_SOCKET=path)
+            run(app, f'{kind}-{"all" if everywhere else "chat"}', scene, WBLOOD_SOCKET=path)
         assert seen == ['global' if everywhere else 'chat'], seen
 
 

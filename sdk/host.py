@@ -28,15 +28,15 @@ MAX_SECONDS = 3600
 
 
 def data_home():
-    given = os.environ.get('FIO_DATA_HOME')
+    given = os.environ.get('WBLOOD_DATA_HOME')
     if given:
         if not given.startswith('/'):
-            raise Refusal('bad_data_home', 'FIO_DATA_HOME must be an absolute path')
+            raise Refusal('bad_data_home', 'WBLOOD_DATA_HOME must be an absolute path')
         return Path(given)
     home = os.environ.get('HOME', '')
     if not home.startswith('/'):
         home = pwd.getpwuid(os.getuid()).pw_dir
-    return Path(home, 'Library/Application Support/Fio Offline' if sys.platform == 'darwin' else '.fio-offline')
+    return Path(home, 'Library/Application Support/WhatsBlood Offline' if sys.platform == 'darwin' else '.whatsblood-offline')
 
 
 @contextlib.contextmanager

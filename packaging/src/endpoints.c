@@ -30,7 +30,7 @@ static bool endpoint(const char *path, int index, struct sockaddr_un *address) {
     *address = (struct sockaddr_un){.sun_family = AF_UNIX};
     int n = snprintf(address->sun_path, sizeof address->sun_path, "%s%s", path, index ? ".agent" : "");
     if (n <= 0 || (size_t)n >= sizeof address->sun_path)
-        return fio_fail("The socket path is too long.");
+        return wblood_fail("The socket path is too long.");
     return true;
 }
 
@@ -70,17 +70,17 @@ SocketResult clear_sockets(int dir, const char *path, const SocketFiles *expecte
         struct stat st;
         if (fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
             if (errno == ENOENT) continue;
-            fio_fail("Cannot inspect %s: %s.", name, strerror(errno));
+            wblood_fail("Cannot inspect %s: %s.", name, strerror(errno));
             return SOCKETS_ERROR;
         }
         if (!S_ISSOCK(st.st_mode) || st.st_uid != getuid()) {
-            fio_fail("%s exists and is not a WhatsBlood socket.", name);
+            wblood_fail("%s exists and is not a WhatsBlood socket.", name);
             return SOCKETS_ERROR;
         }
         seen[i] = (FileIdentity){st.st_dev, st.st_ino};
         if ((expected && (expected->paths[i].device != st.st_dev || expected->paths[i].inode != st.st_ino)) ||
             !refused(&addresses[i])) {
-            fio_fail("Another engine or process is using %s.", addresses[i].sun_path);
+            wblood_fail("Another engine or process is using %s.", addresses[i].sun_path);
             return SOCKETS_BUSY;
         }
         stale[i] = true;
@@ -89,7 +89,7 @@ SocketResult clear_sockets(int dir, const char *path, const SocketFiles *expecte
         if (!stale[i]) continue;
         const char *name = path_leaf(addresses[i].sun_path);
         if (!matches(dir, name, seen[i]) || (unlinkat(dir, name, 0) != 0 && errno != ENOENT)) {
-            fio_fail("Cannot safely remove the old socket %s.", name);
+            wblood_fail("Cannot safely remove the old socket %s.", name);
             return SOCKETS_ERROR;
         }
     }

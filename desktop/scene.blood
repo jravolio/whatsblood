@@ -31,7 +31,7 @@ pub struct Shortcut { key: ui.KeyIn, mods: ui.Mods, msg: Msg, keys: str, says: s
 
 /// Every shortcut, once. The scene binds them, the composer gives them up, and help lists the
 /// ones with words.
-pub fn Fio.shortcuts(s: Fio) -> Vec<Shortcut> {
+pub fn Inbox.shortcuts(s: Inbox) -> Vec<Shortcut> {
     let cmd = ui.Mods { cmd: true }
     let cmd_shift = ui.Mods { cmd: true, shift: true }
     let cmd_opt = ui.Mods { cmd: true, opt: true }
@@ -60,7 +60,7 @@ pub fn Fio.shortcuts(s: Fio) -> Vec<Shortcut> {
     out
 }
 
-pub fn Fio.scene(s: Fio, mut v: ui.View<Msg>) {
+pub fn Inbox.scene(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let bg = v.style(ui.Style { bg: paint(l.panel) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
@@ -88,10 +88,10 @@ pub fn Fio.scene(s: Fio, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn list_column(s: Fio, mut v: ui.View<Msg>) { if s.find.open { finder(s, mut v) } else { side(s, mut v) } }
+priv fn list_column(s: Inbox, mut v: ui.View<Msg>) { if s.find.open { finder(s, mut v) } else { side(s, mut v) } }
 
 /// The wall behind the whole conversation, so the header and the reply float over one surface.
-priv fn ground(s: Fio, mut v: ui.View<Msg>) {
+priv fn ground(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let wall = v.style(ui.Style { bg: paint(l.canvas), clip_children: true })
     v.row("ground", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -105,44 +105,44 @@ priv fn ground(s: Fio, mut v: ui.View<Msg>) {
     v.decorative()
 }
 
-pub fn Fio.side_w(s: Fio) -> f32 {
+pub fn Inbox.side_w(s: Inbox) -> f32 {
     if s.look.side <= SIDE { s.look.side } else { std.num.max(SIDE, std.num.min(s.look.side, s.w - MAIN_LEAST)) }
 }
 
 /// Where each column starts and the conversation ends, for what floats over them.
-pub fn Fio.side_x(s: Fio) -> f32 { if s.look.side_right { s.main_w() } else { 0.0 } }
-pub fn Fio.main_x(s: Fio) -> f32 { if s.look.side_right { 0.0 } else { s.side_w() } }
-pub fn Fio.main_end(s: Fio) -> f32 { s.main_x() + s.main_w() }
+pub fn Inbox.side_x(s: Inbox) -> f32 { if s.look.side_right { s.main_w() } else { 0.0 } }
+pub fn Inbox.main_x(s: Inbox) -> f32 { if s.look.side_right { 0.0 } else { s.side_w() } }
+pub fn Inbox.main_end(s: Inbox) -> f32 { s.main_x() + s.main_w() }
 
 /// The room before the list's own menu button. The window's buttons sit over whichever column is on the left.
-pub fn Fio.side_lead(s: Fio) -> f32 { if s.look.side_right { GUTTER } else { LIGHTS } }
+pub fn Inbox.side_lead(s: Inbox) -> f32 { if s.look.side_right { GUTTER } else { LIGHTS } }
 
 /// The margin at each side of the messages and the reply, wider when the conversation has a width of its own.
-pub fn Fio.margin(s: Fio) -> f32 {
+pub fn Inbox.margin(s: Inbox) -> f32 {
     if s.look.column <= 0.0 { GUTTER } else { GUTTER + std.num.max(std.f32.floor((s.main_w() - s.look.column) / 2.0), 0.0) }
 }
 
 /// The width left for the conversation.
-pub fn Fio.main_w(s: Fio) -> f32 { s.w - s.side_w() }
+pub fn Inbox.main_w(s: Inbox) -> f32 { s.w - s.side_w() }
 
-priv fn Fio.closed(s: Fio) -> bool { if s.chat(s.open) is .Some(c) { c.restricted } else { true } }
+priv fn Inbox.closed(s: Inbox) -> bool { if s.chat(s.open) is .Some(c) { c.restricted } else { true } }
 
-pub fn Fio.picked(s: Fio) -> u64 { if s.thread_at(s.open) is .Some(i) { s.threads[i].picked } else { 0 } }
+pub fn Inbox.picked(s: Inbox) -> u64 { if s.thread_at(s.open) is .Some(i) { s.threads[i].picked } else { 0 } }
 
 /// Words only this file shows.
-priv fn Fio.either(s: Fio, pt: str, en: str) -> str { if s.pt { pt.clone() } else { en.clone() } }
+priv fn Inbox.either(s: Inbox, pt: str, en: str) -> str { if s.pt { pt.clone() } else { en.clone() } }
 
 /// Whether the menu that is up belongs to this row or message. What opened it stays drawn until it closes,
 /// though the pointer is over the menu by then.
-priv fn Fio.row_held(s: Fio, chat: u64) -> bool {
+priv fn Inbox.row_held(s: Inbox, chat: u64) -> bool {
     s.menu.chat == chat && (s.menu.name == "row" || (s.menu.name == "muteMenu" && s.menu.parent() == "row"))
 }
-priv fn Fio.message_held(s: Fio, m: WireMessage) -> bool {
+priv fn Inbox.message_held(s: Inbox, m: WireMessage) -> bool {
     s.menu.chat == m.chat && s.menu.id == m.id && (s.menu.name == "message" || s.menu.name == "pinMenu" || s.menu.name == "react")
 }
 
 /// Wheel and right-click over the list. Rows are all one height, so the pointer's place names the row.
-pub fn Fio.on_list(s: Fio, e: ui.InputEvent) -> ui.Reply<Msg> {
+pub fn Inbox.on_list(s: Inbox, e: ui.InputEvent) -> ui.Reply<Msg> {
     if s.menu.up() || s.help { return .Pass }
     match e.kind {
         .Wheel { dy, .. } => .Send(.ListWheel(dy))
@@ -158,7 +158,7 @@ pub fn Fio.on_list(s: Fio, e: ui.InputEvent) -> ui.Reply<Msg> {
 }
 
 /// The same over the conversation. Between two messages there is nothing to open.
-pub fn Fio.on_log(s: Fio, e: ui.InputEvent) -> ui.Reply<Msg> {
+pub fn Inbox.on_log(s: Inbox, e: ui.InputEvent) -> ui.Reply<Msg> {
     if s.menu.up() || s.help { return .Pass }
     match e.kind {
         .Wheel { dy, .. } => .Send(.Wheel(dy))
@@ -182,7 +182,7 @@ pub fn Fio.on_log(s: Fio, e: ui.InputEvent) -> ui.Reply<Msg> {
 // Chat list
 
 /// The top of the left column. The title is centred in the column, clear of the window's own buttons.
-priv fn side_top(s: Fio, mut v: ui.View<Msg>, title: str, act: |mut ui.View<Msg>| -> ()) {
+priv fn side_top(s: Inbox, mut v: ui.View<Msg>, title: str, act: |mut ui.View<Msg>| -> ()) {
     let l = s.rail
     let font = l.type(l.title_pt, l.title_line, ui.FACE_BOLD)
     // Centred in what is left once the middle of the column is too close to the buttons.
@@ -202,9 +202,9 @@ priv fn side_top(s: Fio, mut v: ui.View<Msg>, title: str, act: |mut ui.View<Msg>
 }
 
 /// How far down the window the first chat starts.
-priv fn Fio.list_top(s: Fio) -> f32 { s.look.header + DISC + 18.0 + EXTRA + (if s.filter == InboxFilter.All { 0.0 } else { EXTRA }) }
+priv fn Inbox.list_top(s: Inbox) -> f32 { s.look.header + DISC + 18.0 + EXTRA + (if s.filter == InboxFilter.All { 0.0 } else { EXTRA }) }
 
-priv fn side(s: Fio, mut v: ui.View<Msg>) {
+priv fn side(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.rail
     let bg = v.style(ui.Style { bg: paint(l.panel) })
     let archived = s.in_archives()
@@ -258,7 +258,7 @@ priv fn extra_row(mut v: ui.View<Msg>, l: Look, key: str, x: Extra, move msg: Ms
     }
 }
 
-priv fn search_button(s: Fio, mut v: ui.View<Msg>) {
+priv fn search_button(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.rail
     let st = v.style(ui.Style { bg: paint(l.well), hover_bg: paint(l.well), pressed_bg: paint(l.button), corners: .Capsule })
     v.row("open", ui.Box { h: .Fixed { pt: DISC }, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, right: 14.0 }, style: st }) { mut v =>
@@ -273,7 +273,7 @@ priv fn search_button(s: Fio, mut v: ui.View<Msg>) {
 /// when it has ticks. With previews off a draft shows only that it is there.
 priv struct Gist { text: str, draft: bool = false, mine: bool = false }
 
-priv fn Fio.gist(s: Fio, c: WireChat) -> Gist {
+priv fn Inbox.gist(s: Inbox, c: WireChat) -> Gist {
     if c.restricted || c.locked { return Gist { text: s.label(.Hidden) } }
     let draft = s.draft(c.id).trim()
     if !draft.is_empty() && c.id != s.open { return Gist { text: if s.prefs.previews { one_line(draft) } else { "" }, draft: true } }
@@ -288,9 +288,9 @@ priv fn row_style(l: Look, open: bool) -> ui.Style {
 }
 
 /// What a row shows after its words, in order. Each is a symbol, or a count for `n`.
-priv fn Fio.muted(s: Fio, c: WireChat) -> bool { c.muted_until > std.num.max(s.now, 0).to_u64() }
+priv fn Inbox.muted(s: Inbox, c: WireChat) -> bool { c.muted_until > std.num.max(s.now, 0).to_u64() }
 
-priv fn row_marks(s: Fio, mut v: ui.View<Msg>, c: WireChat, quiet: u32) {
+priv fn row_marks(s: Inbox, mut v: ui.View<Msg>, c: WireChat, quiet: u32) {
     let l = s.rail
     let grey = ui.Color.from_rgb(quiet, 1.0)
     if c.restricted || c.locked { v.system_symbol("lock", "lock.fill", MARK, 11.0, 1, .Color { color: grey }) }
@@ -317,7 +317,7 @@ priv const MARK: f32 = 16.0
 priv const MARK_GAP: f32 = 4.0
 
 /// The room `row_marks` takes, gaps included.
-priv fn Fio.marks_w(s: Fio, c: WireChat) -> f32 {
+priv fn Inbox.marks_w(s: Inbox, c: WireChat) -> f32 {
     let n: f32 = 0.0
     if c.restricted || c.locked { n += 1.0 }
     if s.muted(c) { n += 1.0 }
@@ -328,7 +328,7 @@ priv fn Fio.marks_w(s: Fio, c: WireChat) -> f32 {
 }
 
 /// `next` is the chat under this one, 0 at the end. No line is drawn beside the open chat's card.
-priv fn chat_row(s: Fio, mut v: ui.View<Msg>, at: u64, c: u64, next: u64) {
+priv fn chat_row(s: Inbox, mut v: ui.View<Msg>, at: u64, c: u64, next: u64) {
     let l = s.rail
     let .Some(chat) = s.chats.get_view(c) else { return }
     let open = chat.id == s.open
@@ -386,7 +386,7 @@ priv fn chat_row(s: Fio, mut v: ui.View<Msg>, at: u64, c: u64, next: u64) {
 }
 
 /// The chat's name, with its number when another chat has the same one.
-priv fn name_line(s: Fio, mut v: ui.View<Msg>, c: WireChat, font: ui.Font, room: f32, quiet: u32) {
+priv fn name_line(s: Inbox, mut v: ui.View<Msg>, c: WireChat, font: ui.Font, room: f32, quiet: u32) {
     let twin = s.namesakes(c.title) > 1
     let id = "#${c.id}"
     let name = fit(mut v, c.title, font, if twin { room - v.measure_text(id, small(ui.FACE_REGULAR)) - 6.0 } else { room })
@@ -399,7 +399,7 @@ priv fn name_line(s: Fio, mut v: ui.View<Msg>, c: WireChat, font: ui.Font, room:
 // Search
 
 /// Search in the list's place, laid out like it so nothing jumps.
-priv fn finder(s: Fio, mut v: ui.View<Msg>) {
+priv fn finder(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.rail
     let bg = v.style(ui.Style { bg: paint(l.panel) })
     v.col("finder", ui.Box { w: .Fixed { pt: s.side_w() }, h: .Fill, style: bg }) { mut v =>
@@ -446,7 +446,7 @@ priv fn finder(s: Fio, mut v: ui.View<Msg>) {
     v.on_input({ move e => s.on_list(e) })
 }
 
-priv fn Fio.find_says(s: Fio) -> str {
+priv fn Inbox.find_says(s: Inbox) -> str {
     if s.find.failed { return s.label(.FindFailed) }
     if s.find.field.value.trim().is_empty() { return if s.find.people.is_empty() { s.label(.FindEmpty) } else { "" } }
     let n = s.find.hits.len()
@@ -455,7 +455,7 @@ priv fn Fio.find_says(s: Fio) -> str {
     s.say_found(n, s.find.more)
 }
 
-priv fn hit_row(s: Fio, mut v: ui.View<Msg>, at: u64, room: f32) {
+priv fn hit_row(s: Inbox, mut v: ui.View<Msg>, at: u64, room: f32) {
     let l = s.rail
     let bold = plain(ui.FACE_SEMIBOLD)
     let quiet = if at == s.find.at { l.on_chosen } else { l.soft }
@@ -528,7 +528,7 @@ priv fn excerpt(mut v: ui.View<Msg>, l: Look, message: WireMessage, query: str, 
 
 // Conversation
 
-priv fn main_column(s: Fio, mut v: ui.View<Msg>) {
+priv fn main_column(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let .Some(chat) = s.chat(s.open) else { welcome(s, mut v); return }
     header(s, mut v, chat)
@@ -572,7 +572,7 @@ priv fn main_column(s: Fio, mut v: ui.View<Msg>) {
 }
 
 /// In the reply's place while a contact is blocked.
-priv fn barred(s: Fio, mut v: ui.View<Msg>, chat: WireChat) {
+priv fn barred(s: Inbox, mut v: ui.View<Msg>, chat: WireChat) {
     let l = s.look
     let bar = v.style(ui.Style { bg: paint(l.bar) })
     rule(mut v, "edge", l.line)
@@ -582,7 +582,7 @@ priv fn barred(s: Fio, mut v: ui.View<Msg>, chat: WireChat) {
     }
 }
 
-priv fn header(s: Fio, mut v: ui.View<Msg>, chat: WireChat) {
+priv fn header(s: Inbox, mut v: ui.View<Msg>, chat: WireChat) {
     let l = s.look
     let twins = s.namesakes(chat.title)
     let under = if twins > 1 { s.say_twin(chat.id, twins) } else if chat.kind == "group" { s.label(.Group) } else { "" }
@@ -629,19 +629,19 @@ priv fn middle(mut v: ui.View<Msg>, l: Look, symbol: str, title: str, words: str
     }
 }
 
-priv fn welcome(s: Fio, mut v: ui.View<Msg>) {
+priv fn welcome(s: Inbox, mut v: ui.View<Msg>) {
     if s.link is .Offline { middle(mut v, s.look, "externaldrive.badge.xmark", s.label(.Offline), s.label(.OfflineWhy)) { _ => } }
 }
 
 /// Whether row `i` opens a run of messages: another sender, another day, or five quiet minutes.
-priv fn Fio.starts(s: Fio, t: Thread, i: u64) -> bool {
+priv fn Inbox.starts(s: Inbox, t: Thread, i: u64) -> bool {
     if i == 0 || t.rows[i].id == t.divider { return true }
     let .Some(a) = t.rows.get_view(i - 1) else { return true }
     let .Some(b) = t.rows.get_view(i) else { return true }
     a.sender != b.sender || a.mine != b.mine || b.ts > a.ts + 300 || !s.same_day(a.ts, b.ts)
 }
 
-priv fn log(s: Fio, mut v: ui.View<Msg>, i: u64) {
+priv fn log(s: Inbox, mut v: ui.View<Msg>, i: u64) {
     let .Some(t) = s.threads.get_view(i) else { return }
     let at = t.list.shown()
     v.list("log", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
@@ -649,7 +649,7 @@ priv fn log(s: Fio, mut v: ui.View<Msg>, i: u64) {
     }
 }
 
-priv fn message(s: Fio, mut v: ui.View<Msg>, t: Thread, row: u64) {
+priv fn message(s: Inbox, mut v: ui.View<Msg>, t: Thread, row: u64) {
     let l = s.look
     let .Some(m) = t.rows.get_view(row) else { return }
     let starts = s.starts(t, row)
@@ -685,12 +685,12 @@ priv fn plaque(mut v: ui.View<Msg>, l: Look, text: str, font: ui.Font, bg: u32, 
     v.describe_heading()
 }
 
-priv fn grouped(s: Fio) -> bool { if s.chat(s.open) is .Some(c) { c.kind == "group" } else { false } }
+priv fn grouped(s: Inbox) -> bool { if s.chat(s.open) is .Some(c) { c.kind == "group" } else { false } }
 
 /// A tinted bubble on your side, a white one on theirs. The last of a run has the tail, and in a
 /// group the sender's face. While it is `held`, under the pointer or chosen, its menu button shows on
 /// the inner side, where it moves nothing.
-priv fn bubble(s: Fio, mut v: ui.View<Msg>, m: WireMessage, starts: bool, ends: bool, held: bool) {
+priv fn bubble(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, starts: bool, ends: bool, held: bool) {
     let l = s.look
     let bg = if m.mine { l.mine } else { l.raised }
     let shape = Bubble { bg, mine: m.mine, pointed: ends && l.tails }
@@ -738,16 +738,16 @@ priv const PAGE_H: f32 = 140.0
 priv fn Look.inner_round(l: Look) -> f32 { std.num.max(l.round - FILE_IN, 0.0) }
 
 /// How wide a file's bubble is inside its edge.
-pub fn Fio.file_room(s: Fio, m: WireMessage) -> f32 {
+pub fn Inbox.file_room(s: Inbox, m: WireMessage) -> f32 {
     std.f32.floor(std.num.min(FILE_W, s.line_room(m) + 2.0 * (s.look.bubble_x - FILE_IN)))
 }
 
 /// How wide a line of a file's caption may be.
-pub fn Fio.caption_room(s: Fio, m: WireMessage) -> f32 { s.file_room(m) - 2.0 * (s.look.bubble_x - FILE_IN) }
+pub fn Inbox.caption_room(s: Inbox, m: WireMessage) -> f32 { s.file_room(m) - 2.0 * (s.look.bubble_x - FILE_IN) }
 
 /// A photo or video as a picture, a PDF as its first page over its name, and anything else, or
 /// anything that can't be read here, as its name with what it is. The caption and the time follow.
-priv fn file_words(s: Fio, mut v: ui.View<Msg>, m: WireMessage, named: bool) {
+priv fn file_words(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, named: bool) {
     let l = s.look
     let room = s.file_room(m)
     let side = l.bubble_x - FILE_IN
@@ -790,7 +790,7 @@ priv fn file_words(s: Fio, mut v: ui.View<Msg>, m: WireMessage, named: bool) {
 
 /// The picture fills its frame's width or height and keeps its own proportions. Without a caption the
 /// time sits on the picture.
-priv fn file_picture(s: Fio, mut v: ui.View<Msg>, m: WireMessage, t: Thumb, room: f32, stamped: bool) {
+priv fn file_picture(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, t: Thumb, room: f32, stamped: bool) {
     let l = s.look
     let f = fit_picture(t.w, t.h, room, FILE_H, FILE_LEAST)
     let frame = v.style(ui.Style { bg: wash(l.ink, if l.dark { 0.18 } else { 0.08 }), radius: l.inner_round(), clip_children: true })
@@ -834,7 +834,7 @@ priv fn over_pill(mut v: ui.View<Msg>, key: str, symbol: str, text: str) {
 }
 
 /// Where a photo or video will show while its picture is made.
-priv fn file_waiting(s: Fio, mut v: ui.View<Msg>, m: WireMessage, room: f32) {
+priv fn file_waiting(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, room: f32) {
     let l = s.look
     let frame = v.style(ui.Style { bg: wash(l.ink, if l.dark { 0.18 } else { 0.08 }), radius: l.inner_round() })
     v.col("waiting", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: std.f32.round(room * 0.75) }, align: .Center, justify: .Center, style: frame }) { mut v =>
@@ -844,7 +844,7 @@ priv fn file_waiting(s: Fio, mut v: ui.View<Msg>, m: WireMessage, room: f32) {
 }
 
 /// The top of a PDF's first page, on white.
-priv fn file_page(s: Fio, mut v: ui.View<Msg>, t: Thumb, room: f32) {
+priv fn file_page(s: Inbox, mut v: ui.View<Msg>, t: Thumb, room: f32) {
     let page_h = if t.w > 0 { std.f32.round(room * t.h.to_f32() / t.w.to_f32()) } else { PAGE_H }
     let frame = v.style(ui.Style { bg: paint(0xFFFFFF), radii: .Some(ui.CornerRadii.new(s.look.inner_round(), s.look.inner_round(), 0.0, 0.0)), clip_children: true })
     v.col("page", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: std.num.min(page_h, PAGE_H) }, align: .Center, style: frame }) { mut v =>
@@ -854,7 +854,7 @@ priv fn file_page(s: Fio, mut v: ui.View<Msg>, t: Thumb, room: f32) {
 }
 
 /// A file as its kind, its name and what it is.
-priv fn file_line(s: Fio, mut v: ui.View<Msg>, m: WireMessage, t: Option<view Thumb>, room: f32) {
+priv fn file_line(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, t: Option<view Thumb>, room: f32) {
     let l = s.look
     let paged = if t is .Some(row) { row.state == ThumbState.Ready && row.kind == THUMB_PDF } else { false }
     let corner = l.inner_round()
@@ -872,14 +872,14 @@ priv fn file_line(s: Fio, mut v: ui.View<Msg>, m: WireMessage, t: Option<view Th
 
 
 /// How wide a quote in `m` may be: as far as its bubble's own words go, and into the margin around them.
-pub fn Fio.quote_room(s: Fio, m: WireMessage) -> f32 {
+pub fn Inbox.quote_room(s: Inbox, m: WireMessage) -> f32 {
     if s.shows_file(m) { return s.file_room(m) }
     let room = if m.kind == "voice" { VOICE_W } else { s.line_room(m) }
     room + 2.0 * (s.look.bubble_x - QUOTE_IN)
 }
 
 /// A bubble that answers another message: the quote on top, as wide as the bubble, then the words.
-priv fn reply_words(s: Fio, mut v: ui.View<Msg>, m: WireMessage, named: bool, q: Quoted) {
+priv fn reply_words(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, named: bool, q: Quoted) {
     let l = s.look
     let side = l.bubble_x - QUOTE_IN
     let least = q.wide
@@ -894,7 +894,7 @@ priv fn reply_words(s: Fio, mut v: ui.View<Msg>, m: WireMessage, named: bool, q:
     v.col("own", ui.Box { w: .Hug, pad: ui.Insets { left: side, right: side, top: 4.0 } }) { mut v => words(s, mut v, m, false, wide - 2.0 * side) }
 }
 
-priv fn message_menu(s: Fio, mut v: ui.View<Msg>, m: WireMessage) {
+priv fn message_menu(s: Inbox, mut v: ui.View<Msg>, m: WireMessage) {
     // A narrow window has no room beside the widest bubble for both.
     let both = s.main_w() >= 440.0 && s.answerable(m)
     v.row("more_at", ui.Box { w: .Hug, gap: 4.0, pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
@@ -904,7 +904,7 @@ priv fn message_menu(s: Fio, mut v: ui.View<Msg>, m: WireMessage) {
     }
 }
 
-priv fn react_disc(s: Fio, mut v: ui.View<Msg>, m: WireMessage) {
+priv fn react_disc(s: Inbox, mut v: ui.View<Msg>, m: WireMessage) {
     disc(mut v, s.look, "react", "face.smiling", s.either("Reagir", "React"), .Float, 28.0, .Menu { name: "react", chat: m.chat, id: m.id })
 }
 
@@ -917,7 +917,7 @@ pub fn span(ms: u64) -> str {
 /// The time in a bubble's corner.
 priv fn stamp_font() -> ui.Font { typed(11.0, 14.0, ui.FACE_REGULAR) }
 
-priv fn stamp(s: Fio, mut v: ui.View<Msg>, m: WireMessage) {
+priv fn stamp(s: Inbox, mut v: ui.View<Msg>, m: WireMessage) {
     let rgb = if m.mine { s.look.mine_soft } else { s.look.faint }
     v.row("sent", ui.Box { w: .Hug, h: .Fixed { pt: 14.0 }, gap: STAMP_GAP, align: .Center }) { mut v =>
         stamp_marks(s, mut v, m, rgb)
@@ -926,12 +926,12 @@ priv fn stamp(s: Fio, mut v: ui.View<Msg>, m: WireMessage) {
     }
 }
 
-priv fn Fio.stamp_w(s: Fio, mut v: ui.View<Msg>, m: WireMessage) -> f32 {
+priv fn Inbox.stamp_w(s: Inbox, mut v: ui.View<Msg>, m: WireMessage) -> f32 {
     v.measure_text(s.stamp_words(m), stamp_font()) + s.stamp_marks_w(m) + (if m.mine { TICKS } else { 0.0 })
 }
 
 /// Where the text breaks. An edit can shorten it before the breaks are found again.
-priv fn Fio.breaks_of(s: Fio, m: WireMessage) -> Option<view Lines> {
+priv fn Inbox.breaks_of(s: Inbox, m: WireMessage) -> Option<view Lines> {
     let .Some(b) = s.breaks.get_view(m.id) else { return .None }
     if !b.ends.is_empty() && b.ends[b.ends.len() - 1] != m.body.len() { return .None }
     .Some(b)
@@ -941,7 +941,7 @@ priv fn Fio.breaks_of(s: Fio, m: WireMessage) -> Option<view Lines> {
 @derive(Copy)
 priv struct Tail { from: u64, both: f32, beside: bool }
 
-priv fn Fio.tail_of(s: Fio, mut v: ui.View<Msg>, m: WireMessage, b: Lines, least: f32) -> Tail {
+priv fn Inbox.tail_of(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, b: Lines, least: f32) -> Tail {
     let n = b.ends.len()
     let from = if n > 1 { b.ends[n - 2] } else { 0 }
     let last = if n == 0 { "" } else { m.body[from..b.ends[n - 1]].trim_end() }
@@ -950,7 +950,7 @@ priv fn Fio.tail_of(s: Fio, mut v: ui.View<Msg>, m: WireMessage, b: Lines, least
 }
 
 /// How wide a bubble's own words are, and no narrower than `least`.
-priv fn Fio.words_w(s: Fio, mut v: ui.View<Msg>, m: WireMessage, least: f32) -> f32 {
+priv fn Inbox.words_w(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, least: f32) -> f32 {
     if m.kind == "voice" { return std.num.max(VOICE_W, least) }
     let .Some(b) = s.breaks_of(m) else { return std.num.max(s.line_room(m), least) }
     let t = s.tail_of(mut v, m, b, least)
@@ -958,7 +958,7 @@ priv fn Fio.words_w(s: Fio, mut v: ui.View<Msg>, m: WireMessage, least: f32) -> 
 }
 
 /// `least` is how wide a quote above them already is.
-priv fn words(s: Fio, mut v: ui.View<Msg>, m: WireMessage, named: bool, least: f32) {
+priv fn words(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, named: bool, least: f32) {
     let l = s.look
     let who = l.prose(l.body_pt - 1.0, l.body_line - 1.0, ui.FACE_SEMIBOLD)
     let name = if named { fit(mut v, m.sender, who, s.line_room(m)) } else { "" }
@@ -992,7 +992,7 @@ priv fn words(s: Fio, mut v: ui.View<Msg>, m: WireMessage, named: bool, least: f
 }
 
 /// Text broken where `break_shown` said, each line at the font's own pitch.
-priv fn lines(s: Fio, mut v: ui.View<Msg>, key: str, id: u64, text: str, font: ui.Font, rgb: u32, most: u64) {
+priv fn lines(s: Inbox, mut v: ui.View<Msg>, key: str, id: u64, text: str, font: ui.Font, rgb: u32, most: u64) {
     let .Some(b) = s.breaks.get_view(id) else { say(mut v, key, text, font, rgb); return }
     let st = v.style(ui.Style { font, color: paint(rgb) })
     v.col(key, ui.Box { w: .Hug }) { mut v =>
@@ -1005,13 +1005,13 @@ priv fn lines(s: Fio, mut v: ui.View<Msg>, key: str, id: u64, text: str, font: u
 }
 
 /// How wide a line of `m` may be, inside its bubble.
-pub fn Fio.line_room(s: Fio, m: WireMessage) -> f32 {
+pub fn Inbox.line_room(s: Inbox, m: WireMessage) -> f32 {
     let face = if !m.mine && grouped(s) { FACE + TAIL } else { 0.0 }
     std.num.min(s.look.message_w, (s.main_w() - 2.0 * s.margin()) * 0.8) - face - 2.0 * s.look.bubble_x
 }
 
 /// How wide a line of a suggestion may be, inside its card.
-pub fn Fio.note_room(s: Fio) -> f32 { std.num.min(s.main_w() - 2.0 * (s.margin() + CARD), 680.0) }
+pub fn Inbox.note_room(s: Inbox) -> f32 { std.num.min(s.main_w() - 2.0 * (s.margin() + CARD), 680.0) }
 
 /// Suggestions share the line-break table with messages, above every message number.
 pub fn note_key(id: u64) -> u64 { id | (1 << 63) }
@@ -1024,7 +1024,7 @@ priv const TRACK: f32 = 258.0
 priv const PLAY: f32 = 32.0
 priv const VOICE_W: f32 = PLAY + 6.0 + TRACK
 
-priv fn voice_note(s: Fio, mut v: ui.View<Msg>, m: WireMessage) {
+priv fn voice_note(s: Inbox, mut v: ui.View<Msg>, m: WireMessage) {
     let l = s.look
     let here = s.voice.message == m.id
     let recorded = !m.attachment.is_empty()
@@ -1087,7 +1087,7 @@ priv fn voice_note(s: Fio, mut v: ui.View<Msg>, m: WireMessage) {
 }
 
 /// The recording's own loudness. Without it, one plain bar.
-priv fn waveform(s: Fio, mut v: ui.View<Msg>, ratio: f32, peaks: Vec<f32>, loaded: bool, width: f32, mine: bool) {
+priv fn waveform(s: Inbox, mut v: ui.View<Msg>, ratio: f32, peaks: Vec<f32>, loaded: bool, width: f32, mine: bool) {
     let l = s.look
     let done = v.style(ui.Style { bg: paint(if mine { l.played } else { l.accent }), radius: 1.5 })
     let rest = v.style(ui.Style { bg: wash(l.ink, if l.dark { 0.34 } else { 0.26 }), radius: 1.5 })
@@ -1106,7 +1106,7 @@ priv fn waveform(s: Fio, mut v: ui.View<Msg>, ratio: f32, peaks: Vec<f32>, loade
 }
 
 /// The ways back: up to the first unread message, and down to the newest.
-priv fn floats(s: Fio, mut v: ui.View<Msg>, i: u64) {
+priv fn floats(s: Inbox, mut v: ui.View<Msg>, i: u64) {
     let l = s.look
     let .Some(t) = s.threads.get_view(i) else { return }
     let above = if t.divider == 0 { false } else if t.row_of(t.divider) is .Some(row) { t.list.rows.top(row) + t.list.rows.height(row) < t.list.offset() } else { true }
@@ -1128,14 +1128,14 @@ priv fn floats(s: Fio, mut v: ui.View<Msg>, i: u64) {
 
 /// Whether the newest message is far enough away to offer a way back. Not for the last line or two,
 /// which are already in reach.
-priv fn Fio.away(s: Fio) -> bool {
+priv fn Inbox.away(s: Inbox) -> bool {
     let .Some(i) = s.thread_at(s.open) else { return false }
     let .Some(t) = s.threads.get_view(i) else { return false }
     t.loaded && !t.stick && (!t.tail || t.below > 0 || t.room_below() > ui.engine.units(120.0))
 }
 
 /// Back to the newest message, with how many arrived meanwhile.
-priv fn latest(s: Fio, mut v: ui.View<Msg>) {
+priv fn latest(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let below = if s.thread_at(s.open) is .Some(i) { s.threads[i].below } else { 0 }
     if below == 0 { disc(mut v, l, "down", "chevron.down", s.label(.Latest), .Float, DISC, .ToLatest); return }
@@ -1151,14 +1151,14 @@ priv fn latest(s: Fio, mut v: ui.View<Msg>) {
 // Writing
 
 /// What the reply box is called. It names the chat, so a reply is never written to the wrong one.
-pub fn Fio.hint(s: Fio) -> str {
+pub fn Inbox.hint(s: Inbox) -> str {
     let .Some(c) = s.chat(s.open) else { return "" }
     if s.namesakes(c.title) > 1 { s.say_message("${c.title} #${c.id}") } else { s.say_message(c.title) }
 }
 
 /// How tall the reply box stands. While a message is edited, `composer_h` measures that sheet's
 /// words, so the draft behind it is counted here and the conversation stays where it was.
-priv fn Fio.reply_h(s: Fio, mut v: ui.View<Msg>) -> f32 {
+priv fn Inbox.reply_h(s: Inbox, mut v: ui.View<Msg>) -> f32 {
     let line = s.look.body_line
     if s.editor_for() != EDITOR { return std.num.clamp(s.composer_h, line, line * 7.0) }
     let room = s.main_w() - 2.0 * (s.margin() + DISC + 8.0) - 47.0
@@ -1169,7 +1169,7 @@ priv fn Fio.reply_h(s: Fio, mut v: ui.View<Msg>) -> f32 {
 
 /// The strip along the bottom: attach, the reply, then one green button that sends what is written.
 /// One line makes it 44 points high. It grows upward with the text.
-priv fn composer(s: Fio, mut v: ui.View<Msg>) {
+priv fn composer(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let written = !s.draft(s.open).trim().is_empty()
     let tall = s.reply_h(mut v)
@@ -1212,7 +1212,7 @@ priv const CARD: f32 = 14.0
 
 /// An agent's suggestion. It only ever offers: `Add to reply` puts it after what is already
 /// written, and nothing goes out until the person sends it.
-priv fn suggestion(s: Fio, mut v: ui.View<Msg>, p: WireDraft) {
+priv fn suggestion(s: Inbox, mut v: ui.View<Msg>, p: WireDraft) {
     let l = s.look
     let .Some(i) = s.thread_at(s.open) else { return }
     let .Some(t) = s.threads.get_view(i) else { return }
@@ -1239,7 +1239,7 @@ priv fn suggestion(s: Fio, mut v: ui.View<Msg>, p: WireDraft) {
     }
 }
 
-priv fn stepper(s: Fio, mut v: ui.View<Msg>, t: Thread) {
+priv fn stepper(s: Inbox, mut v: ui.View<Msg>, t: Thread) {
     let l = s.look
     let n = t.proposals.len()
     if n < 2 { return }
@@ -1253,9 +1253,9 @@ priv fn stepper(s: Fio, mut v: ui.View<Msg>, t: Thread) {
 pub fn note_font(l: Look) -> ui.Font { l.prose(13.0, 19.0, ui.FACE_REGULAR) }
 
 /// How many lines of a suggestion to show, so it never pushes the reply out of the window.
-priv fn Fio.note_lines(s: Fio) -> u64 { if s.h < 640.0 { 3 } else { 6 } }
+priv fn Inbox.note_lines(s: Inbox) -> u64 { if s.h < 640.0 { 3 } else { 6 } }
 
-priv fn help_card(s: Fio, mut v: ui.View<Msg>) {
+priv fn help_card(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let back = v.style(ui.Style { bg: wash(0x000000, if l.dark { 0.42 } else { 0.16 }), overlay: true })
     v.col("help", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: back }) { mut v =>
@@ -1285,7 +1285,7 @@ priv fn key_row(mut v: ui.View<Msg>, l: Look, i: u64, says: str, keys: str) {
     }
 }
 
-impl ui.App<Msg> for Fio {
-    fn draw(s: Fio, mut v: ui.View<Msg>) { s.scene(mut v) }
-    fn on(mut s: Fio, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.act(msg) }
+impl ui.App<Msg> for Inbox {
+    fn draw(s: Inbox, mut v: ui.View<Msg>) { s.scene(mut v) }
+    fn on(mut s: Inbox, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.act(msg) }
 }

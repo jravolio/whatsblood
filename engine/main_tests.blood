@@ -1,12 +1,12 @@
-namespace fiod
+namespace engine
 
 test "options need both paths, and a socket agents can reach too" {
-    let good = options(["--socket", "/tmp/fio.sock", "--db", "a.sqlite"])
-    assert good is .Some(o) && o.db == "a.sqlite" && o.socket == "/tmp/fio.sock"
+    let good = options(["--socket", "/tmp/wblood.sock", "--db", "a.sqlite"])
+    assert good is .Some(o) && o.db == "a.sqlite" && o.socket == "/tmp/wblood.sock"
     let long = std.text.repeat("x", 95)
     assert options(["--db", "a", "--socket", "/${long[1..]}"]).is_some()
     assert options(["--db", "a", "--socket", "/$long"]).is_none()
-    assert options(["--db", "a", "--socket", "fio.sock"]).is_none()
+    assert options(["--db", "a", "--socket", "wblood.sock"]).is_none()
     assert options(["--db", "", "--socket", "/tmp/a"]).is_none()
     assert options(["--db", "a", "--db", "b"]).is_none()
     assert options(["--db", "a", "--socket"]).is_none()

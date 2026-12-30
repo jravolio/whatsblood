@@ -2,7 +2,7 @@ namespace desktop
 
 /// What is wrong with a file, in English, or nothing.
 priv fn wrong(text: str) -> str {
-    let s = Fio.new(look_of(1, false))
+    let s = Inbox.new(look_of(1, false))
     try { let _ = read_custom(std.bytes.of_str(text))?; "" } catch { bad => s.fault_words(bad) }
 }
 
@@ -42,7 +42,7 @@ test "a file changes the list, the type and the shape together" {
     let l = o.look
     assert l.side == 280.0 && l.side_right && l.row == 40.0 && l.face == 24.0 && !l.row_gist && !l.tails && l.column == 700.0
     assert l.body_pt == 17.0 && l.body_line == 22.0 && l.own_face && !l.own_body
-    let s = Fio.new(look_of(1, false))
+    let s = Inbox.new(look_of(1, false))
     s.w = 1180.0
     s.put_on(move o)
     assert s.side_w() == 280.0 && s.main_w() == 900.0
@@ -81,7 +81,7 @@ test "text keeps its room and the conversation keeps its width" {
     let l = worn_look("{\"layout\":{\"row_height\":32,\"header_height\":44,\"message_gap\":16,\"group_gap\":4},\"text\":{\"name_size\":22,\"title_size\":22,\"message_size\":28,\"message_line\":14}}", false).look
     assert l.row_line == 29.0 && l.row >= 2.0 * l.row_line + 2.0 && l.row > l.face
     assert l.header >= l.title_line + 16.0 && l.apart >= l.near && l.body_line >= l.body_pt
-    let s = Fio.new(look_of(1, false))
+    let s = Inbox.new(look_of(1, false))
     s.put_on(worn_look("{\"layout\":{\"sidebar_width\":480}}", false))
     s.w = 820.0
     assert s.side_w() == 340.0 && s.main_w() == 480.0
@@ -103,7 +103,7 @@ test "light and dark change apart, and the list can have colours of its own" {
 }
 
 test "a chat's own theme goes over the file, and the default follows it" {
-    let s = Fio.new(look_of(1, false))
+    let s = Inbox.new(look_of(1, false))
     s.archive_id = "aa11"
     s.chats = [WireChat { id: 1, title: "Marina", kind: "direct", preview: "", ts: 0, unread: 0, restricted: false, has_gap: false, revision: 1 }]
     s.open = 1
@@ -153,7 +153,7 @@ test "words that could not be read are refused in either appearance" {
 
 test "poll and event actions keep their original colour until a custom look is applied" {
     for dark in [false, true] {
-        let s = Fio.new(look_of(1, dark))
+        let s = Inbox.new(look_of(1, dark))
         for tint in tints() {
             s.prefs.tint = tint.clone()
             s.dress()
@@ -183,7 +183,7 @@ test "colours are six hex digits and nothing else" {
 }
 
 test "changing the look rebuilds every row of the list at its new height" {
-    let s = Fio.new(look_of(1, false))
+    let s = Inbox.new(look_of(1, false))
     for id in 1..40 { s.chats.push(WireChat { id, title: "Chat $id", kind: "direct", preview: "", ts: 0, unread: 0, restricted: false, has_gap: false, revision: 1 }) }
     s.fit_side()
     assert s.side.rows.height(3) == ui.engine.units(69.0)
@@ -193,7 +193,7 @@ test "changing the look rebuilds every row of the list at its new height" {
 }
 
 test "the settings page offers a reset only when there is a file" {
-    let s = Fio.new(look_of(1, false))
+    let s = Inbox.new(look_of(1, false))
     for name in ["settings", "appearance", "customLook"] { s.act(action(name)) }
     assert s.menu.name == "customLook" && s.custom_value() == "Original"
     s.acts.clear()

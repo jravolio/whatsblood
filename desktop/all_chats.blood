@@ -64,7 +64,7 @@ priv fn sweep_action(name: str) -> str {
 
 /// Takes the commands of these pages. While the archive is at work it takes every command, so
 /// nothing closes the page or starts something else.
-pub fn Fio.sweep_command(mut s: Fio, name: str) -> bool {
+pub fn Inbox.sweep_command(mut s: Inbox, name: str) -> bool {
     if s.sweep.step is .Working { return true }
     match name {
         "archiveAll" | "clearAll" | "deleteAll" => {
@@ -82,18 +82,18 @@ pub fn Fio.sweep_command(mut s: Fio, name: str) -> bool {
     true
 }
 
-priv fn Fio.count_chats(mut s: Fio, again: bool) {
+priv fn Inbox.count_chats(mut s: Inbox, again: bool) {
     s.sweep = Sweep { gen: s.sweep.gen + 1, step: .Settling, again, since_ms: s.ms }
 }
 
-priv fn Fio.fail_sweep(mut s: Fio, why: str) {
+priv fn Inbox.fail_sweep(mut s: Inbox, why: str) {
     s.sweep.step = .Failed
     s.sweep.why = why.clone()
 }
 
 /// Asks for the numbers once this window's own writes are stored. Runs every turn, after `keep`.
 /// True when the page has something new to show.
-pub fn Fio.tend_sweep(mut s: Fio) -> bool {
+pub fn Inbox.tend_sweep(mut s: Inbox) -> bool {
     if !(s.sweep.step is .Settling) { return false }
     if !s.menu.sweeping() { s.sweep.step = .Idle; return false }
     if s.link is .Offline { s.fail_sweep("offline"); return true }
@@ -121,7 +121,7 @@ pub fn Fio.tend_sweep(mut s: Fio) -> bool {
 }
 
 /// Archiving keeps unsent words, so only what would change the count matters to it.
-priv fn Fio.loose_ends(s: Fio) -> Loose {
+priv fn Inbox.loose_ends(s: Inbox) -> Loose {
     if s.pending_change || s.media.sending { return .Waiting }
     for t in s.threads { if t.sending is .Some(_) || t.approving != 0 { return .Waiting } }
     for f in s.cards.forms { if f.sending { return .Waiting } }
@@ -150,7 +150,7 @@ priv fn Fio.loose_ends(s: Fio) -> Loose {
     if waiting { .Waiting } else { .Settled }
 }
 
-pub fn Fio.take_count(mut s: Fio, gen: u64, r: WireResult) {
+pub fn Inbox.take_count(mut s: Inbox, gen: u64, r: WireResult) {
     if gen != s.sweep.gen || !(s.sweep.step is .Counting) || !s.menu.sweeping() { return }
     if !r.ok || r.token.is_empty() { s.fail_sweep(if r.ok { "bad_response" } else { r.error }); return }
     s.sweep.token = r.token.clone()
@@ -162,7 +162,7 @@ pub fn Fio.take_count(mut s: Fio, gen: u64, r: WireResult) {
     s.sweep.step = .Ready
 }
 
-priv fn Fio.confirm_sweep(mut s: Fio) {
+priv fn Inbox.confirm_sweep(mut s: Inbox) {
     match s.sweep.step {
         .Ready => {
             if s.sweep.chats == 0 || s.ms < s.sweep.armed_ms { return }
@@ -177,8 +177,8 @@ priv fn Fio.confirm_sweep(mut s: Fio) {
     s.ask(.ChangeAll { gen: s.sweep.gen }, WireRequest { op: "manageAll", store, action: sweep_action(s.menu.name), token, discard_drafts: s.sweep.drafts > 0 })
 }
 
-/// Each chat's own event does the rest, here as in any other window. See `Fio.on_management`.
-pub fn Fio.take_sweep(mut s: Fio, gen: u64, r: WireResult) {
+/// Each chat's own event does the rest, here as in any other window. See `Inbox.on_management`.
+pub fn Inbox.take_sweep(mut s: Inbox, gen: u64, r: WireResult) {
     if gen != s.sweep.gen { return }
     if r.ok {
         s.sweep = Sweep { gen: gen + 1 }
@@ -195,7 +195,7 @@ pub fn Fio.take_sweep(mut s: Fio, gen: u64, r: WireResult) {
 
 // Words
 
-pub fn Fio.sweep_title(s: Fio) -> str {
+pub fn Inbox.sweep_title(s: Inbox) -> str {
     match s.menu.name {
         "archiveAll" => s.tr("Arquivar todas as conversas", "Archive all chats")
         "clearAll" => s.tr("Limpar todas as conversas", "Clear all chats")
@@ -204,7 +204,7 @@ pub fn Fio.sweep_title(s: Fio) -> str {
 }
 
 /// `n` with its thousands apart, as the language writes them.
-pub fn Fio.say_number(s: Fio, n: u64) -> str {
+pub fn Inbox.say_number(s: Inbox, n: u64) -> str {
     let digits = "$n"
     let out: str = ""
     for i in 0..digits.len() {
@@ -214,12 +214,12 @@ pub fn Fio.say_number(s: Fio, n: u64) -> str {
     out
 }
 
-priv fn Fio.say_chats(s: Fio, n: u64) -> str {
+priv fn Inbox.say_chats(s: Inbox, n: u64) -> str {
     if n == 1 { s.tr("1 conversa", "1 chat") } else { "${s.say_number(n)} ${s.tr("conversas", "chats")}" }
 }
 
 /// The button names what it will do.
-pub fn Fio.sweep_button(s: Fio) -> str {
+pub fn Inbox.sweep_button(s: Inbox) -> str {
     let n = s.say_chats(s.sweep.chats)
     match s.menu.name {
         "archiveAll" => s.tr("Arquivar $n", "Archive $n")
@@ -228,7 +228,7 @@ pub fn Fio.sweep_button(s: Fio) -> str {
     }
 }
 
-priv fn Fio.sweep_effect(s: Fio) -> str {
+priv fn Inbox.sweep_effect(s: Inbox) -> str {
     match s.menu.name {
         "archiveAll" => s.tr("As conversas vão para Arquivadas com todas as mensagens. Você pode desarquivar uma de cada vez.", "Chats move to Archived with all their messages. You can unarchive them one at a time.")
         "clearAll" => s.tr("As mensagens saem do histórico local, inclusive as arquivadas. As conversas continuam na lista. Essa ação não pode ser desfeita no WhatsBlood.", "Messages leave the local history, archived chats included. The chats stay in the list. You can’t undo this in WhatsBlood.")
@@ -237,11 +237,11 @@ priv fn Fio.sweep_effect(s: Fio) -> str {
 }
 
 /// Always the same sentence, so it never tells whether there are any.
-priv fn Fio.sweep_locked(s: Fio) -> str { s.tr("Conversas trancadas não são alteradas.", "Locked chats are not changed.") }
+priv fn Inbox.sweep_locked(s: Inbox) -> str { s.tr("Conversas trancadas não são alteradas.", "Locked chats are not changed.") }
 
 // The page
 
-pub fn sweep_page(s: Fio, mut v: ui.View<Msg>) {
+pub fn sweep_page(s: Inbox, mut v: ui.View<Msg>) {
     match s.sweep.step {
         .Unsure => {
             sweep_tip(s, mut v, "questionmark.circle", s.tr("O arquivo não respondeu", "The archive didn’t answer"), s.tr("Não dá para saber se a alteração foi feita. Tente de novo para conferir. Nada é feito duas vezes.", "WhatsBlood can’t tell whether the change was made. Try again to check. Nothing is done twice."))
@@ -263,9 +263,9 @@ pub fn sweep_page(s: Fio, mut v: ui.View<Msg>) {
 }
 
 /// Too low for the icon and the repeated title: the button must show without scrolling.
-priv fn Fio.sweep_low(s: Fio) -> bool { s.h < 560.0 }
+priv fn Inbox.sweep_low(s: Inbox) -> bool { s.h < 560.0 }
 
-priv fn sweep_tip(s: Fio, mut v: ui.View<Msg>, symbol: str, title: str, detail: str) {
+priv fn sweep_tip(s: Inbox, mut v: ui.View<Msg>, symbol: str, title: str, detail: str) {
     let l = s.look
     let low = s.sweep_low()
     v.col("tip", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { top: if low { 0.0 } else { 14.0 }, bottom: if low { 12.0 } else { 20.0 }, left: 22.0, right: 22.0 } }) { mut v =>
@@ -280,7 +280,7 @@ priv fn sweep_tip(s: Fio, mut v: ui.View<Msg>, symbol: str, title: str, detail: 
     v.describe_live_polite()
 }
 
-priv fn sweep_question(s: Fio, mut v: ui.View<Msg>) {
+priv fn sweep_question(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let archive = s.menu.name == "archiveAll"
     let symbol = match s.menu.name { "archiveAll" => "archivebox", "clearAll" => "eraser", _ => "trash" }
@@ -322,7 +322,7 @@ priv fn sweep_question(s: Fio, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn sweep_count(s: Fio, mut v: ui.View<Msg>, key: str, name: str, n: u64, known: bool, line: bool) {
+priv fn sweep_count(s: Inbox, mut v: ui.View<Msg>, key: str, name: str, n: u64, known: bool, line: bool) {
     let l = s.look
     v.col(key, ui.Box { h: .Fixed { pt: if s.sweep_low() { 28.0 } else { 36.0 } } }) { mut v =>
         if line { v.col("line", ui.Box { pad: ui.Insets { left: 15.0 } }) { mut v => rule(mut v, "r", if l.dark { 0x484848 } else { 0xE4E4E6 }) } }
@@ -333,7 +333,7 @@ priv fn sweep_count(s: Fio, mut v: ui.View<Msg>, key: str, name: str, n: u64, kn
     }
 }
 
-priv fn sweep_failure(s: Fio, mut v: ui.View<Msg>) {
+priv fn sweep_failure(s: Inbox, mut v: ui.View<Msg>) {
     let why = s.sweep.why
     let card = why == "card"
     let unsaved = why == "unsaved" || card

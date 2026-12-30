@@ -3,7 +3,7 @@
 namespace desktop
 
 /// 28 December 2026 is `TODAY`, a Monday. The clock and the calendar are in UTC unless a test says so.
-priv fn looking() -> (Fio, Calendar) {
+priv fn looking() -> (Inbox, Calendar) {
     let s = planning()
     let c = Calendar {}
     c.show(s, 1)
@@ -11,7 +11,7 @@ priv fn looking() -> (Fio, Calendar) {
 }
 
 /// São Paulo in 2018: the clocks went back at midnight on 18 February and forward at midnight on 4 November.
-priv fn in_sao_paulo() -> Fio {
+priv fn in_sao_paulo() -> Inbox {
     let s = planning()
     s.zone = [ZoneStep { from: std.i64.MIN, offset: -7200 }, ZoneStep { from: 1518919200, offset: -10800 }, ZoneStep { from: 1541300400, offset: -7200 }]
     s
@@ -205,7 +205,7 @@ test "a month has as many weeks as it touches" {
 // In the window
 
 /// Chat 1 open, its search open on its own words and results, and a reply half written.
-priv fn searching_here() -> Fio {
+priv fn searching_here() -> Inbox {
     let s = planning()
     s.set_draft(1, "half a thought")
     s.act(.FindHere)
@@ -217,13 +217,13 @@ priv fn searching_here() -> Fio {
 }
 
 /// The calendar's last question, and nothing else asked.
-priv fn day_asked(s: Fio) -> Job {
+priv fn day_asked(s: Inbox) -> Job {
     let found = Job { ticket: .Chats, request: WireRequest { op: "none" } }
     for j in s.jobs { if j.ticket is .Day { .. } { found = Job { ticket: j.ticket, request: j.request.clone() } } }
     found
 }
 
-priv fn picks(mut s: Fio, day: i64) -> Ticket {
+priv fn picks(mut s: Inbox, day: i64) -> Ticket {
     s.jobs.clear()
     press(mut s, "dayPick", day.to_u64())
     day_asked(s).ticket

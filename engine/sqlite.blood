@@ -1,10 +1,11 @@
 /// Embedded SQLite, bound directly: the few C entry points the engine needs, behind a connection and
 /// a statement that never hand a C pointer to the rest of the program.
-namespace fiod
+namespace engine
 
 const SQLITE_OK: i32 = 0
 const SQLITE_BUSY: i32 = 5
 const SQLITE_LOCKED: i32 = 6
+const SQLITE_NOTADB: i32 = 26
 const SQLITE_ROW: i32 = 100
 const SQLITE_DONE: i32 = 101
 /// `SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX`: an absent archive is an error, never a new file.

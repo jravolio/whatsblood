@@ -1,7 +1,7 @@
 /// The archive: the only code that reads or writes it, and the rules that move a chat forward.
 /// Every write is one `BEGIN IMMEDIATE` transaction that checks its preconditions inside the lock,
 /// so two writers holding the same revision can never both win.
-namespace fiod
+namespace engine
 
 const BUSY_MS: i32 = 250
 const ME: str = "You"
@@ -9,22 +9,22 @@ const ME: str = "You"
 /// What `message_at` reads. The query must also join `DETAILS`.
 const MESSAGE_COLUMNS: str = "m.id, m.chat, m.sender, m.body, m.kind, m.ts, m.mine, m.duration,
     (SELECT title FROM chats WHERE id=m.chat), strftime('%Y-%m-%dT%H:%M:%SZ', m.ts, 'unixepoch'),
-    EXISTS(SELECT 1 FROM fiod_stars WHERE message=m.id), (SELECT token FROM fiod_attachments WHERE message=m.id),
+    EXISTS(SELECT 1 FROM wblood_stars WHERE message=m.id), (SELECT token FROM wblood_attachments WHERE message=m.id),
     d.message, d.reaction, d.edited_at, d.pinned_until, d.reply_to,
     CASE WHEN q.kind='voice' AND trim(q.body)='' THEN 'Voice message' ELSE substr(q.body, 1, $QUOTE_MAX) END, q.sender, q.mine,
-    CASE WHEN d.message THEN (SELECT card FROM fiod_cards WHERE message=m.id) END,
-    CASE WHEN d.message THEN (SELECT caption FROM fiod_captions WHERE rowid=m.id) END,
-    CASE WHEN q.id THEN (SELECT substr(caption, 1, $QUOTE_MAX) FROM fiod_captions WHERE rowid=q.id) END"
+    CASE WHEN d.message THEN (SELECT card FROM wblood_cards WHERE message=m.id) END,
+    CASE WHEN d.message THEN (SELECT caption FROM wblood_captions WHERE rowid=m.id) END,
+    CASE WHEN q.id THEN (SELECT substr(caption, 1, $QUOTE_MAX) FROM wblood_captions WHERE rowid=q.id) END"
 
 /// What was done to message `m`, and the message it answers while that is still there. A quote is
 /// always read from its source, so it can neither outlive the words nor be found by searching them.
-const DETAILS: str = "LEFT JOIN fiod_details d ON d.message=m.id
+const DETAILS: str = "LEFT JOIN wblood_details d ON d.message=m.id
     LEFT JOIN messages q ON q.id=d.reply_to AND q.chat=m.chat AND q.deleted=0"
 
 /// Holds for a message anyone may read: not deleted, in a chat neither restricted, locked nor removed.
 const READABLE: str = "m.deleted=0
     AND EXISTS(SELECT 1 FROM chats c WHERE c.id=m.chat AND c.restricted=0)
-    AND NOT EXISTS(SELECT 1 FROM fiod_chats f WHERE f.chat=m.chat AND (f.locked OR f.removed))"
+    AND NOT EXISTS(SELECT 1 FROM wblood_chats f WHERE f.chat=m.chat AND (f.locked OR f.removed))"
 
 /// Holds for an undeleted message that belongs in the media list by itself: a voice clip, or words
 /// with a web link. A link is `http://` or `https://` before a letter or digit, or `www.` before one
@@ -160,6 +160,13 @@ pub fn Store.open(path: str) -> Store needs { SqliteSys } fails { SqlError, std.
                    e.seq,e.chat,e.kind,e.target,e.revision
             FROM chats c, messages m, message_fts f, drafts d, events e LIMIT 0
             """)?
+        // Another engine's tables may hold locks that this one would not see.
+        let other = db.prepare("""
+            SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT IN ('chats','messages','drafts','events')
+                AND name NOT GLOB 'message_fts*' AND name NOT GLOB 'wblood_*' AND name NOT GLOB 'sqlite_*'
+            """)?
+        if other.step()? { fail SqlError { code: SQLITE_NOTADB } }
+        other.reset()
         db.run("BEGIN IMMEDIATE")?
         let loaded = ready(mut db)?
         db.run("COMMIT")?
@@ -176,41 +183,39 @@ pub fn Store.open(path: str) -> Store needs { SqliteSys } fails { SqlError, std.
 }
 
 priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { SqlError } {
-    db.run("CREATE TABLE IF NOT EXISTS fiod_archive(id INTEGER PRIMARY KEY CHECK(id=1), store TEXT NOT NULL)")?
-    db.run("INSERT OR IGNORE INTO fiod_archive VALUES(1, lower(hex(randomblob(16))))")?
-    db.run("CREATE TABLE IF NOT EXISTS fiod_draft_keys(agent TEXT NOT NULL, key TEXT NOT NULL, draft INTEGER NOT NULL, PRIMARY KEY(agent, key)) WITHOUT ROWID")?
-    db.run("CREATE TABLE IF NOT EXISTS fiod_window(id INTEGER PRIMARY KEY CHECK(id=1), chat INTEGER NOT NULL)")?
-    db.run("CREATE TABLE IF NOT EXISTS fiod_composers(chat INTEGER PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL)")?
-    db.run("CREATE TABLE IF NOT EXISTS fiod_sent_editors(chat INTEGER PRIMARY KEY, revision INTEGER NOT NULL)")?
+    db.run("CREATE TABLE IF NOT EXISTS wblood_archive(id INTEGER PRIMARY KEY CHECK(id=1), store TEXT NOT NULL)")?
+    db.run("INSERT OR IGNORE INTO wblood_archive VALUES(1, lower(hex(randomblob(16))))")?
+    db.run("CREATE TABLE IF NOT EXISTS wblood_draft_keys(agent TEXT NOT NULL, key TEXT NOT NULL, draft INTEGER NOT NULL, PRIMARY KEY(agent, key)) WITHOUT ROWID")?
+    db.run("CREATE TABLE IF NOT EXISTS wblood_window(id INTEGER PRIMARY KEY CHECK(id=1), chat INTEGER NOT NULL)")?
+    db.run("CREATE TABLE IF NOT EXISTS wblood_composers(chat INTEGER PRIMARY KEY, body TEXT NOT NULL, revision INTEGER NOT NULL)")?
+    db.run("CREATE TABLE IF NOT EXISTS wblood_sent_editors(chat INTEGER PRIMARY KEY, revision INTEGER NOT NULL)")?
     db.run("""
-        CREATE TABLE IF NOT EXISTS fiod_chats(chat INTEGER PRIMARY KEY, pinned INTEGER NOT NULL, archived INTEGER NOT NULL,
+        CREATE TABLE IF NOT EXISTS wblood_chats(chat INTEGER PRIMARY KEY, pinned INTEGER NOT NULL, archived INTEGER NOT NULL,
             manual INTEGER NOT NULL, blocked INTEGER NOT NULL, locked INTEGER NOT NULL, favorite INTEGER NOT NULL,
             removed INTEGER NOT NULL, muted_until INTEGER NOT NULL)
         """)?
-    db.run("CREATE TABLE IF NOT EXISTS fiod_stars(message INTEGER PRIMARY KEY)")?
-    db.run("CREATE TABLE IF NOT EXISTS fiod_attachments(message INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE)")?
+    db.run("CREATE TABLE IF NOT EXISTS wblood_stars(message INTEGER PRIMARY KEY)")?
+    db.run("CREATE TABLE IF NOT EXISTS wblood_attachments(message INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE)")?
     db.run("""
-        CREATE TABLE IF NOT EXISTS fiod_details(message INTEGER PRIMARY KEY, reaction TEXT NOT NULL, edited_at INTEGER NOT NULL,
+        CREATE TABLE IF NOT EXISTS wblood_details(message INTEGER PRIMARY KEY, reaction TEXT NOT NULL, edited_at INTEGER NOT NULL,
             pinned_until INTEGER NOT NULL, reply_to INTEGER NOT NULL)
         """)?
-    // Every message in these two has a row in fiod_details too, which is what tells a reader to look.
-    db.run("CREATE TABLE IF NOT EXISTS fiod_cards(message INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, card TEXT NOT NULL)")?
+    // Every message in these two has a row in wblood_details too, which is what tells a reader to look.
+    db.run("CREATE TABLE IF NOT EXISTS wblood_cards(message INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, card TEXT NOT NULL)")?
     // Both holds and finds captions, by message id. The label is the message's body again.
-    db.run("CREATE VIRTUAL TABLE IF NOT EXISTS fiod_captions USING fts5(label, caption, tokenize='unicode61 remove_diacritics 2')")?
-    db.run("CREATE INDEX IF NOT EXISTS fiod_details_pinned ON fiod_details(message) WHERE pinned_until>0")?
-    db.run("CREATE INDEX IF NOT EXISTS fiod_messages_media ON messages(id, chat) WHERE $MEDIA")?
-    // What an earlier engine used for voice clips alone.
-    db.run("DROP INDEX IF EXISTS fiod_messages_voice")?
-    db.run("CREATE INDEX IF NOT EXISTS fiod_messages_visible ON messages(chat, id) WHERE deleted=0")?
-    db.run("CREATE INDEX IF NOT EXISTS fiod_messages_dated ON messages(chat, ts) WHERE deleted=0")?
-    db.run("CREATE INDEX IF NOT EXISTS fiod_drafts_pending ON drafts(chat, id) WHERE state='pending'")?
+    db.run("CREATE VIRTUAL TABLE IF NOT EXISTS wblood_captions USING fts5(label, caption, tokenize='unicode61 remove_diacritics 2')")?
+    db.run("CREATE INDEX IF NOT EXISTS wblood_details_pinned ON wblood_details(message) WHERE pinned_until>0")?
+    db.run("CREATE INDEX IF NOT EXISTS wblood_messages_media ON messages(id, chat) WHERE $MEDIA")?
+    db.run("CREATE INDEX IF NOT EXISTS wblood_messages_visible ON messages(chat, id) WHERE deleted=0")?
+    db.run("CREATE INDEX IF NOT EXISTS wblood_messages_dated ON messages(chat, ts) WHERE deleted=0")?
+    db.run("CREATE INDEX IF NOT EXISTS wblood_drafts_pending ON drafts(chat, id) WHERE state='pending'")?
     // Withdrawing the words of a chat's proposals must not read every other chat's.
-    db.run("CREATE INDEX IF NOT EXISTS fiod_drafts_worded ON drafts(chat) WHERE body<>''")?
+    db.run("CREATE INDEX IF NOT EXISTS wblood_drafts_worded ON drafts(chat) WHERE body<>''")?
     // Approval writes a message at the next revision. Identical replies at other revisions are independent.
-    db.run("CREATE INDEX IF NOT EXISTS fiod_message_revision ON events(chat, revision, target) WHERE kind='message'")?
-    db.run("CREATE TABLE IF NOT EXISTS fiod_sweeps(token TEXT PRIMARY KEY, chats INTEGER NOT NULL, messages INTEGER NOT NULL,
+    db.run("CREATE INDEX IF NOT EXISTS wblood_message_revision ON events(chat, revision, target) WHERE kind='message'")?
+    db.run("CREATE TABLE IF NOT EXISTS wblood_sweeps(token TEXT PRIMARY KEY, chats INTEGER NOT NULL, messages INTEGER NOT NULL,
         stars INTEGER NOT NULL, drafts INTEGER NOT NULL, seq INTEGER NOT NULL) WITHOUT ROWID")?
-    let archive = db.prepare("SELECT store FROM fiod_archive")?
+    let archive = db.prepare("SELECT store FROM wblood_archive")?
     defer archive.reset()
     let id = if archive.step()? { archive.str(0) } else { "" }
     let sql = Statements {
@@ -222,20 +227,20 @@ priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { S
         chat: db.prepare("""
             SELECT c.restricted, c.has_gap, c.revision, c.unread,
                 f.pinned, f.archived, f.manual, f.blocked, f.locked, f.favorite, f.removed, f.muted_until
-            FROM chats c LEFT JOIN fiod_chats f ON f.chat=c.id WHERE c.id=?1
+            FROM chats c LEFT JOIN wblood_chats f ON f.chat=c.id WHERE c.id=?1
             """)?,
         chats: db.prepare("""
             WITH latest AS (
                 SELECT c.*, f.*, c.restricted OR coalesce(f.locked, 0) AS sealed,
                     CASE WHEN c.restricted OR f.locked THEN 0 ELSE coalesce(
                         (SELECT v.id FROM messages v WHERE v.chat=c.id AND v.deleted=0 ORDER BY v.id DESC LIMIT 1), 0) END AS last
-                FROM chats c LEFT JOIN fiod_chats f ON f.chat=c.id
+                FROM chats c LEFT JOIN wblood_chats f ON f.chat=c.id
                 WHERE f.chat IS NULL OR (f.removed=0 AND (f.locked=0 OR ?1)))
             SELECT l.id, l.title, l.kind, l.unread, l.sealed, l.has_gap, l.revision,
                 CASE WHEN m.kind='voice' AND trim(m.body)='' THEN 'Voice message' ELSE substr(m.body, 1, 200) END, m.ts,
                 CASE WHEN l.sealed THEN 0 ELSE (SELECT count(*) FROM drafts d WHERE d.chat=l.id AND d.state='pending') END,
                 l.pinned, l.archived, l.blocked, l.locked, l.favorite, l.manual, m.mine, l.muted_until,
-                (SELECT substr(caption, 1, 200) FROM fiod_captions WHERE rowid=m.id)
+                (SELECT substr(caption, 1, 200) FROM wblood_captions WHERE rowid=m.id)
             FROM latest l LEFT JOIN messages m ON m.id=l.last
             ORDER BY coalesce(l.pinned, 0) DESC, l.last DESC, l.id
             """)?,
@@ -245,12 +250,12 @@ priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { S
         search: db.prepare(search_sql(""))?,
         search_chat: db.prepare(search_sql("AND m.chat=?3"))?,
         dated: db.prepare(kept_sql("""
-            SELECT id FROM messages m INDEXED BY fiod_messages_dated WHERE chat=?3 AND deleted=0 AND ts>=?5 AND ts<?6 AND id<?1 AND $READABLE
+            SELECT id FROM messages m INDEXED BY wblood_messages_dated WHERE chat=?3 AND deleted=0 AND ts>=?5 AND ts<?6 AND id<?1 AND $READABLE
             """))?,
-        first_dated: db.prepare("SELECT coalesce(min(id), 0) FROM messages INDEXED BY fiod_messages_dated WHERE chat=?1 AND deleted=0 AND ts>=?2 AND ts<?3")?,
+        first_dated: db.prepare("SELECT coalesce(min(id), 0) FROM messages INDEXED BY wblood_messages_dated WHERE chat=?1 AND deleted=0 AND ts>=?2 AND ts<?3")?,
         changes: db.prepare("""
             SELECT seq, chat, kind, target, revision FROM events e
-            WHERE seq>?1 AND (?3 OR NOT EXISTS(SELECT 1 FROM fiod_chats f WHERE f.chat=e.chat AND (f.locked OR f.removed)))
+            WHERE seq>?1 AND (?3 OR NOT EXISTS(SELECT 1 FROM wblood_chats f WHERE f.chat=e.chat AND (f.locked OR f.removed)))
             ORDER BY seq LIMIT ?2
             """)?,
         last_seq: db.prepare("SELECT coalesce(max(seq), 0) FROM events")?,
@@ -261,8 +266,8 @@ priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { S
             """)?,
         draft: db.prepare("SELECT chat, revision, state, body FROM drafts WHERE id=?1")?,
         add_draft: db.prepare("INSERT INTO drafts(chat, agent, body, revision, state) VALUES(?1, ?2, ?3, ?4, 'pending') RETURNING id")?,
-        keyed_draft: db.prepare("SELECT d.id, d.chat, d.revision, d.body, d.state FROM fiod_draft_keys k JOIN drafts d ON d.id=k.draft WHERE k.agent=?1 AND k.key=?2")?,
-        add_key: db.prepare("INSERT INTO fiod_draft_keys(agent, key, draft) VALUES(?1, ?2, ?3)")?,
+        keyed_draft: db.prepare("SELECT d.id, d.chat, d.revision, d.body, d.state FROM wblood_draft_keys k JOIN drafts d ON d.id=k.draft WHERE k.agent=?1 AND k.key=?2")?,
+        add_key: db.prepare("INSERT INTO wblood_draft_keys(agent, key, draft) VALUES(?1, ?2, ?3)")?,
         settle_draft: db.prepare("UPDATE drafts SET state=?2 WHERE id=?1 AND state='pending'")?,
         stale_drafts: db.prepare("UPDATE drafts SET state='stale' WHERE chat=?1 AND state='pending'")?,
         last_visible: db.prepare("SELECT id FROM messages WHERE chat=?1 AND deleted=0 ORDER BY id DESC LIMIT 1")?,
@@ -274,82 +279,82 @@ priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { S
         advance: db.prepare("UPDATE chats SET revision=revision+1, unread=unread+?2 WHERE id=?1 RETURNING revision")?,
         clear_unread: db.prepare("UPDATE chats SET unread=0 WHERE id=?1 AND unread<>0")?,
         add_event: db.prepare("INSERT INTO events(chat, kind, target, revision) VALUES(?1, ?2, ?3, ?4)")?,
-        last_chat: db.prepare("SELECT coalesce((SELECT w.chat FROM fiod_window w JOIN chats c ON c.id=w.chat
-            LEFT JOIN fiod_chats f ON f.chat=c.id WHERE c.restricted=0 AND NOT coalesce(f.locked OR f.removed, 0)), 0)")?,
-        remember: db.prepare("INSERT INTO fiod_window(id, chat) VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET chat=excluded.chat WHERE chat<>excluded.chat")?,
+        last_chat: db.prepare("SELECT coalesce((SELECT w.chat FROM wblood_window w JOIN chats c ON c.id=w.chat
+            LEFT JOIN wblood_chats f ON f.chat=c.id WHERE c.restricted=0 AND NOT coalesce(f.locked OR f.removed, 0)), 0)")?,
+        remember: db.prepare("INSERT INTO wblood_window(id, chat) VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET chat=excluded.chat WHERE chat<>excluded.chat")?,
         composers: db.prepare("""
-            SELECT d.chat, d.body, d.revision, coalesce(e.revision, 0) FROM fiod_composers d JOIN chats c ON c.id=d.chat
-                LEFT JOIN fiod_chats f ON f.chat=c.id LEFT JOIN fiod_sent_editors e ON e.chat=d.chat
+            SELECT d.chat, d.body, d.revision, coalesce(e.revision, 0) FROM wblood_composers d JOIN chats c ON c.id=d.chat
+                LEFT JOIN wblood_chats f ON f.chat=c.id LEFT JOIN wblood_sent_editors e ON e.chat=d.chat
             WHERE c.restricted=0 AND NOT coalesce(f.locked OR f.removed, 0) ORDER BY d.chat
             """)?,
-        composer: db.prepare("SELECT body, revision FROM fiod_composers WHERE chat=?1")?,
+        composer: db.prepare("SELECT body, revision FROM wblood_composers WHERE chat=?1")?,
         save_composer: db.prepare("""
-            INSERT INTO fiod_composers(chat, body, revision) VALUES(?1, ?2, 1)
+            INSERT INTO wblood_composers(chat, body, revision) VALUES(?1, ?2, 1)
             ON CONFLICT(chat) DO UPDATE SET body=excluded.body, revision=revision+1 RETURNING revision
             """)?,
         clear_composer: db.prepare("""
-            UPDATE fiod_composers SET body='', revision=revision+1
+            UPDATE wblood_composers SET body='', revision=revision+1
             WHERE chat=?1 AND revision=?2 AND body<>'' RETURNING revision
             """)?,
-        mark_sent: db.prepare("INSERT INTO fiod_sent_editors(chat, revision) VALUES(?1, ?2) ON CONFLICT(chat) DO UPDATE SET revision=excluded.revision")?,
+        mark_sent: db.prepare("INSERT INTO wblood_sent_editors(chat, revision) VALUES(?1, ?2) ON CONFLICT(chat) DO UPDATE SET revision=excluded.revision")?,
         set_flags: db.prepare("""
-            INSERT OR REPLACE INTO fiod_chats(chat, pinned, archived, manual, blocked, locked, favorite, removed, muted_until)
+            INSERT OR REPLACE INTO wblood_chats(chat, pinned, archived, manual, blocked, locked, favorite, removed, muted_until)
             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             """)?,
-        count_chats: db.prepare("SELECT count(*) FROM chats c WHERE NOT EXISTS(SELECT 1 FROM fiod_chats f WHERE f.chat=c.id AND f.removed)")?,
+        count_chats: db.prepare("SELECT count(*) FROM chats c WHERE NOT EXISTS(SELECT 1 FROM wblood_chats f WHERE f.chat=c.id AND f.removed)")?,
         add_chat: db.prepare("INSERT INTO chats(title, kind, unread, restricted, has_gap, revision) VALUES(?1, ?2, 0, 0, 0, 1) RETURNING id")?,
-        star: db.prepare("INSERT OR IGNORE INTO fiod_stars(message) VALUES(?1) RETURNING message")?,
-        unstar: db.prepare("DELETE FROM fiod_stars WHERE message=?1 RETURNING message")?,
+        star: db.prepare("INSERT OR IGNORE INTO wblood_stars(message) VALUES(?1) RETURNING message")?,
+        unstar: db.prepare("DELETE FROM wblood_stars WHERE message=?1 RETURNING message")?,
         delete_message: db.prepare("UPDATE messages SET deleted=1 WHERE id=?1")?,
         lower_unread: db.prepare("""
             UPDATE chats SET unread=unread-1 WHERE id=?1 AND unread>0 AND EXISTS(SELECT 1 FROM messages WHERE id=?2 AND mine=0)
                 AND unread>(SELECT count(*) FROM messages WHERE chat=?1 AND id>?2 AND deleted=0 AND mine=0)
             """)?,
         delete_messages: db.prepare("UPDATE messages SET deleted=1 WHERE chat=?1 AND deleted=0")?,
-        unstar_chat: db.prepare("DELETE FROM fiod_stars WHERE message IN (SELECT s.message FROM fiod_stars s JOIN messages m ON m.id=s.message WHERE m.chat=?1)")?,
+        unstar_chat: db.prepare("DELETE FROM wblood_stars WHERE message IN (SELECT s.message FROM wblood_stars s JOIN messages m ON m.id=s.message WHERE m.chat=?1)")?,
         redact_drafts: db.prepare("UPDATE drafts SET body='' WHERE chat=?1 AND body<>''")?,
         redact_draft: db.prepare("""
             UPDATE drafts SET body='' WHERE chat=?1 AND body<>'' AND body=?2
                 AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.chat=?1 AND m.deleted=0 AND m.body=drafts.body)
             """)?,
         attached: db.prepare("""
-            SELECT m.id, m.chat, m.body, m.duration, d.reply_to, (SELECT caption FROM fiod_captions WHERE rowid=m.id) FROM fiod_attachments a JOIN messages m ON m.id=a.message
-                LEFT JOIN fiod_details d ON d.message=m.id WHERE a.token=?1
+            SELECT m.id, m.chat, m.body, m.duration, d.reply_to, (SELECT caption FROM wblood_captions WHERE rowid=m.id) FROM wblood_attachments a JOIN messages m ON m.id=a.message
+                LEFT JOIN wblood_details d ON d.message=m.id WHERE a.token=?1
             """)?,
-        add_attachment: db.prepare("INSERT INTO fiod_attachments(message, token) VALUES(?1, ?2)")?,
-        add_caption: db.prepare("INSERT INTO fiod_captions(rowid, label, caption) VALUES(?1, ?2, ?3)")?,
+        add_attachment: db.prepare("INSERT INTO wblood_attachments(message, token) VALUES(?1, ?2)")?,
+        add_caption: db.prepare("INSERT INTO wblood_captions(rowid, label, caption) VALUES(?1, ?2, ?3)")?,
         stars: db.prepare(kept_sql("""
-            SELECT s.message AS id FROM fiod_stars s CROSS JOIN messages m ON m.id=s.message
+            SELECT s.message AS id FROM wblood_stars s CROSS JOIN messages m ON m.id=s.message
             WHERE s.message<?1 AND $READABLE AND (?3=0 OR m.chat=?3)
             """))?,
         media: db.prepare(kept_sql("""
-            SELECT id FROM messages m INDEXED BY fiod_messages_media WHERE $MEDIA AND id<?1 AND (?3=0 OR chat=?3) AND $READABLE
-            UNION SELECT a.message FROM fiod_attachments a CROSS JOIN messages m ON m.id=a.message
+            SELECT id FROM messages m INDEXED BY wblood_messages_media WHERE $MEDIA AND id<?1 AND (?3=0 OR chat=?3) AND $READABLE
+            UNION SELECT a.message FROM wblood_attachments a CROSS JOIN messages m ON m.id=a.message
             WHERE a.message<?1 AND $READABLE AND (?3=0 OR m.chat=?3)
             """))?,
         pins: db.prepare(kept_sql("""
-            SELECT p.message AS id FROM fiod_details p INDEXED BY fiod_details_pinned CROSS JOIN messages m ON m.id=p.message
+            SELECT p.message AS id FROM wblood_details p INDEXED BY wblood_details_pinned CROSS JOIN messages m ON m.id=p.message
             WHERE p.pinned_until>0 AND p.pinned_until>?4 AND p.message<?1 AND $READABLE AND (?3=0 OR m.chat=?3)
             """))?,
         pinned: db.prepare("""
-            SELECT count(*) FROM fiod_details p INDEXED BY fiod_details_pinned CROSS JOIN messages m ON m.id=p.message
+            SELECT count(*) FROM wblood_details p INDEXED BY wblood_details_pinned CROSS JOIN messages m ON m.id=p.message
             WHERE p.pinned_until>0 AND p.pinned_until>?2 AND m.chat=?1 AND m.deleted=0 AND m.id<>?3
             """)?,
         save_details: db.prepare("""
-            INSERT OR REPLACE INTO fiod_details(message, reaction, edited_at, pinned_until, reply_to) VALUES(?1, ?2, ?3, ?4, ?5)
+            INSERT OR REPLACE INTO wblood_details(message, reaction, edited_at, pinned_until, reply_to) VALUES(?1, ?2, ?3, ?4, ?5)
             """)?,
         edit_message: db.prepare("UPDATE messages SET body=?2 WHERE id=?1")?,
         rename: db.prepare("UPDATE chats SET title=?2 WHERE id=?1 AND title<>?2 RETURNING id")?,
         published: db.prepare("""
-            SELECT m.id, m.chat, m.body, d.reply_to, a.card FROM fiod_cards a JOIN messages m ON m.id=a.message
-                LEFT JOIN fiod_details d ON d.message=m.id WHERE a.token=?1
+            SELECT m.id, m.chat, m.body, d.reply_to, a.card FROM wblood_cards a JOIN messages m ON m.id=a.message
+                LEFT JOIN wblood_details d ON d.message=m.id WHERE a.token=?1
             """)?,
-        add_card: db.prepare("INSERT INTO fiod_cards(message, token, card) VALUES(?1, ?2, ?3)")?,
-        save_card: db.prepare("UPDATE fiod_cards SET card=?2 WHERE message=?1")?,
+        add_card: db.prepare("INSERT INTO wblood_cards(message, token, card) VALUES(?1, ?2, ?3)")?,
+        save_card: db.prepare("UPDATE wblood_cards SET card=?2 WHERE message=?1")?,
         reach: db.prepare("""
             SELECT c.id, CASE WHEN ?1='archive' THEN 0 ELSE (SELECT count(*) FROM messages m WHERE m.chat=c.id AND m.deleted=0) END,
                 ?1<>'archive' AND coalesce(d.body, '')<>'', coalesce(d.revision, 0)
-            FROM chats c LEFT JOIN fiod_chats f ON f.chat=c.id LEFT JOIN fiod_composers d ON d.chat=c.id
+            FROM chats c LEFT JOIN wblood_chats f ON f.chat=c.id LEFT JOIN wblood_composers d ON d.chat=c.id
             WHERE c.restricted=0 AND NOT coalesce(f.locked OR f.removed, 0) AND CASE ?1
                 WHEN 'archive' THEN NOT coalesce(f.archived, 0)
                 WHEN 'clear' THEN c.unread<>0 OR coalesce(f.manual, 0) OR coalesce(d.body, '')<>''
@@ -358,17 +363,17 @@ priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { S
                 ELSE 1 END
             ORDER BY c.id
             """)?,
-        count_stars: db.prepare("SELECT count(*) FROM fiod_stars s CROSS JOIN messages m ON m.id=s.message WHERE $READABLE")?,
-        unstar_all: db.prepare("DELETE FROM fiod_stars WHERE message IN (SELECT s.message FROM fiod_stars s CROSS JOIN messages m ON m.id=s.message WHERE $READABLE)")?,
+        count_stars: db.prepare("SELECT count(*) FROM wblood_stars s CROSS JOIN messages m ON m.id=s.message WHERE $READABLE")?,
+        unstar_all: db.prepare("DELETE FROM wblood_stars WHERE message IN (SELECT s.message FROM wblood_stars s CROSS JOIN messages m ON m.id=s.message WHERE $READABLE)")?,
         last_change: db.prepare("SELECT seq FROM events WHERE kind='message' OR target>=$FLAGGED ORDER BY seq DESC LIMIT 1")?,
-        typed: db.prepare("SELECT coalesce(sum(revision), 0) FROM fiod_composers")?,
-        swept: db.prepare("SELECT chats, messages, stars, drafts, seq FROM fiod_sweeps WHERE token=?1")?,
-        add_sweep: db.prepare("INSERT INTO fiod_sweeps(token, chats, messages, stars, drafts, seq) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?,
+        typed: db.prepare("SELECT coalesce(sum(revision), 0) FROM wblood_composers")?,
+        swept: db.prepare("SELECT chats, messages, stars, drafts, seq FROM wblood_sweeps WHERE token=?1")?,
+        add_sweep: db.prepare("INSERT INTO wblood_sweeps(token, chats, messages, stars, drafts, seq) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?,
         voice: db.prepare("""
             SELECT own, CASE WHEN own THEN body END, CASE WHEN own THEN strftime('%Y-%m-%d', ts, 'unixepoch') END, CASE WHEN mine=0 THEN sender END
             FROM (SELECT m.id, m.body, m.ts, m.mine, m.sender, m.mine=1 AND m.kind='text'
-                    AND NOT EXISTS(SELECT 1 FROM fiod_attachments a WHERE a.message=m.id)
-                    AND NOT EXISTS(SELECT 1 FROM fiod_cards k WHERE k.message=m.id)
+                    AND NOT EXISTS(SELECT 1 FROM wblood_attachments a WHERE a.message=m.id)
+                    AND NOT EXISTS(SELECT 1 FROM wblood_cards k WHERE k.message=m.id)
                     AND m.id NOT IN (
                         SELECT e.target FROM drafts d
                         CROSS JOIN events e ON e.chat=d.chat AND e.kind='message' AND e.revision=d.revision+1
@@ -379,7 +384,7 @@ priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { S
             """)?,
         voice_chats: db.prepare("""
             SELECT c.id, c.title, c.has_gap, c.revision
-            FROM chats c LEFT JOIN fiod_chats f ON f.chat=c.id
+            FROM chats c LEFT JOIN wblood_chats f ON f.chat=c.id
             WHERE (?1=0 OR c.id=?1) AND c.restricted=0 AND NOT coalesce(f.locked OR f.removed, 0)
             ORDER BY coalesce((SELECT v.id FROM messages v WHERE v.chat=c.id AND v.deleted=0 ORDER BY v.id DESC LIMIT 1), 0) DESC, c.id
             """)?,
@@ -391,7 +396,7 @@ priv fn ready(mut db: Sqlite) -> (str, Statements) needs { SqliteSys } fails { S
 /// find a file, from `?5` until just before `?6`. The `CROSS JOIN`s keep FTS5 driving: each half comes newest first by itself, which
 /// lets the two be merged without a sort and stop at the limit.
 priv fn search_sql(filter: str) -> str {
-    kept_sql("${found_in("message_fts", filter)} UNION ${found_in("fiod_captions", filter)}")
+    kept_sql("${found_in("message_fts", filter)} UNION ${found_in("wblood_captions", filter)}")
 }
 
 priv fn found_in(table: str, filter: str) -> str {

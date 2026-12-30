@@ -71,7 +71,7 @@ def make_root(path):
     notices.mkdir(parents=True)
     for name in ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt'):
         (notices / name).write_text('mock ' + name)
-    for source, target in (('mock_ui', 'FioUI'), ('mock_engine', 'fiod'), ('mock_cli', 'fio')):
+    for source, target in (('mock_ui', 'WhatsBloodUI'), ('mock_engine', 'wblood-engine'), ('mock_cli', 'wblood')):
         done = run('/usr/bin/clang', '-Wall', '-Wextra', '-Werror', '-mmacosx-version-min=15.0',
                    PACKAGING / 'tests' / (source + '.c'), '-framework', 'CoreFoundation', '-o', build / target)
         assert done.returncode == 0, done.stderr
@@ -90,7 +90,7 @@ def setUpModule():
     global HOLDER, BASE
     # run.sh starts this in the background, where shells ignore SIGINT, and children inherit that.
     signal.signal(signal.SIGINT, signal.default_int_handler)
-    HOLDER = tempfile.mkdtemp(prefix='fio-pkg-', dir='/private/tmp')
+    HOLDER = tempfile.mkdtemp(prefix='wblood-pkg-', dir='/private/tmp')
     try:
         BASE = make_root(Path(HOLDER) / 'base')
         done = bundle(BASE)
@@ -106,7 +106,7 @@ def tearDownModule():
 
 class Case(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix='fio-t-', dir='/private/tmp'))
+        self.tmp = Path(tempfile.mkdtemp(prefix='wblood-t-', dir='/private/tmp'))
         self.data = self.tmp / 'data'
         self.sock = self.tmp / 's' / 'ipc'
         self.agent = Path(str(self.sock) + '.agent')
@@ -133,10 +133,10 @@ class Case(unittest.TestCase):
 
     # Launching
     def env(self, **extra):
-        env = {k: v for k, v in os.environ.items() if not k.startswith('FIO_')}
+        env = {k: v for k, v in os.environ.items() if not k.startswith('WBLOOD_')}
         self.count += 1
-        env.update(FIO_DATA_HOME=str(self.data), FIO_SOCKET=str(self.sock),
-                   FIO_MOCK_REPORT=str(self.tmp / ('probe%d' % self.count)))
+        env.update(WBLOOD_DATA_HOME=str(self.data), WBLOOD_SOCKET=str(self.sock),
+                   WBLOOD_MOCK_REPORT=str(self.tmp / ('probe%d' % self.count)))
         env.update(extra)
         return {k: v for k, v in env.items() if v is not None}
 
@@ -144,7 +144,7 @@ class Case(unittest.TestCase):
         env = self.env(**extra)
         p = subprocess.Popen([str(self.app / 'Contents/MacOS/WhatsBlood'), *args], env=env, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        p.probe = Path(env['FIO_MOCK_REPORT'])
+        p.probe = Path(env['WBLOOD_MOCK_REPORT'])
         self.started.append(p)
         return p
 
@@ -180,7 +180,7 @@ class Case(unittest.TestCase):
         return self.ask()['pid']
 
     def supervisor(self):
-        return int(run('/usr/bin/pgrep', '-f', 'fio-supervisor .*%s' % self.data).stdout.split()[0])
+        return int(run('/usr/bin/pgrep', '-f', 'wblood-supervisor .*%s' % self.data).stdout.split()[0])
 
     def events(self):
         path = self.data / 'engine-events'
@@ -220,8 +220,8 @@ class Bundle(Case):
         contents = self.app / 'Contents'
         files = sorted(str(p.relative_to(contents)) for p in contents.rglob('*') if p.is_file())
         self.assertEqual(files, sorted([
-            'Info.plist', 'PkgInfo', 'MacOS/WhatsBlood', 'MacOS/FioUI', 'Helpers/fio', 'Helpers/fiod', 'Helpers/fio-supervisor',
-            'Resources/Fio.icns', 'Resources/FioDark.icns', 'Resources/Assets.car', 'Resources/Contacts.png',
+            'Info.plist', 'PkgInfo', 'MacOS/WhatsBlood', 'MacOS/WhatsBloodUI', 'Helpers/wblood', 'Helpers/wblood-engine', 'Helpers/wblood-supervisor',
+            'Resources/WhatsBlood.icns', 'Resources/WhatsBloodDark.icns', 'Resources/Assets.car', 'Resources/Contacts.png',
             'Resources/seed.sqlite', 'Resources/voice.wav', 'Resources/Notices/LICENSE',
             'Resources/Notices/THIRD-PARTY-NOTICES.md', 'Resources/Notices/UNICODE-LICENSE.txt',
             'Resources/Notices/WhatsBlood-LICENSE.txt', '_CodeSignature/CodeResources']))
@@ -229,7 +229,7 @@ class Bundle(Case):
                          (PACKAGING.parent / 'LICENSE').read_bytes())
         self.assertEqual(run('/usr/bin/codesign', '--verify', '--strict', '--deep', self.app).returncode, 0)
         identifiers = {}
-        for name in ('MacOS/WhatsBlood', 'MacOS/FioUI', 'Helpers/fio', 'Helpers/fiod', 'Helpers/fio-supervisor'):
+        for name in ('MacOS/WhatsBlood', 'MacOS/WhatsBloodUI', 'Helpers/wblood', 'Helpers/wblood-engine', 'Helpers/wblood-supervisor'):
             info = run('/usr/bin/codesign', '-dv', contents / name).stderr
             self.assertIn('Signature=adhoc', info)
             self.assertRegex(info, r'flags=0x\w+\(adhoc,runtime\)')
@@ -237,20 +237,20 @@ class Bundle(Case):
             linked = run('/usr/bin/otool', '-L', contents / name).stdout.split('\n')[1:]
             for line in filter(None, linked):
                 self.assertRegex(line.strip(), r'^(/usr/lib/|/System/Library/)')
-                if name == 'Helpers/fiod':
+                if name == 'Helpers/wblood-engine':
                     self.assertNotIn('/libsqlite3', line, 'macOS 15 SQLite rejects the search triggers')
-        self.assertEqual(identifiers['MacOS/FioUI'], identifiers['MacOS/WhatsBlood'])
+        self.assertEqual(identifiers['MacOS/WhatsBloodUI'], identifiers['MacOS/WhatsBlood'])
         self.assertEqual(len(set(identifiers.values())), 4)
 
     def test_jade_appearances(self):
         contents = self.app / 'Contents'
         info = plistlib.loads((contents / 'Info.plist').read_bytes())
         self.assertEqual(info['CFBundleIconName'], 'WhatsBlood')
-        self.assertEqual(info['CFBundleIconFile'], 'Fio')
+        self.assertEqual(info['CFBundleIconFile'], 'WhatsBlood')
         resources = contents / 'Resources'
         self.assertEqual((resources / 'Assets.car').read_bytes(), (PACKAGING / 'icon/Assets.car').read_bytes())
-        self.assertNotEqual((resources / 'Fio.icns').read_bytes(), (resources / 'FioDark.icns').read_bytes())
-        for name in ('Fio', 'FioDark'):
+        self.assertNotEqual((resources / 'WhatsBlood.icns').read_bytes(), (resources / 'WhatsBloodDark.icns').read_bytes())
+        for name in ('WhatsBlood', 'WhatsBloodDark'):
             folder = self.tmp / (name + '.iconset')
             result = run('/usr/bin/iconutil', '-c', 'iconset', resources / (name + '.icns'), '-o', folder)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -263,16 +263,31 @@ class Bundle(Case):
     def test_rebuild_replaces_only_our_bundle(self):
         root = self.fixture()
         self.assertEqual(bundle(root).returncode, 0)
+        info = root / 'build/WhatsBlood.app/Contents/Info.plist'
+        ours = plistlib.loads(info.read_bytes())
+        info.write_bytes(plistlib.dumps(dict(ours, CFBundleIdentifier='local.renamed.offline')))
+        self.assertEqual(bundle(root).returncode, 0, 'an earlier build under another identifier')
+        self.assertEqual(plistlib.loads(info.read_bytes()), ours)
         shutil.rmtree(root / 'build/WhatsBlood.app')
         (root / 'build/WhatsBlood.app').mkdir()
         self.rejected(root, 'was not made by this script')
 
+    def test_command_never_starts_another_version(self):
+        shutil.copy2(PACKAGING.parent / 'wblood', self.tmp / 'wblood')
+        app = self.tmp / 'WhatsBlood.app/Contents'
+        (app / 'MacOS').mkdir(parents=True)
+        (app / 'MacOS/WhatsBlood').write_text('#!/bin/sh\ntouch "$(dirname "$0")/started"\n')
+        (app / 'MacOS/WhatsBlood').chmod(0o755)
+        done = run(self.tmp / 'wblood', '--once', 'status')
+        self.assertEqual((done.returncode, json.loads(done.stderr)['error']), (3, 'not_built'))
+        self.assertFalse((app / 'MacOS/started').exists())
+
     def test_rejects_missing_and_linked_inputs(self):
         root = self.fixture()
-        (root / 'build/fiod').unlink()
-        self.rejected(root, 'missing build/fiod')
-        (root / 'build/fiod').symlink_to(root / 'build/fio')
-        self.rejected(root, 'missing build/fiod')
+        (root / 'build/wblood-engine').unlink()
+        self.rejected(root, 'missing build/wblood-engine')
+        (root / 'build/wblood-engine').symlink_to(root / 'build/wblood')
+        self.rejected(root, 'missing build/wblood-engine')
 
     def test_rejects_unsafe_seeds(self):
         root = self.fixture()
@@ -286,7 +301,8 @@ class Bundle(Case):
         db.close()
         self.rejected(root, 'has been used')
         for change, message in (('DELETE FROM events', None), ('DELETE FROM messages WHERE id = 7', '100000 messages'),
-                                ('CREATE TABLE fiod_archive(id INTEGER)', 'opened by an engine')):
+                                ('CREATE TABLE wblood_archive(id INTEGER)', 'opened by an engine'),
+                                ('ALTER TABLE wblood_archive RENAME TO other_composers', 'opened by an engine')):
             with sqlite3.connect(str(seed)) as db:
                 db.execute(change)
             db.close()
@@ -303,12 +319,12 @@ class Bundle(Case):
         self.assertEqual(run('/usr/bin/clang', '-dynamiclib', source, '-install_name', library, '-o', library).returncode, 0)
         source.write_text('int x(void); int main(void){return x();}')
         self.assertEqual(run('/usr/bin/clang', '-mmacosx-version-min=15.0', source, library, '-o',
-                             root / 'build/fio').returncode, 0)
+                             root / 'build/wblood').returncode, 0)
         self.rejected(root, 'depends on files outside macOS')
 
     def test_signing_failure_stops_the_build(self):
         root = self.fixture()
-        with (root / 'build/FioUI').open('ab') as f:
+        with (root / 'build/WhatsBloodUI').open('ab') as f:
             f.write(b'trailing data that codesign refuses')
         self.rejected(root, 'signing failed')
 
@@ -334,28 +350,28 @@ class Bundle(Case):
 
 class Launch(Case):
     def test_first_launch(self):
-        p = self.open(FIO_VARIANT='3', FIO_THEME='dark', FIO_VOICE='/wrong.wav')
+        p = self.open(WBLOOD_VARIANT='3', WBLOOD_THEME='dark', WBLOOD_VOICE='/wrong.wav')
         r = p.report
         self.assertEqual(r['pid'], p.pid, 'exec must keep the pid')
-        self.assertEqual(r['bundle'], 'local.fio.offline')
+        self.assertEqual(r['bundle'], 'local.whatsblood.offline')
         self.assertEqual(r['socket'], str(self.sock))
         self.assertEqual(r['voice'], str(self.app / 'Contents/Resources/voice.wav'))
         self.assertEqual((r['variant'], r['theme'], r['fds'], r['umask']), ('3', 'dark', 0, 0o022))
         self.assertTrue(r['offline'])
-        self.assertRegex(self.events()[0], r'^start \d+ offline=1 fio_env=0 fds=2$')
+        self.assertRegex(self.events()[0], r'^start \d+ offline=1 wblood_env=0 fds=2$')
         self.assertTrue(self.ask(self.agent)['agent'])
         self.assertEqual(run('/bin/ps', '-o', 'ppid=', '-p', self.supervisor()).stdout.strip(), '1')
-        for path, mode in ((self.data, 0o700), (self.sock.parent, 0o700), (self.data / 'fio.sqlite', 0o600),
-                           (self.data / 'fio-engine.log', 0o600), (self.data / 'fio.lock', 0o600)):
+        for path, mode in ((self.data, 0o700), (self.sock.parent, 0o700), (self.data / 'whatsblood.sqlite', 0o600),
+                           (self.data / 'whatsblood-engine.log', 0o600), (self.data / 'whatsblood.lock', 0o600)):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
-        self.assertEqual((self.data / 'fio.sqlite').read_bytes(), (BASE / 'build/seed.sqlite').read_bytes())
+        self.assertEqual((self.data / 'whatsblood.sqlite').read_bytes(), (BASE / 'build/seed.sqlite').read_bytes())
         self.assertEqual(list(self.data.glob('.*')), [])
         self.quit(p)
         self.assertRegex(self.events()[-1], r'^stop ')
 
     def test_ui_exit_code_reaches_the_caller(self):
         for code in (0, 1, 3):
-            p = self.start(FIO_MOCK_EXIT=str(code))
+            p = self.start(WBLOOD_MOCK_EXIT=str(code))
             p.communicate(timeout=20)
             self.assertEqual(p.returncode, code)
         self.closed()
@@ -371,53 +387,53 @@ class Launch(Case):
 
     def test_archive_survives_relaunch(self):
         self.quit(self.open())
-        with sqlite3.connect(str(self.data / 'fio.sqlite')) as db:
+        with sqlite3.connect(str(self.data / 'whatsblood.sqlite')) as db:
             db.execute("INSERT INTO messages(body) VALUES ('mine')")
         db.close()
-        before = (self.data / 'fio.sqlite').stat().st_ino
+        before = (self.data / 'whatsblood.sqlite').stat().st_ino
         self.quit(self.open())
-        self.assertEqual(bodies(self.data / 'fio.sqlite'), ['seed', 'mine'])
-        self.assertEqual((self.data / 'fio.sqlite').stat().st_ino, before)
+        self.assertEqual(bodies(self.data / 'whatsblood.sqlite'), ['seed', 'mine'])
+        self.assertEqual((self.data / 'whatsblood.sqlite').stat().st_ino, before)
 
     def test_unfinished_copy_is_left_alone(self):
         self.data.mkdir(mode=0o700)
-        (self.data / '.fio.sqlite.partial').write_text('half')
+        (self.data / '.whatsblood.sqlite.partial').write_text('half')
         self.quit(self.open())
-        self.assertEqual(bodies(self.data / 'fio.sqlite'), ['seed'])
-        self.assertEqual((self.data / '.fio.sqlite.partial').read_text(), 'half')
+        self.assertEqual(bodies(self.data / 'whatsblood.sqlite'), ['seed'])
+        self.assertEqual((self.data / '.whatsblood.sqlite.partial').read_text(), 'half')
 
     def test_probe_needs_its_own_archive_and_socket(self):
-        test = dict(HOME=str(self.tmp), FIO_PROBE=str(self.tmp/'probe.json'))
-        self.refuse(USAGE, 'FIO_DATA_HOME', FIO_DATA_HOME=None, **test)
-        self.refuse(USAGE, 'FIO_SOCKET', '--attach', FIO_SOCKET=None, **test)
-        default = self.tmp/'Library/Application Support/Fio Offline'
-        self.refuse(USAGE, 'FIO_DATA_HOME', FIO_DATA_HOME=str(default), **test)
+        test = dict(HOME=str(self.tmp), WBLOOD_PROBE=str(self.tmp/'probe.json'))
+        self.refuse(USAGE, 'WBLOOD_DATA_HOME', WBLOOD_DATA_HOME=None, **test)
+        self.refuse(USAGE, 'WBLOOD_SOCKET', '--attach', WBLOOD_SOCKET=None, **test)
+        default = self.tmp/'Library/Application Support/WhatsBlood Offline'
+        self.refuse(USAGE, 'WBLOOD_DATA_HOME', WBLOOD_DATA_HOME=str(default), **test)
         self.assertFalse(default.exists())
         self.assertFalse(self.data.exists())
 
     def test_default_archive_with_private_socket(self):
         # Also test the default data location when a live app owns the default socket.
         (self.tmp / 'Library/Application Support').mkdir(parents=True)
-        self.data = self.tmp / 'Library/Application Support/Fio Offline'
-        p = self.open(HOME=str(self.tmp), FIO_DATA_HOME=None)
+        self.data = self.tmp / 'Library/Application Support/WhatsBlood Offline'
+        p = self.open(HOME=str(self.tmp), WBLOOD_DATA_HOME=None)
         self.assertEqual(p.report['socket'], str(self.sock))
         self.assertEqual(stat.S_IMODE(self.data.stat().st_mode), 0o700)
-        self.assertEqual(bodies(self.data / 'fio.sqlite'), ['seed'])
+        self.assertEqual(bodies(self.data / 'whatsblood.sqlite'), ['seed'])
         self.quit(p)
 
     def test_default_locations(self):
-        folder = Path('/tmp/fio-demo-%d' % os.getuid())
+        folder = Path('/tmp/wblood-demo-%d' % os.getuid())
         if folder.exists() and any(folder.iterdir()):
             self.skipTest('the default socket folder is in use')
         existed = folder.exists()
         (self.tmp / 'Library/Application Support').mkdir(parents=True)
-        self.data = self.tmp / 'Library/Application Support/Fio Offline'
+        self.data = self.tmp / 'Library/Application Support/WhatsBlood Offline'
         self.sock = folder / 'ipc'
         self.agent, self.lock = folder / 'ipc.agent', folder / 'ipc.lock'
-        p = self.open(HOME=str(self.tmp), FIO_DATA_HOME=None, FIO_SOCKET=None)
+        p = self.open(HOME=str(self.tmp), WBLOOD_DATA_HOME=None, WBLOOD_SOCKET=None)
         self.assertEqual(p.report['socket'], str(folder / 'ipc'))
         self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
-        self.assertEqual(bodies(self.data / 'fio.sqlite'), ['seed'])
+        self.assertEqual(bodies(self.data / 'whatsblood.sqlite'), ['seed'])
         self.quit(p)
         if not existed:
             folder.rmdir()
@@ -438,7 +454,7 @@ class Supervision(Case):
         p.terminate()
         p.communicate()
         self.closed(timeout=12)
-        self.assertIn('ignored TERM', (self.data / 'fio-engine.log').read_text())
+        self.assertIn('ignored TERM', (self.data / 'whatsblood-engine.log').read_text())
 
     def test_engine_restarts_then_gives_up(self):
         p = self.open()
@@ -455,13 +471,13 @@ class Supervision(Case):
         os.kill(self.engine(), signal.SIGKILL)
         self.closed()
         self.assertIsNone(p.poll(), 'the UI stays open and shows its offline state')
-        self.assertIn('giving up', (self.data / 'fio-engine.log').read_text())
+        self.assertIn('giving up', (self.data / 'whatsblood-engine.log').read_text())
 
     def test_failed_start_reports_and_cleans_up(self):
         self.mode('exit3')
         self.refuse(FAILED, 'The engine stopped with code 3')
         self.closed()
-        self.assertIn('mock failure', (self.data / 'fio-engine.log').read_text())
+        self.assertIn('mock failure', (self.data / 'whatsblood-engine.log').read_text())
 
     def test_exit_before_agent_socket_cleans_up_first_endpoint(self):
         self.mode('exitbound')
@@ -475,15 +491,15 @@ class Supervision(Case):
         self.assertIsNone(p.poll())
 
     def test_supervisor_refuses_to_run_alone(self):
-        tool = self.app / 'Contents/Helpers/fio-supervisor'
-        done = run(tool, self.app / 'Contents/Helpers/fiod', self.data / 'x', self.sock, os.getpid())
+        tool = self.app / 'Contents/Helpers/wblood-supervisor'
+        done = run(tool, self.app / 'Contents/Helpers/wblood-engine', self.data / 'x', self.sock, os.getpid())
         self.assertEqual(done.returncode, USAGE)
 
     def test_incomplete_bundle(self):
         self.app = self.tmp / 'WhatsBlood.app'
         shutil.copytree(BASE / 'build/WhatsBlood.app', self.app)
-        (self.app / 'Contents/MacOS/FioUI').unlink()
-        self.refuse(FAILED, 'MacOS/FioUI is missing')
+        (self.app / 'Contents/MacOS/WhatsBloodUI').unlink()
+        self.refuse(FAILED, 'MacOS/WhatsBloodUI is missing')
         self.assertFalse(self.data.exists())
 
 
@@ -499,8 +515,8 @@ class SingleOwner(Case):
         p = self.open()
         engine = self.engine()
         self.refuse(BUSY, 'already running')
-        self.refuse(BUSY, 'already running', FIO_SOCKET=str(self.tmp / 'other' / 'ipc'))
-        self.refuse(BUSY, 'already running', FIO_DATA_HOME=str(self.tmp / 'other-data'))
+        self.refuse(BUSY, 'already running', WBLOOD_SOCKET=str(self.tmp / 'other' / 'ipc'))
+        self.refuse(BUSY, 'already running', WBLOOD_DATA_HOME=str(self.tmp / 'other-data'))
         self.assertEqual(self.engine(), engine)
         self.quit(p)
 
@@ -542,7 +558,7 @@ class SingleOwner(Case):
         other = self.tmp / 'foreign'
         other.mkdir(mode=0o700)
         shutil.copy(BASE / 'build/seed.sqlite', other / 'db')
-        p = subprocess.Popen([str(BASE / 'build/fiod'), '--db', str(other / 'db'), '--socket', str(self.sock)],
+        p = subprocess.Popen([str(BASE / 'build/wblood-engine'), '--db', str(other / 'db'), '--socket', str(self.sock)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.started.append(p)
         until(self.agent.exists)
@@ -565,11 +581,11 @@ class Paths(Case):
         self.refuse(FAILED, 'symlink')
         self.sock.parent.unlink()
         target = self.tmp / 'target'
-        for name in ('fio.sqlite', 'fio.sqlite-wal', 'fio.lock', 'fio-engine.log'):
+        for name in ('whatsblood.sqlite', 'whatsblood.sqlite-wal', 'whatsblood.lock', 'whatsblood-engine.log'):
             target.write_text('precious')
             self.private(self.data)
             (self.data / name).symlink_to(target)
-            self.refuse(FAILED, 'symlink' if name != 'fio-engine.log' else name)
+            self.refuse(FAILED, 'symlink' if name != 'whatsblood-engine.log' else name)
             self.assertEqual(target.read_text(), 'precious')
             shutil.rmtree(self.data)
 
@@ -577,7 +593,7 @@ class Paths(Case):
         self.private(self.data)
         target = self.tmp / 'target'
         shutil.copy(BASE / 'build/seed.sqlite', target)
-        os.link(target, self.data / 'fio.sqlite')
+        os.link(target, self.data / 'whatsblood.sqlite')
         self.refuse(FAILED, 'not a private file')
         self.data.chmod(0o750)
         self.refuse(FAILED, 'closed to other users')
@@ -587,13 +603,13 @@ class Paths(Case):
         shared = self.tmp / 'shared'
         shared.mkdir()
         shared.chmod(0o777)
-        self.refuse(FAILED, 'can be changed by other users', FIO_DATA_HOME=str(shared / 'data'))
+        self.refuse(FAILED, 'can be changed by other users', WBLOOD_DATA_HOME=str(shared / 'data'))
 
     def test_unknown_files_are_left_unchanged(self):
         self.private(self.data)
-        for name, content, message in (('fio.sqlite', 'letters', 'damaged'), ('fio.sqlite', '', 'damaged'),
-                                       ('fio.sqlite-wal', 'journal', 'remains'), ('fio.lock', 'other app', 'left unchanged'),
-                                       ('fio-engine.log', 'other app', 'left unchanged')):
+        for name, content, message in (('whatsblood.sqlite', 'letters', 'damaged'), ('whatsblood.sqlite', '', 'damaged'),
+                                       ('whatsblood.sqlite-wal', 'journal', 'remains'), ('whatsblood.lock', 'other app', 'left unchanged'),
+                                       ('whatsblood-engine.log', 'other app', 'left unchanged')):
             path = self.data / name
             path.write_text(content)
             path.chmod(0o640)
@@ -615,7 +631,7 @@ class Paths(Case):
                 s.bind(str(path))
         self.quit(self.open())
 
-    def test_busy_socket_without_a_fio_status_reply_is_left_alone(self):
+    def test_busy_socket_without_a_wblood_status_reply_is_left_alone(self):
         self.private(self.sock.parent)
         for path in (self.agent, self.sock):
             with self.subTest(path=path), socket.socket(socket.AF_UNIX) as listener:
@@ -649,21 +665,21 @@ class Paths(Case):
             self.assertTrue(os.path.samestat(before, self.agent.lstat()))
 
     def test_malformed_paths_are_refused(self):
-        for bad in ('relative/ipc', '/tmp/' + 'x' * 100, '/tmp/fio-none/', str(self.tmp / 'a/../ipc')):
-            self.refuse(FAILED, 'WhatsBlood: ', FIO_SOCKET=bad)
-        self.refuse(FAILED, 'plain absolute path', FIO_DATA_HOME='relative')
-        self.refuse(FAILED, 'Cannot open', FIO_DATA_HOME=str(self.tmp / 'none/data'))
+        for bad in ('relative/ipc', '/tmp/' + 'x' * 100, '/tmp/wblood-none/', str(self.tmp / 'a/../ipc')):
+            self.refuse(FAILED, 'WhatsBlood: ', WBLOOD_SOCKET=bad)
+        self.refuse(FAILED, 'plain absolute path', WBLOOD_DATA_HOME='relative')
+        self.refuse(FAILED, 'Cannot open', WBLOOD_DATA_HOME=str(self.tmp / 'none/data'))
 
 
 class Attach(Case):
     def test_opens_the_ui_on_a_running_engine(self):
         host = self.headless()
         engine, before = self.engine(), sorted(p.name for p in self.data.iterdir())
-        record = (self.data / 'fio.lock').read_bytes()
-        p = self.start('--attach', FIO_DATA_HOME=str(self.tmp / 'unused'), FIO_VOICE='/wrong.wav')
+        record = (self.data / 'whatsblood.lock').read_bytes()
+        p = self.start('--attach', WBLOOD_DATA_HOME=str(self.tmp / 'unused'), WBLOOD_VOICE='/wrong.wav')
         until(p.probe.exists)
         r = json.loads(p.probe.read_text())
-        self.assertEqual((r['pid'], r['bundle'], r['argc']), (p.pid, 'local.fio.offline', 1))
+        self.assertEqual((r['pid'], r['bundle'], r['argc']), (p.pid, 'local.whatsblood.offline', 1))
         self.assertEqual((r['socket'], r['voice']),
                          (str(self.sock), str(self.app / 'Contents/Resources/voice.wav')))
         self.assertTrue(r['offline'])
@@ -672,7 +688,7 @@ class Attach(Case):
         p.terminate()
         p.communicate()
         self.assertEqual(self.engine(), engine, 'closing the window must not stop the engine')
-        self.assertEqual((self.data / 'fio.lock').read_bytes(), record)
+        self.assertEqual((self.data / 'whatsblood.lock').read_bytes(), record)
         self.assertEqual(sorted(x.name for x in self.data.iterdir()), before)
         self.quit(host)
 
@@ -699,7 +715,7 @@ class Attach(Case):
         other = self.tmp / 'other'
         other.mkdir(mode=0o700)
         (other / 'ipc').symlink_to(self.sock)
-        self.refuse(NO_ENGINE, 'No engine is answering', '--attach', FIO_SOCKET=str(other / 'ipc'))
+        self.refuse(NO_ENGINE, 'No engine is answering', '--attach', WBLOOD_SOCKET=str(other / 'ipc'))
         self.quit(host)
 
 
@@ -714,7 +730,7 @@ class Once(Case):
         env = self.env(**extra)
         p = subprocess.Popen([str(self.app / 'Contents/MacOS/WhatsBlood'), '--once', *args], env=env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        p.probe = Path(env['FIO_MOCK_REPORT'])
+        p.probe = Path(env['WBLOOD_MOCK_REPORT'])
         self.started.append(p)
         return p
 
@@ -742,7 +758,7 @@ class Once(Case):
 
     def test_cold_command_is_the_cli_itself(self):
         text = 'Friday "works".\n\tÀs 20h?'
-        p = self.once('draft', '--agent', 'two words', '', 'café', FIO_VARIANT='2')
+        p = self.once('draft', '--agent', 'two words', '', 'café', WBLOOD_VARIANT='2')
         out, err = self.finish(p, stdin=text)
         engine, about, args, body = out.split('\n', 3)
         self.assertTrue(json.loads(engine)['agent'])
@@ -750,7 +766,7 @@ class Once(Case):
         self.assertEqual((args, body, err), ('draft|--agent|two words||café|', text, 'mock stderr\n'))
         self.closed()
         self.assertEqual(self.kinds(), ['start', 'stop'])
-        self.assertEqual(bodies(self.data / 'fio.sqlite'), ['seed'])
+        self.assertEqual(bodies(self.data / 'whatsblood.sqlite'), ['seed'])
         self.assertEqual(list(self.sock.parent.iterdir()), [])
 
     def test_exit_codes(self):
@@ -786,10 +802,10 @@ class Once(Case):
     def test_never_mixes_archives(self):
         host = self.headless()
         engine = self.engine()
-        self.error(self.once('status', FIO_DATA_HOME=str(self.tmp / 'other')), BUSY, 'busy', 'already running')
-        self.error(self.once('status', FIO_SOCKET=str(self.tmp / 'other-s/ipc')), BUSY, 'busy', 'another socket')
+        self.error(self.once('status', WBLOOD_DATA_HOME=str(self.tmp / 'other')), BUSY, 'busy', 'already running')
+        self.error(self.once('status', WBLOOD_SOCKET=str(self.tmp / 'other-s/ipc')), BUSY, 'busy', 'another socket')
         self.assertEqual(self.engine(), engine)
-        self.assertFalse((self.tmp / 'other/fio.sqlite').exists())
+        self.assertFalse((self.tmp / 'other/whatsblood.sqlite').exists())
         self.quit(host)
 
     def test_simultaneous_cold_commands_take_turns(self):
@@ -844,7 +860,7 @@ class Once(Case):
     def test_watch_needs_a_session(self):
         self.error(self.once('watch', '--after', '1'), NO_ENGINE, 'session_required', '--headless')
         self.assertEqual(self.kinds(), [])
-        self.assertFalse((self.data / 'fio.sqlite').exists())
+        self.assertFalse((self.data / 'whatsblood.sqlite').exists())
 
     def test_help_needs_no_engine(self):
         for args in ((), ('--help',)):

@@ -11,11 +11,11 @@ priv fn thumb_row(id: u64, body: str, key: str, kind: str) -> WireMessage {
     WireMessage { id, chat: 1, sender: "Marina Costa", body: body.clone(), kind: kind.clone(), ts: 1_798_440_000 + id, mine: false, duration: 0, attachment: key.clone() }
 }
 
-priv fn thumb_reply(mut s: Fio, ticket: Ticket, move result: WireResult) { s.apply(Done { ticket, result: move result }) }
+priv fn thumb_reply(mut s: Inbox, ticket: Ticket, move result: WireResult) { s.apply(Done { ticket, result: move result }) }
 
 /// Chat 1 open on a photo, a voice note with a recording, a plain message and a document.
-priv fn with_files() -> Fio {
-    let s = Fio.new(look_of(1, false))
+priv fn with_files() -> Inbox {
+    let s = Inbox.new(look_of(1, false))
     s.archive_id = "archive"
     thumb_reply(mut s, .Chats, WireResult { ok: true, chats: [thumb_chat(1, "Marina Costa"), thumb_chat(2, "Nora")] })
     let rows: Vec<WireMessage> = [
@@ -32,7 +32,7 @@ priv fn with_files() -> Fio {
 }
 
 /// The file sheet for chat 1 with `title` staged, as `stage_file` leaves it.
-priv fn staged(title: str, ms: u64) -> Fio {
+priv fn staged(title: str, ms: u64) -> Inbox {
     let s = with_files()
     s.set_draft(1, "Volto já")
     s.act(.Menu { name: "attach", chat: 1, id: 0 })
@@ -42,7 +42,7 @@ priv fn staged(title: str, ms: u64) -> Fio {
     s
 }
 
-priv fn attach_jobs(s: Fio) -> Vec<WireRequest> {
+priv fn attach_jobs(s: Inbox) -> Vec<WireRequest> {
     let out: Vec<WireRequest> = []
     for j in s.jobs { if j.request.op == "attach" { out.push(j.request.clone()) } }
     out
@@ -185,7 +185,7 @@ test "the caption has its own editor and the chat's draft is never touched" {
     assert !s.menu.up() && s.media.clip.key.is_empty() && s.draft(1) == "Volto já" && s.editor_for() == 1
 }
 
-priv fn sends_of(s: Fio) -> u64 {
+priv fn sends_of(s: Inbox) -> u64 {
     let n: u64 = 0
     for j in s.jobs { if j.request.op == "send" { n += 1 } }
     n

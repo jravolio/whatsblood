@@ -17,7 +17,7 @@ STAR_CHANGED = 4503599627370499
 FOREVER = 253402300799
 
 MARINA, LISBON, SEALED, TOMAS, HARBOUR, LUKASZ = 1, 2, 3, 6, 9, 12
-TAXI, SLICE, VOICE, LUNCH, NEEDLE = 100000, 99999, 99996, 99977, 39819
+TAXI, SLICE, VOICE, LUNCH, NEEDLE = 100000, 99999, 99996, 99977, 39592
 
 FLAGS = ('pinned', 'archived', 'blocked', 'locked', 'favorite', 'manual')
 NEW_OPS = ('manage', 'stars', 'media', 'create', 'attach', 'directory')

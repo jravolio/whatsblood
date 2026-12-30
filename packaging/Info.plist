@@ -14,11 +14,11 @@
 	<key>CFBundleExecutable</key>
 	<string>WhatsBlood</string>
 	<key>CFBundleIconFile</key>
-	<string>Fio</string>
+	<string>WhatsBlood</string>
 	<key>CFBundleIconName</key>
 	<string>WhatsBlood</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.fio.offline</string>
+	<string>local.whatsblood.offline</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

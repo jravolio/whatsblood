@@ -35,7 +35,7 @@ Add-ons need Python 3.9 or later at `/usr/bin/python3`, even when the add-on use
 
 Only `run` starts an add-on. WhatsBlood never looks for add-ons in the current folder, in a project or in messages. For `check` and `run`, write a folder with a slash, such as `./mine`. A name without one is always an added id.
 
-`add` saves the folder's path in `plugins.json` in the data folder: `FIO_DATA_HOME`, or by default `~/Library/Application Support/Fio Offline` on a Mac and `~/.fio-offline` on Linux. The add-on runs from its own folder, so your edits apply at once. The path is absolute. If you move the folder, or a kit that holds it, `remove` the id and `add` the new folder.
+`add` saves the folder's path in `plugins.json` in the data folder: `WBLOOD_DATA_HOME`, or by default `~/Library/Application Support/WhatsBlood Offline` on a Mac and `~/.whatsblood-offline` on Linux. The add-on runs from its own folder, so your edits apply at once. The path is absolute. If you move the folder, or a kit that holds it, `remove` the id and `add` the new folder.
 
 ## Allow access
 
@@ -183,7 +183,7 @@ A call can be refused with `not_granted`, `out_of_scope`, `unknown_method`, `bad
 
 For `propose`, read the chat first and pass its `revision`. `stale` means someone wrote since: read again and reconsider the reply. Never just retry with a higher revision. `key` names the proposal. Repeating the same proposal under the same key saves it once, and `key_conflict` means the key already belongs to a different one. WhatsBlood shows the add-on's name and id beside the proposal, and the add-on cannot change them. One run can make 1,000 calls and propose 20 replies.
 
-The add-on gets `PATH`, the home, user, language, time zone and temporary folder variables, and `WBLOOD_PLUGIN_API`. Other variables are removed, including `FIO_SOCKET`, so an API key must come from a file the add-on reads itself. `PYTHONPATH` points to the Python helper.
+The add-on gets `PATH`, the home, user, language, time zone and temporary folder variables, and `WBLOOD_PLUGIN_API`. Other variables are removed, including `WBLOOD_SOCKET`, so an API key must come from a file the add-on reads itself. `PYTHONPATH` points to the Python helper.
 
 This whole add-on is a shell script. It asks for three chats and returns the reply.
 

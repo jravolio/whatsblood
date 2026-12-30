@@ -13,7 +13,7 @@ from headless import closed
 
 APP = 'WhatsBlood.app'
 IMAGE = 'WhatsBlood.dmg'
-ICON = ROOT / 'packaging/icon/Fio.icns'
+ICON = ROOT / 'packaging/icon/WhatsBlood.icns'
 WINDOW = ((180, 140), (600, 360))
 LOCATIONS = {APP: (154, 166), 'Applications': (446, 166)}
 ICON_SIZE = 120
@@ -96,7 +96,7 @@ def verify_image(image, work):
     assert notice.read_bytes() == (ROOT / 'LICENSE').read_bytes()
     with isolated(launch=False) as app:
         app.client = (installed / 'Contents/MacOS/WhatsBlood', '--once')
-        app.env.pop('FIO_VOICE', None)
+        app.env.pop('WBLOOD_VOICE', None)
         status = app.cli('status')
         assert status['synthetic'] and status['messages'] == 100_000 and status['chats'] == 64
         assert status['seq'] == 0

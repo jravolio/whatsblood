@@ -4,8 +4,8 @@ The Blood engine is the sole database writer. The desktop and the CLI talk to di
 
 | Endpoint | Allowed operations |
 |---|---|
-| `$FIO_SOCKET.agent` | `status`, `chats`, `messages`, `search`, `changes`, `draft`, `proposal`, `pinnedMessages`, `starredMessages`, `sharedMedia`, `voice` |
-| `$FIO_SOCKET` | All agent operations plus `drafts`, `approve`, `dismiss`, `send`, `read`, `incoming`, `resume`, `compose`, `remember`, `directory`, `create`, `manage`, `attach`, `stars`, `media`, `pins`, `createPoll`, `createEvent`, `previewAll`, `manageAll` |
+| `$WBLOOD_SOCKET.agent` | `status`, `chats`, `messages`, `search`, `changes`, `draft`, `proposal`, `pinnedMessages`, `starredMessages`, `sharedMedia`, `voice` |
+| `$WBLOOD_SOCKET` | All agent operations plus `drafts`, `approve`, `dismiss`, `send`, `read`, `incoming`, `resume`, `compose`, `remember`, `directory`, `create`, `manage`, `attach`, `stars`, `media`, `pins`, `createPoll`, `createEvent`, `previewAll`, `manageAll` |
 
 The listener determines the client's capabilities. No flag changes the role. The CLI has no send path. A process with unrestricted access as the same local user can open the desktop socket or the database directly. This split is useful for trusted tools only. Use separate OS identities or a broker before attaching untrusted agents or using real data.
 

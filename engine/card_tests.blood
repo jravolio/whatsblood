@@ -1,5 +1,5 @@
 /// Polls and events: messages that hold more than their text.
-namespace fiod
+namespace engine
 
 /// A request to make a poll in chat 1 at `revision`, with `options` as JSON.
 fn poll(revision: u64, options: str) -> str {
@@ -8,7 +8,7 @@ fn poll(revision: u64, options: str) -> str {
 
 test "a poll is one message, and the user's vote is the only one" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -53,7 +53,7 @@ test "a poll is one message, and the user's vote is the only one" {
 
 test "a poll or event that says too little or too much is refused" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -81,7 +81,7 @@ test "a poll or event that says too little or too much is refused" {
 
 test "an event takes one response until it is cancelled" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -115,7 +115,7 @@ test "an event takes one response until it is cancelled" {
 
 test "a poll or event is made once, whatever was done to it since" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -143,7 +143,7 @@ test "a poll or event is made once, whatever was done to it since" {
 
 test "agents and closed chats get no say in polls and events" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -167,7 +167,7 @@ test "agents and closed chats get no say in polls and events" {
         assert act(s, "vote", 1, 6, ",\"id\":8,\"choices\":[0]") == refused("not_found")
         // Neither half of one is left behind when saving the other fails.
         let before = ask(s, .App, r#"{"op":"messages","chat":1}"#)
-        poke(path, "CREATE TRIGGER broken BEFORE INSERT ON fiod_cards BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        poke(path, "CREATE TRIGGER broken BEFORE INSERT ON wblood_cards BEGIN SELECT RAISE(ABORT, 'no'); END")?
         assert own(s, line.replace("0123", "bbbb").replace("\"revision\":1", "\"revision\":6")) == refused("storage")
         assert ask(s, .App, r#"{"op":"messages","chat":1}"#) == before
         s.close()
@@ -176,7 +176,7 @@ test "agents and closed chats get no say in polls and events" {
 
 test "a retry after a deletion or the start time brings nothing back" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?

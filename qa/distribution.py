@@ -18,7 +18,7 @@ import kit_files  # noqa: E402
 
 KIT = 'WhatsBlood for Mac'
 NAME = 'WhatsBlood-macOS-arm64.zip'
-TOP = ('wblood', 'fio', 'LICENSE')
+TOP = ('wblood', 'LICENSE')
 
 
 def run(cmd, **kwargs):
@@ -37,9 +37,6 @@ def verify_kit(path):
             return json.loads(data.stdout)
         assert '--once' in run([client,'--help'],env=app.env,text=True,capture_output=True).stdout
         initial=cli('status')
-        previous = run([path/'fio','--once','status'], env=app.env, cwd=app.home,
-                       text=True, capture_output=True)
-        assert json.loads(previous.stdout) == initial
         assert initial['synthetic'] and initial['messages']==100000 and initial['seq']==0
         directory=cli('chats','--all')
         assert len(directory['chats'])==64 and not directory['has_more']
@@ -50,9 +47,9 @@ def verify_kit(path):
         wait_until(lambda:closed(app))
         for theme in ('light','dark'):
             png=ART/('kit-'+theme+'.png')
-            env=dict(app.env,FIO_SNAPSHOT=str(png),FIO_SCENE='inbox',FIO_SIZE='1180x760',
-                     FIO_LANGUAGE='pt',FIO_THEME=theme)
-            env.pop('FIO_VOICE')
+            env=dict(app.env,WBLOOD_SNAPSHOT=str(png),WBLOOD_SCENE='inbox',WBLOOD_SIZE='1180x760',
+                     WBLOOD_LANGUAGE='pt',WBLOOD_THEME=theme)
+            env.pop('WBLOOD_VOICE')
             invoke(bundle/'Contents/MacOS/WhatsBlood',env)
             verify_png(png,'1180x760')
             wait_until(lambda:closed(app))

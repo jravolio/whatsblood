@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Builds the synthetic Fio archive and its spoken voice note. See fixtures/README.md."""
+"""Builds the synthetic WhatsBlood archive and its spoken voice note. See fixtures/README.md."""
 
 import argparse
 import hashlib
@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from chats import CHATS, MARKERS, VOICE_TRANSCRIPT
 from scenes import CLOSERS, POOLS, SCENES
 
-SEED = "fio-fixtures-1"
+SEED = "wblood-fixtures-1"
 TOTAL_MESSAGES = 100000
 VOICE_NAME = "Samantha"
 VOICE_SECONDS = 23
@@ -409,7 +409,7 @@ def render_voice(path):
 
     say exits 0 and uses the default voice when the requested one is missing, hence the lookup.
     """
-    with tempfile.TemporaryDirectory(prefix="fio-voice-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="wblood-voice-") as scratch:
         spoken, converted = os.path.join(scratch, "note.aiff"), os.path.join(scratch, "note.wav")
         installed = run_tool(["/usr/bin/say", "-v", "?"])
         if not re.search(r"^%s\b" % re.escape(VOICE_NAME), installed, re.MULTILINE):

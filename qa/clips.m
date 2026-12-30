@@ -142,24 +142,24 @@ static uint64_t pick_from(NSString *folder, NSString *path, BOOL photos) {
     memset(key_out, 0, sizeof key_out);
     memset(title_out, 0, sizeof title_out);
     picked = path ? [NSURL fileURLWithPath:path] : nil;
-    return fio_ui_clip_pick(BYTES(folder), photos, key_out, KEY_LEN, title_out, sizeof title_out);
+    return wblood_ui_clip_pick(BYTES(folder), photos, key_out, KEY_LEN, title_out, sizeof title_out);
 }
 static uint64_t pick(NSString *path) { return pick_from(home, path, NO); }
-static uint64_t show(NSString *key) { return fio_ui_clip_show(BYTES(home), BYTES(key), BYTES(@"Title")); }
-static uint64_t discard(NSString *key) { return fio_ui_clip_discard(BYTES(home), BYTES(key)); }
+static uint64_t show(NSString *key) { return wblood_ui_clip_show(BYTES(home), BYTES(key), BYTES(@"Title")); }
+static uint64_t discard(NSString *key) { return wblood_ui_clip_discard(BYTES(home), BYTES(key)); }
 static NSString *path_for(NSString *key) {
     uint8_t out[1024];
-    size_t n = fio_ui_clip_path(BYTES(home), BYTES(key), out, sizeof out);
+    size_t n = wblood_ui_clip_path(BYTES(home), BYTES(key), out, sizeof out);
     return [[NSString alloc] initWithBytes:out length:n encoding:NSUTF8StringEncoding];
 }
 static uint64_t export_as(NSString *key, NSString *title, NSString *path) {
     target = path ? [NSURL fileURLWithPath:path] : nil;
-    return fio_ui_clip_export(BYTES(home), BYTES(key), BYTES(title));
+    return wblood_ui_clip_export(BYTES(home), BYTES(key), BYTES(title));
 }
 static uint64_t stop(uint64_t *ms) {
     memset(key_out, 0, sizeof key_out);
     memset(title_out, 0, sizeof title_out);
-    return fio_ui_voice_stop(key_out, KEY_LEN, title_out, sizeof title_out, ms, 1);
+    return wblood_ui_voice_stop(key_out, KEY_LEN, title_out, sizeof title_out, ms, 1);
 }
 
 // Four equal stretches of a tone, each as loud as `levels` says. The file is complete once `file` is gone.
@@ -244,11 +244,11 @@ static void write_video(NSString *path) {
 }
 
 static void test_hidden(void) {
-    REQUIRE(pick_from(@"", nil, NO) == CLIP_UNAVAILABLE && fio_ui_face_pick(BYTES(home)) == CLIP_UNAVAILABLE);
+    REQUIRE(pick_from(@"", nil, NO) == CLIP_UNAVAILABLE && wblood_ui_face_pick(BYTES(home)) == CLIP_UNAVAILABLE);
     REQUIRE(show(@"") == CLIP_UNAVAILABLE && export_as(@"", @"", nil) == CLIP_UNAVAILABLE);
-    REQUIRE(fio_ui_clip_paste(BYTES(home), BYTES(@"board"), BYTES(@"Pasted"), key_out, KEY_LEN, title_out, sizeof title_out) == CLIP_UNAVAILABLE);
-    REQUIRE(fio_ui_mic_access() == 3 && fio_ui_voice_start(BYTES(home)) == CLIP_UNAVAILABLE);
-    fio_ui_mic_ask();
+    REQUIRE(wblood_ui_clip_paste(BYTES(home), BYTES(@"board"), BYTES(@"Pasted"), key_out, KEY_LEN, title_out, sizeof title_out) == CLIP_UNAVAILABLE);
+    REQUIRE(wblood_ui_mic_access() == 3 && wblood_ui_voice_start(BYTES(home)) == CLIP_UNAVAILABLE);
+    wblood_ui_mic_ask();
     REQUIRE(panels == 0 && asks == 0 && shown == 0);
     // An empty home is the person's real archive, which a hidden run may not touch.
     REQUIRE(open_store(BYTES(@"")) == -1);
@@ -259,7 +259,7 @@ static void test_sweep(void) {
     NSString *hex = [@"" stringByPaddingToLength:32 withString:@"ab" startingAtIndex:0];
     NSString *old = [NSString stringWithFormat:@".%@.m4a", hex], *kept = [hex stringByAppendingString:@".m4a"], *fresh = [NSString stringWithFormat:@".%@.pdf", hex];
     for (NSString *name in @[ old, kept, fresh, @".notes", @".face.rgba" ]) [NSData.data writeToFile:in_clips(name) atomically:NO];
-    for (NSString *name in @[ old, kept, @".notes", @".face.rgba" ]) // Fio 0.2 used the last name for a face draft.
+    for (NSString *name in @[ old, kept, @".notes", @".face.rgba" ]) // WhatsBlood 0.2 used the last name for a face draft.
         REQUIRE([files setAttributes:@{ NSFileModificationDate : [NSDate dateWithTimeIntervalSinceNow:-2 * 86400] } ofItemAtPath:in_clips(name) error:NULL]);
     close(open_store(BYTES(home)));
     REQUIRE([[NSSet setWithArray:stored()] isEqualToSet:[NSSet setWithArray:@[ kept, fresh, @".notes" ]]]);
@@ -269,7 +269,7 @@ static void test_sweep(void) {
 static void test_store(void) {
     NSString *file = fixture(@"plain.txt", bytes_of(@"hello"));
     REQUIRE(pick_from(@"relative", file, NO) == CLIP_STORAGE && pick_from(in_root(@"none"), file, NO) == CLIP_STORAGE);
-    REQUIRE(fio_ui_clip_pick((const uint8_t *)"/tmp\0x", 6, 0, key_out, KEY_LEN, title_out, sizeof title_out) == CLIP_STORAGE);
+    REQUIRE(wblood_ui_clip_pick((const uint8_t *)"/tmp\0x", 6, 0, key_out, KEY_LEN, title_out, sizeof title_out) == CLIP_STORAGE);
     REQUIRE([files createSymbolicLinkAtPath:in_root(@"link") withDestinationPath:home error:NULL]);
     REQUIRE(pick_from(in_root(@"link"), file, NO) == CLIP_STORAGE);
     chmod(home.fileSystemRepresentation, 0777);
@@ -292,7 +292,7 @@ static void test_pick(void) {
     NSString *source = fixture(@"Re\u0301sume\u0301 \u202Efdp.exe\n.PDF", data);
     chmod(source.fileSystemRepresentation, 0755);
     REQUIRE(setxattr(source.fileSystemRepresentation, "com.apple.quarantine", "0081;0;Test;", 12, 0, 0) == 0);
-    REQUIRE(setxattr(source.fileSystemRepresentation, "local.fio.private", "x", 1, 0, 0) == 0);
+    REQUIRE(setxattr(source.fileSystemRepresentation, "local.whatsblood.private", "x", 1, 0, 0) == 0);
     REQUIRE(pick(source) == CLIP_OK);
     REQUIRE(is_key(key_out, KEY_LEN) && [title_now() isEqualToString:@"📎 Résumé fdp.exe.PDF"]);
     NSString *made = in_clips([key_now() stringByAppendingString:@".pdf"]);
@@ -300,7 +300,7 @@ static void test_pick(void) {
     REQUIRE([stored() isEqualToArray:@[ made.lastPathComponent ]] && [[NSData dataWithContentsOfFile:made] isEqualToData:data]);
     REQUIRE(lstat(made.fileSystemRepresentation, &st) == 0 && (st.st_mode & 07777) == 0600);
     REQUIRE(getxattr(made.fileSystemRepresentation, "com.apple.quarantine", NULL, 0, 0, 0) > 0);
-    REQUIRE(getxattr(made.fileSystemRepresentation, "local.fio.private", NULL, 0, 0, 0) < 0);
+    REQUIRE(getxattr(made.fileSystemRepresentation, "local.whatsblood.private", NULL, 0, 0, 0) < 0);
     REQUIRE([path_for(key_now()) isEqualToString:made]);
     REQUIRE([[NSData dataWithContentsOfFile:source] isEqualToData:data]);
     REQUIRE(discard(key_now()) && stored().count == 0 && !discard(key_now()) && [files fileExistsAtPath:source]);
@@ -341,7 +341,7 @@ static NSPasteboard *board_of(NSArray<id<NSPasteboardWriting>> *objects, NSData 
 static uint64_t paste_named(NSString *board, NSString *name) {
     memset(key_out, 0, sizeof key_out);
     memset(title_out, 0, sizeof title_out);
-    return fio_ui_clip_paste(BYTES(home), BYTES(board), BYTES(name), key_out, KEY_LEN, title_out, sizeof title_out);
+    return wblood_ui_clip_paste(BYTES(home), BYTES(board), BYTES(name), key_out, KEY_LEN, title_out, sizeof title_out);
 }
 
 static uint64_t paste(NSPasteboard *pb, NSString *name) {
@@ -402,10 +402,10 @@ static void test_paste(void) {
 static void test_keys(void) {
     REQUIRE(pick(fixture(@"plain.txt", bytes_of(@"hello"))) == CLIP_OK);
     NSString *key = key_now(), *file = in_clips([key stringByAppendingString:@".txt"]);
-    NSString *outside = in_root(@"home/fio.sqlite");
+    NSString *outside = in_root(@"home/whatsblood.sqlite");
     [bytes_of(@"archive") writeToFile:outside atomically:NO];
     [NSData.data writeToFile:in_clips(@"notes.txt") atomically:NO];
-    for (NSString *bad in @[ @"", @"..", @"../fio.sqlite", @"notes", key.uppercaseString, [key substringToIndex:31], [key stringByAppendingString:@"a"],
+    for (NSString *bad in @[ @"", @"..", @"../whatsblood.sqlite", @"notes", key.uppercaseString, [key substringToIndex:31], [key stringByAppendingString:@"a"],
                              [key stringByAppendingString:@".txt"], [@"/" stringByAppendingString:[key substringFromIndex:1]],
                              [@"" stringByPaddingToLength:32 withString:@"*" startingAtIndex:0], [@"" stringByPaddingToLength:32 withString:@"0" startingAtIndex:0] ]) {
         REQUIRE(!discard(bad) && path_for(bad).length == 0 && show(bad) == CLIP_MISSING && export_as(bad, @"x", in_root(@"out")) == CLIP_MISSING);
@@ -433,10 +433,10 @@ static void test_export(void) {
     NSString *key = key_now();
     REQUIRE(export_as(key, title_now(), nil) == CLIP_CANCELLED && [suggested isEqualToString:@"Budget.csv"]);
     REQUIRE(!suggestedFolder);
-    fio_ui_media_options(1,0);
+    wblood_ui_media_options(1,0);
     REQUIRE(export_as(key, title_now(), nil)==CLIP_CANCELLED && suggestedFolder);
     REQUIRE([suggestedFolder isEqual:[[files URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask] firstObject]]);
-    fio_ui_media_options(0,0);
+    wblood_ui_media_options(0,0);
     REQUIRE(export_as(key, title_now(), out) == CLIP_OK && [[NSData dataWithContentsOfFile:out] isEqualToData:data]);
     REQUIRE(getxattr(out.fileSystemRepresentation, "com.apple.quarantine", NULL, 0, 0, 0) > 0);
     REQUIRE(export_as(key, @"x", in_root(@"none/Copy.csv")) == CLIP_STORAGE && path_for(key).length > 0);
@@ -449,49 +449,49 @@ static void test_export(void) {
 static void test_voice(void) {
     uint64_t take[3], ms = 0;
     access_now = AVAuthorizationStatusDenied;
-    REQUIRE(fio_ui_mic_access() == 2 && fio_ui_voice_start(BYTES(home)) == CLIP_MICROPHONE);
-    fio_ui_mic_ask();
+    REQUIRE(wblood_ui_mic_access() == 2 && wblood_ui_voice_start(BYTES(home)) == CLIP_MICROPHONE);
+    wblood_ui_mic_ask();
     REQUIRE(asks == 0);
     access_now = AVAuthorizationStatusNotDetermined;
-    REQUIRE(fio_ui_mic_access() == 0 && fio_ui_voice_start(BYTES(home)) == CLIP_MICROPHONE && asks == 0);
-    fio_ui_mic_ask();
-    fio_ui_mic_ask();
+    REQUIRE(wblood_ui_mic_access() == 0 && wblood_ui_voice_start(BYTES(home)) == CLIP_MICROPHONE && asks == 0);
+    wblood_ui_mic_ask();
+    wblood_ui_mic_ask();
     REQUIRE(asks == 1);
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-    fio_ui_mic_ask();
+    wblood_ui_mic_ask();
     REQUIRE(asks == 2);
 
     access_now = AVAuthorizationStatusAuthorized;
     REQUIRE(stop(&ms) == CLIP_MISSING);
     take_seconds = 2.4;
-    REQUIRE(fio_ui_voice_start(BYTES(home)) == CLIP_OK && fio_ui_voice_start(BYTES(home)) == CLIP_BUSY);
+    REQUIRE(wblood_ui_voice_start(BYTES(home)) == CLIP_OK && wblood_ui_voice_start(BYTES(home)) == CLIP_BUSY);
     REQUIRE(stored().count == 1 && [stored().firstObject hasPrefix:@"."]);
-    fio_ui_voice_take(take, 3);
+    wblood_ui_voice_take(take, 3);
     REQUIRE(take[0] == 1 && take[1] == 2400 && take[2] == 500);
     REQUIRE(stop(&ms) == CLIP_OK && ms > 2300 && ms < 2600 && [title_now() isEqualToString:@"🎙 0:02"]);
     NSString *path = path_for(key_now());
     struct stat st;
     REQUIRE([path hasSuffix:@".m4a"] && stat(path.fileSystemRepresentation, &st) == 0 && (st.st_mode & 07777) == 0600 && stored().count == 1);
     REQUIRE([[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path] error:NULL].duration > 2.3);
-    fio_ui_voice_take(take, 3);
+    wblood_ui_voice_take(take, 3);
     REQUIRE(!take[0] && !take[1] && !take[2]);
-    fio_ui_voice_cancel(); // Nothing is in progress, so the finished take stays.
+    wblood_ui_voice_cancel(); // Nothing is in progress, so the finished take stays.
     REQUIRE(path_for(key_now()).length > 0 && discard(key_now()));
 
     take_seconds = 0.5;
-    REQUIRE(fio_ui_voice_start(BYTES(home)) == CLIP_OK && stop(&ms) == CLIP_SHORT && ms == 0 && !key_out[0] && stored().count == 0);
+    REQUIRE(wblood_ui_voice_start(BYTES(home)) == CLIP_OK && stop(&ms) == CLIP_SHORT && ms == 0 && !key_out[0] && stored().count == 0);
     take_seconds = 3;
-    REQUIRE(fio_ui_voice_start(BYTES(home)) == CLIP_OK);
-    fio_ui_voice_cancel();
+    REQUIRE(wblood_ui_voice_start(BYTES(home)) == CLIP_OK);
+    wblood_ui_voice_cancel();
     REQUIRE(stored().count == 0);
     // The time limit ends a take without a stop. It keeps its length and can still be saved.
-    REQUIRE(fio_ui_voice_start(BYTES(home)) == CLIP_OK);
-    fio_ui_voice_take(take, 3);
+    REQUIRE(wblood_ui_voice_start(BYTES(home)) == CLIP_OK);
+    wblood_ui_voice_take(take, 3);
     [(FakeRecorder *)g_take stop];
-    fio_ui_voice_take(take, 3);
+    wblood_ui_voice_take(take, 3);
     REQUIRE(!take[0] && take[1] == 3000 && stop(&ms) == CLIP_OK && discard(key_now()));
     recorder_works = NO;
-    REQUIRE(fio_ui_voice_start(BYTES(home)) == CLIP_MICROPHONE && stored().count == 0 && !g_take);
+    REQUIRE(wblood_ui_voice_start(BYTES(home)) == CLIP_MICROPHONE && stored().count == 0 && !g_take);
     recorder_works = YES;
 }
 
@@ -500,7 +500,7 @@ static NSString *steps(NSString *name, double seconds, const float levels[4]) {
     REQUIRE(pick(in_root(name)) == CLIP_OK);
     return key_now();
 }
-static void ask_wave(NSString *key) { fio_ui_wave_request(BYTES(home), BYTES(key)); }
+static void ask_wave(NSString *key) { wblood_ui_wave_request(BYTES(home), BYTES(key)); }
 static BOOL wave_working(void) {
     os_unfair_lock_lock(&g_wave_lock);
     BOOL working = g_wave_working;
@@ -520,10 +520,10 @@ static void hold_wave(NSString *key, int read) {
 }
 static BOOL wave_is(const float levels[4]) {
     float bars[WAVE_BARS];
-    if (fio_ui_wave_take(bars, WAVE_BARS) != WAVE_BARS) return NO;
+    if (wblood_ui_wave_take(bars, WAVE_BARS) != WAVE_BARS) return NO;
     // A bar beside a step also holds a little of the other side.
     for (int i = 0; i < WAVE_BARS; i++) if (i % 13 && i % 13 != 12 && fabsf(bars[i] - levels[i / 13]) > 0.02f) return NO;
-    return *bars >= 0 && fio_ui_wave_take(bars, WAVE_BARS) == 0;
+    return *bars >= 0 && wblood_ui_wave_take(bars, WAVE_BARS) == 0;
 }
 
 static void test_wave(void) {
@@ -531,11 +531,11 @@ static void test_wave(void) {
     const float rising[4] = { 0.1f, 0.2f, 0, 0.4f }, falling[4] = { 0.6f, 0.3f, 0.15f, 0 }, silent[4] = { 0 };
     const float rising_shares[4] = { 0.25f, 0.5f, 0, 1 }, falling_shares[4] = { 1, 0.5f, 0.25f, 0 };
     NSString *up = steps(@"up.m4a", 8, rising), *down = steps(@"down.m4a", 1.2, falling), *quiet = steps(@"quiet.m4a", 1, silent);
-    REQUIRE(fio_ui_wave_take(bars, WAVE_BARS) == 0);
+    REQUIRE(wblood_ui_wave_take(bars, WAVE_BARS) == 0);
     main_opens = 0;
     ask_wave(up);
     wave_settles();
-    REQUIRE(fio_ui_wave_take(bars, WAVE_BARS - 1) == 0 && wave_is(rising_shares));
+    REQUIRE(wblood_ui_wave_take(bars, WAVE_BARS - 1) == 0 && wave_is(rising_shares));
     ask_wave(down);
     wave_settles();
     REQUIRE(wave_is(falling_shares));
@@ -555,22 +555,22 @@ static void test_wave(void) {
         wave_settles();
         ask_wave(key);
         wave_settles();
-        REQUIRE(fio_ui_wave_take(bars, WAVE_BARS) == 0);
+        REQUIRE(wblood_ui_wave_take(bars, WAVE_BARS) == 0);
     }
 
     // An empty key drops a finished result, and stops one in progress at its next read.
     ask_wave(up);
     wave_settles();
     ask_wave(@"");
-    REQUIRE(fio_ui_wave_take(bars, WAVE_BARS) == 0);
+    REQUIRE(wblood_ui_wave_take(bars, WAVE_BARS) == 0);
     for (int i = 0; i < WAVE_BARS; i++) REQUIRE(g_wave[i] == 0);
     for (int read = 1; read <= WAVE_BARS; read += WAVE_BARS - 1) { // `up` takes one read a bar, so also in the last one.
         hold_wave(up, read);
-        REQUIRE(fio_ui_wave_take(bars, WAVE_BARS) == 0);
+        REQUIRE(wblood_ui_wave_take(bars, WAVE_BARS) == 0);
         ask_wave(@"");
         wave_hold = 0;
         wave_settles();
-        REQUIRE(wave_reads == read && fio_ui_wave_take(bars, WAVE_BARS) == 0);
+        REQUIRE(wave_reads == read && wblood_ui_wave_take(bars, WAVE_BARS) == 0);
     }
 
     // Many requests at once: only the one in progress and the last one ever open a file.
@@ -606,18 +606,18 @@ static NSString *stored_key(NSString *name, NSData *data) {
     return key_now();
 }
 
-static uint64_t ask_thumb(NSString *key) { return fio_ui_thumb_request(BYTES(home), BYTES(key), 480); }
+static uint64_t ask_thumb(NSString *key) { return wblood_ui_thumb_request(BYTES(home), BYTES(key), 480); }
 
 static BOOL thumb_waits(void) {
-    for (int i = 0; i < 2000 && !fio_ui_thumb_ready(); i++) usleep(5000);
-    return fio_ui_thumb_ready() > 0;
+    for (int i = 0; i < 2000 && !wblood_ui_thumb_ready(); i++) usleep(5000);
+    return wblood_ui_thumb_ready() > 0;
 }
 
 // Takes the one finished thumbnail, which has to be `key`'s.
 static uint64_t take_thumb(NSString *key, uint64_t info[6], NSMutableData *rgba) {
     uint8_t got[KEY_LEN];
     REQUIRE(thumb_waits());
-    uint64_t n = fio_ui_thumb_take(got, KEY_LEN, info, 6, rgba.mutableBytes, rgba.length);
+    uint64_t n = wblood_ui_thumb_take(got, KEY_LEN, info, 6, rgba.mutableBytes, rgba.length);
     REQUIRE(n != UINT64_MAX && memcmp(got, key.UTF8String, KEY_LEN) == 0);
     return n;
 }
@@ -628,7 +628,7 @@ static void test_thumbs(void) {
     uint64_t info[6];
     uint8_t got[KEY_LEN];
     NSUInteger files = stored().count;
-    REQUIRE(fio_ui_thumb_ready() == 0 && fio_ui_thumb_take(got, KEY_LEN, info, 6, rgba.mutableBytes, rgba.length) == UINT64_MAX);
+    REQUIRE(wblood_ui_thumb_ready() == 0 && wblood_ui_thumb_take(got, KEY_LEN, info, 6, rgba.mutableBytes, rgba.length) == UINT64_MAX);
 
     // A large photo is made small off the main thread, upright, with its own colours and proportions.
     NSString *wide = stored_key(@"wide.png", picture(1800, 900));
@@ -639,7 +639,7 @@ static void test_thumbs(void) {
     REQUIRE(px[479 * 4 + 2] > 200 && px[479 * 4] < 40);
     // Asking twice made one.
     usleep(100000);
-    REQUIRE(fio_ui_thumb_ready() == 0);
+    REQUIRE(wblood_ui_thumb_ready() == 0);
 
     // A small one is never made larger.
     NSString *small = stored_key(@"small.jpg", picture(90, 60));
@@ -669,12 +669,12 @@ static void test_thumbs(void) {
     REQUIRE(ask_thumb(broken) == 1 && take_thumb(broken, info, rgba) == 0 && info[0] == THUMB_PLAIN && info[1] == THUMB_KIND_PHOTO && !info[2]);
     NSString *gone = @"0123456789abcdef0123456789abcdef";
     REQUIRE(ask_thumb(gone) == 1 && take_thumb(gone, info, rgba) == 0 && info[0] == THUMB_MISSING);
-    REQUIRE(fio_ui_thumb_request(BYTES(home), BYTES(@"../clips"), 480) == 0);
-    REQUIRE(fio_ui_thumb_request(BYTES(home), BYTES(wide), 4096) == 0 && fio_ui_thumb_request(BYTES(home), BYTES(wide), 8) == 0);
+    REQUIRE(wblood_ui_thumb_request(BYTES(home), BYTES(@"../clips"), 480) == 0);
+    REQUIRE(wblood_ui_thumb_request(BYTES(home), BYTES(wide), 4096) == 0 && wblood_ui_thumb_request(BYTES(home), BYTES(wide), 8) == 0);
 
     // Pixels that don't fit the buffer are never written past it.
     REQUIRE(ask_thumb(wide) == 1 && thumb_waits());
-    REQUIRE(fio_ui_thumb_take(got, KEY_LEN, info, 6, rgba.mutableBytes, 1024) == 0 && info[0] == THUMB_PLAIN && info[2] == 0);
+    REQUIRE(wblood_ui_thumb_take(got, KEY_LEN, info, 6, rgba.mutableBytes, 1024) == 0 && info[0] == THUMB_PLAIN && info[2] == 0);
 
     // Only six wait at once, finished or not, until one is taken.
     NSMutableArray<NSString *> *many = [NSMutableArray array];
@@ -686,9 +686,9 @@ static void test_thumbs(void) {
 
     // Forgetting drops what waits and what is still being made.
     for (int i = 0; i < 3; i++) REQUIRE(ask_thumb(many[i]) == 1);
-    fio_ui_thumb_forget();
+    wblood_ui_thumb_forget();
     usleep(300000);
-    REQUIRE(fio_ui_thumb_ready() == 0 && fio_ui_thumb_take(got, KEY_LEN, info, 6, rgba.mutableBytes, rgba.length) == UINT64_MAX);
+    REQUIRE(wblood_ui_thumb_ready() == 0 && wblood_ui_thumb_take(got, KEY_LEN, info, 6, rgba.mutableBytes, rgba.length) == UINT64_MAX);
     for (int i = 0; i < 6; i++) REQUIRE(ask_thumb(many[i]) == 1);
     for (int i = 0; i < 6; i++) REQUIRE(take_thumb(many[i], info, rgba) > 0);
 
@@ -702,7 +702,7 @@ static void test_thumbs(void) {
 static uint64_t pause_take(uint64_t *ms) {
     memset(key_out, 0, sizeof key_out);
     memset(title_out, 0, sizeof title_out);
-    return fio_ui_take_pause(key_out, KEY_LEN, title_out, sizeof title_out, ms, 1);
+    return wblood_ui_take_pause(key_out, KEY_LEN, title_out, sizeof title_out, ms, 1);
 }
 // Asks again until the stretches are joined, as the app does once a turn.
 static uint64_t joined(uint64_t (*ask)(uint64_t *), uint64_t *ms) {
@@ -714,15 +714,15 @@ static uint64_t joined(uint64_t (*ask)(uint64_t *), uint64_t *ms) {
 static void start_speech(uint32_t frames) {
     speech_at = 0;
     speech_frames = frames;
-    REQUIRE(fio_ui_voice_start(BYTES(home)) == CLIP_OK && take_limit == 900);
+    REQUIRE(wblood_ui_voice_start(BYTES(home)) == CLIP_OK && take_limit == 900);
 }
 static void resume_speech(uint32_t frames) {
     speech_frames = frames;
-    REQUIRE(fio_ui_take_resume() == CLIP_OK);
+    REQUIRE(wblood_ui_take_resume() == CLIP_OK);
 }
 static BOOL take_is(uint64_t recording, uint64_t ms, uint64_t paused) {
     uint64_t take[4];
-    fio_ui_voice_take(take, 4);
+    wblood_ui_voice_take(take, 4);
     return take[0] == recording && take[1] == ms && take[2] == (recording ? 500 : 0) && take[3] == paused;
 }
 static NSString *g_take_path(void) { return in_clips([NSString stringWithFormat:@".%s.m4a", g_take_key]); }
@@ -751,7 +751,7 @@ static void test_pause(void) {
     uint64_t ms = 0;
     access_now = AVAuthorizationStatusAuthorized;
     take_seconds = 0.25;
-    REQUIRE(pause_take(&ms) == CLIP_MISSING && fio_ui_take_resume() == CLIP_MISSING && take_is(0, 0, 0));
+    REQUIRE(pause_take(&ms) == CLIP_MISSING && wblood_ui_take_resume() == CLIP_MISSING && take_is(0, 0, 0));
 
     // The only stretch is the draft, as recorded. Only this window can find it.
     start_speech(66150);
@@ -759,7 +759,7 @@ static void test_pause(void) {
     NSString *first = key_now(), *raw = path_for(first);
     NSData *recorded = file_of(first);
     REQUIRE([raw isEqualToString:in_clips([NSString stringWithFormat:@".%@.m4a", first])] && stored().count == 1 && is_speech(first, 66150));
-    REQUIRE(fio_ui_voice_start(BYTES(home)) == CLIP_BUSY && pause_take(&ms) == CLIP_OK && [key_now() isEqualToString:first] && ms == 1500);
+    REQUIRE(wblood_ui_voice_start(BYTES(home)) == CLIP_BUSY && pause_take(&ms) == CLIP_OK && [key_now() isEqualToString:first] && ms == 1500);
     // What was heard is what is sent.
     REQUIRE(stop(&ms) == CLIP_OK && ms == 1500 && [key_now() isEqualToString:first] && [file_of(first) isEqualToData:recorded]);
     struct stat st;
@@ -775,7 +775,7 @@ static void test_pause(void) {
     for (int i = 0; i < 5; i++) {
         if (i) {
             resume_speech(lengths[i]);
-            REQUIRE(fabs(take_limit - (900 - total / 44100.0)) < 0.001 && fio_ui_take_resume() == CLIP_BUSY && is_speech(last, total));
+            REQUIRE(fabs(take_limit - (900 - total / 44100.0)) < 0.001 && wblood_ui_take_resume() == CLIP_BUSY && is_speech(last, total));
             REQUIRE(take_is(1, total * 1000 / 44100 + 250, 0));
         } else start_speech(lengths[0]);
         total += lengths[i];
@@ -788,7 +788,7 @@ static void test_pause(void) {
     ask_wave(last);
     wave_settles();
     float bars[WAVE_BARS];
-    REQUIRE(keys.count == 5 && fio_ui_wave_take(bars, WAVE_BARS) == WAVE_BARS);
+    REQUIRE(keys.count == 5 && wblood_ui_wave_take(bars, WAVE_BARS) == WAVE_BARS);
     NSData *heard = file_of(last);
     REQUIRE(stop(&ms) == CLIP_OK && [key_now() isEqualToString:last] && [file_of(last) isEqualToData:heard]);
     REQUIRE([stored() isEqualToArray:@[ [last stringByAppendingString:@".m4a"] ]] && discard(last));
@@ -805,13 +805,13 @@ static void test_pause(void) {
     first = key_now();
     recorded = file_of(first);
     recorder_works = NO;
-    REQUIRE(fio_ui_take_resume() == CLIP_MICROPHONE);
+    REQUIRE(wblood_ui_take_resume() == CLIP_MICROPHONE);
     recorder_works = YES;
     access_now = AVAuthorizationStatusDenied;
-    REQUIRE(fio_ui_take_resume() == CLIP_MICROPHONE);
+    REQUIRE(wblood_ui_take_resume() == CLIP_MICROPHONE);
     access_now = AVAuthorizationStatusAuthorized;
     chmod(clips.fileSystemRepresentation, 0500);
-    REQUIRE(fio_ui_take_resume() == CLIP_STORAGE);
+    REQUIRE(wblood_ui_take_resume() == CLIP_STORAGE);
     chmod(clips.fileSystemRepresentation, 0700);
     REQUIRE(stored().count == 1 && take_is(0, 1133, 1) && pause_take(&ms) == CLIP_OK && [key_now() isEqualToString:first] && [file_of(first) isEqualToData:recorded]);
     // Neither does one that heard nothing.
@@ -863,14 +863,14 @@ static void test_pause(void) {
     REQUIRE(truncate(cut.fileSystemRepresentation, (off_t)[NSData dataWithContentsOfFile:cut].length - 2000) == 0);
     REQUIRE([[AVAudioFile alloc] initForReading:[NSURL fileURLWithPath:cut] error:NULL].length == 100000);
     REQUIRE(joined(pause_take, &ms) == CLIP_OK && g_done > 100000 && g_done < 150000 && ms == g_done * 1000 / 44100 && is_speech(key_now(), g_done));
-    fio_ui_voice_cancel();
+    wblood_ui_voice_cancel();
     start_speech(50000);
     REQUIRE(pause_take(&ms) == CLIP_OK);
     first = key_now();
     // While it records again, its last draft can't be discarded by itself.
     resume_speech(30000);
     REQUIRE(!discard(first) && take_is(1, 1383, 0));
-    fio_ui_voice_cancel();
+    wblood_ui_voice_cancel();
     REQUIRE(stored().count == 0);
 
     // Too short to send is not too short to keep.
@@ -887,9 +887,9 @@ static void test_pause(void) {
     start_speech(44100);
     REQUIRE(pause_take(&ms) == CLIP_OK);
     g_done = 44100 * 899 + 22050;
-    REQUIRE(fio_ui_take_resume() == CLIP_FULL && take_is(0, 899500, 1));
+    REQUIRE(wblood_ui_take_resume() == CLIP_FULL && take_is(0, 899500, 1));
     g_done = 44100;
-    fio_ui_voice_cancel();
+    wblood_ui_voice_cancel();
     REQUIRE(stored().count == 0 && take_is(0, 0, 0));
 
     // Joining happens beside the window, and stops when the person goes on or gives up.
@@ -906,7 +906,7 @@ static void test_pause(void) {
     REQUIRE(stored().count == 3 && joined(pause_take, &ms) == CLIP_OK && is_speech(key_now(), 132300));
     resume_speech(44100);
     REQUIRE(pause_take(&ms) == CLIP_BUSY);
-    fio_ui_voice_cancel();
+    wblood_ui_voice_cancel();
     REQUIRE(stored().count == 0 && take_is(0, 0, 0));
 
     // Discarding the draft is giving up on the recording.
@@ -969,21 +969,21 @@ static void test_viewer(void) {
                                          context:nil eventNumber:0 clickCount:1 pressure:1];
     REQUIRE([open_view(fixture(@"wide.png", picture(900, 300))) isKindOfClass:NSImageView.class]);
     NSData *gif=two_frames();
-    fio_ui_media_options(0,0);
+    wblood_ui_media_options(0,0);
     NSImageView *still=(NSImageView *)open_view(fixture(@"no-motion.gif",gif));
     REQUIRE(!still.animates);
-    fio_ui_media_options(0,1);
+    wblood_ui_media_options(0,1);
     NSImageView *moving=(NSImageView *)open_view(fixture(@"motion.gif",gif));
     if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
         REQUIRE(moving.animates);
         NSBitmapImageRep *rep=(NSBitmapImageRep *)moving.image.representations.firstObject;
         REQUIRE([[rep valueForProperty:NSImageFrameCount] intValue]==2);
     }
-    fio_ui_media_options(0,0);
+    wblood_ui_media_options(0,0);
     REQUIRE(!moving.animates);
     REQUIRE([open_view(fixture(@"note.txt", bytes_of(@"olá https://example.com"))) isKindOfClass:NSScrollView.class]);
     NSTextView *text = ((NSScrollView *)g_viewer.contentView).documentView;
-    REQUIRE([text isKindOfClass:FioClipText.class] && [text.string hasPrefix:@"olá"] && !text.editable && ![text menuForEvent:click]);
+    REQUIRE([text isKindOfClass:WBClipText.class] && [text.string hasPrefix:@"olá"] && !text.editable && ![text menuForEvent:click]);
     REQUIRE(![text.textStorage attribute:NSLinkAttributeName atIndex:6 effectiveRange:NULL]);
 
     // Scripts and playlists are only ever read. A playlist could make the player fetch an address.
@@ -993,8 +993,8 @@ static void test_viewer(void) {
 
     PDFDocument *document = [PDFDocument new];
     [document insertPage:[[PDFPage alloc] initWithImage:[[NSImage alloc] initWithData:picture(300, 400)]] atIndex:0];
-    FioClipPDF *pdf = (FioClipPDF *)open_view(fixture(@"paper.pdf", document.dataRepresentation));
-    REQUIRE([pdf isKindOfClass:FioClipPDF.class] && pdf.document.pageCount == 1 && ![pdf menuForEvent:click]);
+    WBClipPDF *pdf = (WBClipPDF *)open_view(fixture(@"paper.pdf", document.dataRepresentation));
+    REQUIRE([pdf isKindOfClass:WBClipPDF.class] && pdf.document.pageCount == 1 && ![pdf menuForEvent:click]);
     for (NSString *name in @[ @"openURL:", @"openURL:configuration:completionHandler:" ])
         method_setImplementation(class_getInstanceMethod(NSWorkspace.class, NSSelectorFromString(name)), (IMP)swallow);
     [pdf performAction:[[PDFActionURL alloc] initWithURL:[NSURL URLWithString:@"https://example.com"]]];
@@ -1008,9 +1008,9 @@ static void test_viewer(void) {
     REQUIRE([title_now() isEqualToString:@"🎵 tone.m4a"] && player.player.rate == 0);
     player = (AVPlayerView *)open_view(video);
     REQUIRE([title_now() isEqualToString:@"🎥 clip.mov"] && player.player.rate == 0 && !player.showsSharingServiceButton);
-    fio_ui_clip_hide();
+    wblood_ui_clip_hide();
     REQUIRE(!player.player && !g_viewer);
-    fio_ui_clip_hide();
+    wblood_ui_clip_hide();
 
     fixture(@"note.txt", NSData.data);
     open_view(in_root(@"note.txt"));
@@ -1022,7 +1022,7 @@ static void test_viewer(void) {
     closed = 0;
     REQUIRE(![g_viewer performKeyEquivalent:key_event(@"w", 0, 13)] && closed == 0);
     REQUIRE([g_viewer performKeyEquivalent:key_event(@"w", NSEventModifierFlagCommand, 13)] && closed == 1);
-    fio_ui_clip_hide();
+    wblood_ui_clip_hide();
 
     int before = shown;
     for (NSString *name in @[ @"page.html", @"logo.svg", @"broken.png", @"broken.pdf", @"broken.mov", @"broken.m4a", @"site.webloc", @"plain" ]) {
@@ -1052,19 +1052,19 @@ static NSData *marked(int w, int h, UTType *type, NSDictionary *properties) {
 
 typedef struct { uint64_t w, h, legacy; NSMutableData *px; } Whole;
 static Whole whole_face(void) {
-    uint64_t out[3] = { 0 }, len = fio_ui_face_open(BYTES(home), out, 3);
+    uint64_t out[3] = { 0 }, len = wblood_ui_face_open(BYTES(home), out, 3);
     Whole face = { out[0], out[1], out[2], len ? [NSMutableData dataWithLength:len] : nil };
-    REQUIRE(fio_ui_face_read(face.px.mutableBytes, len) == len && len == out[0] * out[1] * 4 && fio_ui_face_read(face.px.mutableBytes, len) == 0);
+    REQUIRE(wblood_ui_face_read(face.px.mutableBytes, len) == len && len == out[0] * out[1] * 4 && wblood_ui_face_read(face.px.mutableBytes, len) == 0);
     return face;
 }
 static NSData *round_face(void) {
     NSMutableData *px = [NSMutableData dataWithLength:FACE_BYTES];
-    return fio_ui_face_load(BYTES(home), px.mutableBytes, FACE_BYTES) == FACE_BYTES ? px : nil;
+    return wblood_ui_face_load(BYTES(home), px.mutableBytes, FACE_BYTES) == FACE_BYTES ? px : nil;
 }
-static uint64_t face_stamp(void) { return fio_ui_face_stamp(BYTES(home)); }
+static uint64_t face_stamp(void) { return wblood_ui_face_stamp(BYTES(home)); }
 static uint64_t pick_face(NSString *path) {
     picked = path ? [NSURL fileURLWithPath:path] : nil;
-    return fio_ui_face_pick(BYTES(home));
+    return wblood_ui_face_pick(BYTES(home));
 }
 
 static Ink ink_at(Whole face, uint64_t x, uint64_t y) {
@@ -1101,7 +1101,7 @@ static void test_face(void) {
     NSString *stored_face = in_clips(@"face.rgba");
     uint64_t out[3];
     uint8_t few[4];
-    REQUIRE(!round_face() && !whole_face().px && face_stamp() == 0 && fio_ui_face_clear(BYTES(home)));
+    REQUIRE(!round_face() && !whole_face().px && face_stamp() == 0 && wblood_ui_face_clear(BYTES(home)));
 
     // Portrait and landscape are whole and upright, however the camera was held.
     static const Ink turned[8][4] = { { RED, GREEN, BLUE, YELLOW }, { GREEN, RED, YELLOW, BLUE }, { BLUE, YELLOW, RED, GREEN }, { YELLOW, BLUE, GREEN, RED },
@@ -1160,24 +1160,24 @@ static void test_face(void) {
     REQUIRE(pick_face(in_root(@"gone.png")) == CLIP_MISSING && pick_face(root) == CLIP_NOT_A_FILE);
     for (NSData *bad in @[ NSData.data, bytes_of(@"no"), bytes_of(@"<svg xmlns='http://www.w3.org/2000/svg'/>"), cut ]) REQUIRE(pick_face(fixture(@"bad.png", bad)) == CLIP_UNSUPPORTED);
     chmod(clips.fileSystemRepresentation, 0500);
-    REQUIRE(pick_face(in_root(@"wide.png")) == CLIP_STORAGE && !fio_ui_face_clear(BYTES(home)));
+    REQUIRE(pick_face(in_root(@"wide.png")) == CLIP_STORAGE && !wblood_ui_face_clear(BYTES(home)));
     chmod(clips.fileSystemRepresentation, 0700);
     REQUIRE([[NSData dataWithContentsOfFile:stored_face] isEqualToData:kept] && face_stamp() == stamp && stored().count == count);
     [files removeItemAtPath:huge error:NULL];
 
     // Opening holds on to one photo, whatever another window does before the read.
-    REQUIRE(fio_ui_face_open(BYTES(home), out, 2) == 0 && fio_ui_face_open(BYTES(home), out, 3) == 300 * 500 * 4);
+    REQUIRE(wblood_ui_face_open(BYTES(home), out, 2) == 0 && wblood_ui_face_open(BYTES(home), out, 3) == 300 * 500 * 4);
     NSMutableData *held = [NSMutableData dataWithLength:300 * 500 * 4];
-    REQUIRE(pick_face(in_root(@"wide.png")) == CLIP_OK && face_stamp() != stamp && fio_ui_face_read(held.mutableBytes, held.length) == held.length);
+    REQUIRE(pick_face(in_root(@"wide.png")) == CLIP_OK && face_stamp() != stamp && wblood_ui_face_read(held.mutableBytes, held.length) == held.length);
     REQUIRE([held isEqualToData:[kept subdataWithRange:NSMakeRange(kept.length - held.length, held.length)]] && whole_face().w == 900);
-    REQUIRE(fio_ui_face_open(BYTES(home), out, 3) && fio_ui_face_read(few, sizeof few) == 0 && fio_ui_face_load(BYTES(home), few, sizeof few) == 0);
+    REQUIRE(wblood_ui_face_open(BYTES(home), out, 3) && wblood_ui_face_read(few, sizeof few) == 0 && wblood_ui_face_load(BYTES(home), few, sizeof few) == 0);
     NSMutableData *late = [NSMutableData dataWithLength:900 * 300 * 4];
-    REQUIRE(fio_ui_face_read(late.mutableBytes, late.length) == 0); // One read for each open, even a refused one.
+    REQUIRE(wblood_ui_face_read(late.mutableBytes, late.length) == 0); // One read for each open, even a refused one.
     stamp = face_stamp();
     REQUIRE(pick_face(in_root(@"wide.png")) == CLIP_OK && face_stamp() != stamp);
-    REQUIRE(fio_ui_face_clear(BYTES(home)) && face_stamp() == 0 && !round_face() && !whole_face().px && ![files fileExistsAtPath:stored_face]);
+    REQUIRE(wblood_ui_face_clear(BYTES(home)) && face_stamp() == 0 && !round_face() && !whole_face().px && ![files fileExistsAtPath:stored_face]);
 
-    // Fio 0.2 kept the round photo alone. It still shows, says so, and gives way to a new one.
+    // WhatsBlood 0.2 kept the round photo alone. It still shows, says so, and gives way to a new one.
     NSData *old = [kept subdataWithRange:NSMakeRange(sizeof(FaceHeader), FACE_BYTES)];
     REQUIRE([old writeToFile:stored_face atomically:NO]);
     Whole face = whole_face();
@@ -1191,7 +1191,7 @@ static void test_face(void) {
     }
     REQUIRE(rim > 50); // The half covered edge of the circle has its full colour back.
     REQUIRE(pick_face(in_root(@"tall.png")) == CLIP_OK && !whole_face().legacy && [round_face() isEqualToData:old]);
-    REQUIRE([old writeToFile:stored_face atomically:NO] && fio_ui_face_clear(BYTES(home)) && !round_face());
+    REQUIRE([old writeToFile:stored_face atomically:NO] && wblood_ui_face_clear(BYTES(home)) && !round_face());
 
     // Anything else in its place is no photo.
     NSMutableArray<NSData *> *odd = [@[ NSData.data, [kept subdataWithRange:NSMakeRange(0, 10)], [kept subdataWithRange:NSMakeRange(0, kept.length - 1)],
@@ -1211,7 +1211,7 @@ static void test_face(void) {
     REQUIRE([kept writeToFile:in_root(@"outside.rgba") atomically:NO] && [files removeItemAtPath:stored_face error:NULL]);
     REQUIRE([files createSymbolicLinkAtPath:stored_face withDestinationPath:in_root(@"outside.rgba") error:NULL] && !round_face() && !whole_face().px && face_stamp() == 0);
     REQUIRE(pick_face(in_root(@"tall.png")) == CLIP_OK && whole_face().h == 500 && [[NSData dataWithContentsOfFile:in_root(@"outside.rgba")] isEqualToData:kept]);
-    REQUIRE(fio_ui_face_clear(BYTES(home)) && stored().count == count - 1);
+    REQUIRE(wblood_ui_face_clear(BYTES(home)) && stored().count == count - 1);
 }
 
 enum { RACE_PICKS = 60 };
@@ -1238,19 +1238,19 @@ static void test_face_race(const char *self) {
         pid_t done = waitpid(-1, &status, WNOHANG);
         if (done > 0) { REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0); left--; }
     }
-    REQUIRE(seen[0] && seen[1] && whole_face().px && fio_ui_face_clear(BYTES(home)));
+    REQUIRE(seen[0] && seen[1] && whole_face().px && wblood_ui_face_clear(BYTES(home)));
 }
 static void race_child(NSString *photo) {
     for (int i = 0; i < RACE_PICKS; i++) @autoreleasepool {
         REQUIRE(pick_face(photo) == CLIP_OK);
-        if (i % 7 == 3) REQUIRE(fio_ui_face_clear(BYTES(home)));
+        if (i % 7 == 3) REQUIRE(wblood_ui_face_clear(BYTES(home)));
     }
     REQUIRE(pick_face(photo) == CLIP_OK);
 }
 
 // Gives a disposable data folder a drawn owner's photo. Its top is red, right green, bottom blue and
 // left yellow. Each side brightens clockwise and has a black line across it every tenth of the short
-// side, so any crop, turn, mirroring or stretch shows. `legacy` is a photo as Fio 0.2 left it.
+// side, so any crop, turn, mirroring or stretch shows. `legacy` is a photo as WhatsBlood 0.2 left it.
 static void make_owner(NSString *folder, NSString *shape) {
     BOOL wide = [shape isEqualToString:@"landscape"], legacy = [shape isEqualToString:@"legacy"];
     REQUIRE(wide || legacy || [shape isEqualToString:@"portrait"]);
@@ -1328,8 +1328,8 @@ int main(int argc, char **argv) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         if (owner) {
-            unsetenv("FIO_SNAPSHOT");
-            unsetenv("FIO_PROBE");
+            unsetenv("WBLOOD_SNAPSHOT");
+            unsetenv("WBLOOD_PROBE");
             make_owner(@(argv[2]), @(argv[3]));
             return 0;
         }
@@ -1340,7 +1340,7 @@ int main(int argc, char **argv) {
         clips = [home stringByAppendingPathComponent:@"clips"];
         if (helper) { race_child(@(argv[2])); return 0; }
         REQUIRE(mkdir(home.fileSystemRepresentation, 0700) == 0);
-        for (NSString *name in @[ @"FIO_SNAPSHOT", @"FIO_PROBE" ]) {
+        for (NSString *name in @[ @"WBLOOD_SNAPSHOT", @"WBLOOD_PROBE" ]) {
             setenv(name.UTF8String, "/tmp/out", 1);
             test_hidden();
             setenv(name.UTF8String, "", 1);
@@ -1359,7 +1359,7 @@ int main(int argc, char **argv) {
         @autoreleasepool { test_viewer(); }
         test_face();
         test_face_race(argv[0]);
-        fio_ui_clip_hide();
+        wblood_ui_clip_hide();
         // The player lets go of its file shortly after its window closes.
         for (int i = 0; i < 40 && open_under(home, NO); i++) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
         REQUIRE(open_under(home, YES) == 0 && !NSApp.active);

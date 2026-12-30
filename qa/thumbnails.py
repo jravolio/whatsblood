@@ -61,7 +61,7 @@ CASES = (('820x520', 'light', 'pt'), ('820x520', 'dark', 'en'),
 
 
 def exercise(app, run, artifacts, size, theme, language, photo):
-    folder = Path(app.env['FIO_DATA_HOME']) / 'clips'
+    folder = Path(app.env['WBLOOD_DATA_HOME']) / 'clips'
     folder.mkdir(parents=True, mode=0o700)
     folder.parent.chmod(0o700)
     files = {f'{PHOTO}.png': photo, f'{PDF}.pdf': pdf(2), f'{OTHER}.key': b'PK\x03\x04 not a real deck'}
@@ -69,8 +69,8 @@ def exercise(app, run, artifacts, size, theme, language, photo):
         path = folder / name
         path.write_bytes(contents)
         path.chmod(0o600)
-    env = dict(app.env, FIO_SCENE='thumbnails', FIO_LANGUAGE=language, FIO_THEME=theme, FIO_SIZE=size)
-    env.pop('FIO_VOICE', None)
+    env = dict(app.env, WBLOOD_SCENE='thumbnails', WBLOOD_LANGUAGE=language, WBLOOD_THEME=theme, WBLOOD_SIZE=size)
+    env.pop('WBLOOD_VOICE', None)
     out = app.home / f'thumbnails-{theme}-{size}.json'
     data = run(env, out)
     paths = [out]
@@ -82,8 +82,8 @@ def exercise(app, run, artifacts, size, theme, language, photo):
     for name, contents in files.items():
         assert (folder / name).read_bytes() == contents, name
     assert app.sql('pragma quick_check') == [('ok',)]
-    rows = app.sql("select a.token, coalesce(c.caption, '') from fiod_attachments a "
-                   'left join fiod_captions c on a.message=c.rowid order by a.message')
+    rows = app.sql("select a.token, coalesce(c.caption, '') from wblood_attachments a "
+                   'left join wblood_captions c on a.message=c.rowid order by a.message')
     assert rows == [(PHOTO, 'Pôr do sol 🌅 em Cascais'), (PDF, ''), (OTHER, ''), ('01' * 16, '')], rows
     names = {c['name'] for c in data['checks']}
     for name in ('staged_photo_has_preview', 'caption_editor_is_its_own', 'file_0_sent_once_with_its_caption',
@@ -102,7 +102,7 @@ def thumbnails():
     photo = png(1200, 800)
     for size, theme, language in CASES:
         with isolated(launch=False) as app:
-            app.db = Path(app.env['FIO_DATA_HOME']) / 'fio.sqlite'
+            app.db = Path(app.env['WBLOOD_DATA_HOME']) / 'whatsblood.sqlite'
 
             def run(env, out):
                 data = probe(bundle_executable(), env, out)

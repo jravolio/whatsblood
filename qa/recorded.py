@@ -12,7 +12,7 @@ from headless import closed
 
 def recorded():
     with isolated(launch=False) as app:
-        folder = Path(app.env['FIO_DATA_HOME']) / 'clips'
+        folder = Path(app.env['WBLOOD_DATA_HOME']) / 'clips'
         folder.mkdir(parents=True, mode=0o700)
         folder.parent.chmod(0o700)
         recording = folder / ('ca' * 16 + '.m4a')
@@ -25,8 +25,8 @@ def recorded():
         recording.chmod(0o600)
         results = []
         for scene in ('recorded','missingClip'):
-            env = dict(app.env, FIO_SCENE=scene, FIO_LANGUAGE='pt', FIO_THEME='dark')
-            env.pop('FIO_VOICE')
+            env = dict(app.env, WBLOOD_SCENE=scene, WBLOOD_LANGUAGE='pt', WBLOOD_THEME='dark')
+            env.pop('WBLOOD_VOICE')
             data = probe(bundle_executable(), env, app.home/(scene+'.json'))
             results.extend(data['checks'])
             wait_until(lambda: closed(app))

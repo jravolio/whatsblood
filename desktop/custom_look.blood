@@ -416,7 +416,7 @@ pub fn Outfit.check(o: Outfit) fails { LookFault } {
 }
 
 /// Takes on a look. Rows and line breaks were measured for the old one, so both are found again.
-pub fn Fio.put_on(mut s: Fio, move o: Outfit) {
+pub fn Inbox.put_on(mut s: Inbox, move o: Outfit) {
     s.look = move o.look
     s.rail = move o.rail
     s.house = o.house
@@ -426,7 +426,7 @@ pub fn Fio.put_on(mut s: Fio, move o: Outfit) {
 
 // Settings
 
-pub fn Fio.fault_words(s: Fio, f: LookFault) -> str {
+pub fn Inbox.fault_words(s: Inbox, f: LookFault) -> str {
     match f {
         .Unsafe => s.tr("theme.json precisa ser um arquivo comum, seu, com até 32 KB.", "theme.json has to be an ordinary file of yours, up to 32 KB.")
         .Syntax { line, column } => s.tr("O JSON tem um erro na linha $line, coluna $column.", "The JSON has a mistake at line $line, column $column.")
@@ -453,24 +453,24 @@ pub fn short_number(x: f32) -> str {
     if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
 }
 
-pub fn Fio.custom_value(s: Fio) -> str {
+pub fn Inbox.custom_value(s: Inbox) -> str {
     if !(s.custom.fault is .None) { return s.tr("Com erro", "Has a problem") }
     if !s.custom.here { return s.tr("Original", "Original") }
     if s.custom.name.is_empty() { s.tr("Personalizado", "Custom") } else { s.custom.name.clone() }
 }
 
-pub fn Fio.look_in_use(s: Fio) -> str {
+pub fn Inbox.look_in_use(s: Inbox) -> str {
     if s.custom.applied { s.tr("O visual anterior continua em uso.", "Your previous look is still in use.") }
     else { s.tr("O visual original está em uso.", "You’re using the original look.") }
 }
 
-pub fn Fio.custom_command(mut s: Fio, name: str) -> bool {
+pub fn Inbox.custom_command(mut s: Inbox, name: str) -> bool {
     if name != "lookFile" && name != "lookReset" { return false }
     if s.menu.name == "customLook" { s.acts.push(.CustomLook(name.clone())) }
     true
 }
 
-pub fn custom_page(s: Fio, mut v: ui.View<Msg>) {
+pub fn custom_page(s: Inbox, mut v: ui.View<Msg>) {
     let c = s.custom
     if c.fault is .Some(f) {
         let st = v.style(ui.Style { bg: paint(s.look.mark), radius: 11.0 })

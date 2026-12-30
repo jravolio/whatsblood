@@ -1,4 +1,4 @@
-// Stands in for build/fiod. Behaviour comes from a "mock-engine" file beside the archive,
+// Stands in for build/wblood-engine. Behaviour comes from a "mock-engine" file beside the archive,
 // because the real supervisor passes no test environment.
 #include <arpa/inet.h>
 #include <errno.h>
@@ -50,9 +50,9 @@ int main(int argc, char **argv) {
     int blocked = connect(tcp, (struct sockaddr *)&to, sizeof to) != 0 && errno == EPERM;
     close(tcp);
     int leaked = 0, inherited = 0;
-    for (char **e = environ; *e; e++) leaked += strncmp(*e, "FIO_", 4) == 0;
+    for (char **e = environ; *e; e++) leaked += strncmp(*e, "WBLOOD_", 7) == 0;
     for (int fd = 3; fd < 256; fd++) inherited += fcntl(fd, F_GETFD) >= 0;
-    snprintf(line, sizeof line, "start %d offline=%d fio_env=%d fds=%d", getpid(), blocked, leaked, inherited);
+    snprintf(line, sizeof line, "start %d offline=%d wblood_env=%d fds=%d", getpid(), blocked, leaked, inherited);
     event(line);
     if (!strcmp(mode, "exit3")) { fprintf(stderr, "mock failure\n"); return 3; }
 

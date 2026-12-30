@@ -1,11 +1,11 @@
 /// Searching by when something was said.
-namespace fiod
+namespace engine
 
 fn when(s: Store, surface: Surface, fields: str) -> str needs { SqliteSys, std.sys.Stdio } { ask(s, surface, "{\"op\":\"search\"$fields}") }
 
 test "a time finds what was said from its start until just before its end" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -36,7 +36,7 @@ test "a time finds what was said from its start until just before its end" {
 
 test "words and a time narrow each other, in what was said and in captions" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -58,7 +58,7 @@ test "words and a time narrow each other, in what was said and in captions" {
 
 test "a time without a chat, without an end after its start, or in a closed chat finds nothing" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -83,7 +83,7 @@ test "a time without a chat, without an end after its start, or in a closed chat
 
 test "a time is exact even where an archive holds messages out of order" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?

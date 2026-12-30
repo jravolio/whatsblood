@@ -39,7 +39,7 @@ pub fn Preferences.update_field(mut p: Preferences, field: str, current: Prefere
     }
 }
 
-pub fn Fio.settings_items(s: Fio) -> Vec<Choice> {
+pub fn Inbox.settings_items(s: Inbox) -> Vec<Choice> {
     [
         item("favorites", s.tr("Favoritos", "Favorites"), "heart")
         item("stars", s.tr("Favoritas", "Starred"), "star")
@@ -54,7 +54,7 @@ pub fn Fio.settings_items(s: Fio) -> Vec<Choice> {
     ]
 }
 
-pub fn Fio.heading(s: Fio) -> str {
+pub fn Inbox.heading(s: Inbox) -> str {
     if !s.menu.caption.is_empty() { return s.menu.caption.clone() }
     if s.menu.styling() { return s.style_heading() }
     for i in s.settings_items() { if i.key == s.menu.name { return i.text.clone() } }
@@ -128,7 +128,7 @@ pub fn Panel.editable(p: Panel) -> bool {
 pub fn sheet_fill(dark: bool) -> u32 { if dark { 0x1F1F1F } else { 0xF5F5F7 } }
 pub fn group_fill(dark: bool) -> u32 { if dark { 0x323232 } else { 0xFFFFFF } }
 
-pub fn sheet(s: Fio, mut v: ui.View<Msg>) {
+pub fn sheet(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let h = std.num.min(if s.menu.name == "editMessage" { s.edit_h(mut v) } else { 640.0 }, s.h - 32.0)
     let st = v.style(ui.Style { bg: paint(sheet_fill(l.dark)), border_w: 0.9, border: paint(if l.dark { 0x3B3B3B } else { 0xCDCDCD }), radius: 16.0, shadow_blur: 36.0, shadow_dy: 10.0, shadow_alpha: 0.28 })
@@ -188,7 +188,7 @@ pub fn Stage.fit_indicator(mut g: Stage) -> bool {
     true
 }
 
-pub fn panel_field(s: Fio, mut v: ui.View<Msg>, hint: str, search: bool) {
+pub fn panel_field(s: Inbox, mut v: ui.View<Msg>, hint: str, search: bool) {
     let l = s.look
     let st = v.style(ui.Style { bg:paint(if l.dark { 0x171717 } else { 0xE9E9EB }), corners:.Capsule })
     v.row("input", ui.Box { style: st, h: .Fixed { pt: 36.0 }, align: .Center, gap:3.0, pad:ui.Insets.xy(12.0, 0.0) }) { mut v =>
@@ -206,7 +206,7 @@ pub fn group_style(mut v: ui.View<Msg>, l: Look) -> ui.StyleId {
     v.style(ui.Style { bg:paint(group_fill(l.dark)), radius: 11.0 })
 }
 
-priv fn profile_card(s: Fio, mut v: ui.View<Msg>) {
+priv fn profile_card(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let st = group_style(mut v, l)
     v.row("profile", ui.Box { style: st, h: .Fixed { pt:92.0 }, align: .Center, gap:16.0, pad: ui.Insets.xy(16.0,0.0) }) { mut v =>
@@ -235,7 +235,7 @@ priv fn profile_card(s: Fio, mut v: ui.View<Msg>) {
     v.describe_click_label(s.tr("Editar perfil", "Edit profile"))
 }
 
-pub fn edit_portrait(s: Fio, mut v: ui.View<Msg>) {
+pub fn edit_portrait(s: Inbox, mut v: ui.View<Msg>) {
     v.col("profile",ui.Box { align:.Center, gap:7.0 }) { mut v =>
         v.stack("portrait",ui.Box { w:.Fixed { pt:112.0 }, h:.Fixed { pt:112.0 } }) { mut v =>
             s.owner_photo(mut v,112.0)
@@ -245,7 +245,7 @@ pub fn edit_portrait(s: Fio, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn preferences(s: Fio, mut v: ui.View<Msg>) {
+priv fn preferences(s: Inbox, mut v: ui.View<Msg>) {
     let query = fold(s.menu.field.value.trim())
     let profile = query.is_empty() || fold("${s.prefs.name} ${s.tr("Perfil", "Profile")}").contains(query)
     if profile { profile_card(s, mut v) }
@@ -255,7 +255,7 @@ priv fn preferences(s: Fio, mut v: ui.View<Msg>) {
     groups(s, mut v, shown)
 }
 
-pub fn groups(s: Fio, mut v: ui.View<Msg>, items: Vec<Choice>) {
+pub fn groups(s: Inbox, mut v: ui.View<Msg>, items: Vec<Choice>) {
     let start: u64 = 0
     for i in 0..items.len() {
         if i+1 < items.len() && !items[i+1].group { continue }
@@ -273,7 +273,7 @@ pub fn groups(s: Fio, mut v: ui.View<Msg>, items: Vec<Choice>) {
     }
 }
 
-pub fn settings_row(s: Fio, mut v: ui.View<Msg>, c: Choice, separator: bool) {
+pub fn settings_row(s: Inbox, mut v: ui.View<Msg>, c: Choice, separator: bool) {
     let l = s.look
     let icons = s.menu.name=="settings" || s.menu.name=="contact" || s.menu.name=="helpPage"
     let value = s.option_value(c.key)
@@ -303,7 +303,7 @@ pub fn settings_row(s: Fio, mut v: ui.View<Msg>, c: Choice, separator: bool) {
     v.describe_click_label(if c.toggle { if c.check { s.tr("${c.text}, ativado", "${c.text}, on") } else { s.tr("${c.text}, desativado", "${c.text}, off") } } else if !value.is_empty() { "${c.text}, $value" } else if c.check { s.tr("${c.text}, selecionada","${c.text}, selected") } else { c.text.clone() })
 }
 
-pub fn empty_tip(s: Fio, mut v: ui.View<Msg>, symbol: str, heading: str, detail: str) {
+pub fn empty_tip(s: Inbox, mut v: ui.View<Msg>, symbol: str, heading: str, detail: str) {
     let l = s.look
     v.col("empty", ui.Box { gap:10.0, align:.Center, pad:ui.Insets { top:47.0, bottom:30.0, left:22.0, right:22.0 } }) { mut v =>
         v.system_symbol("icon", symbol, 54.0, 33.0, 1, .Color { color:ui.Color.from_rgb(l.faint, 1.0) })

@@ -1,4 +1,4 @@
-namespace fio_cli
+namespace wblood_cli
 
 @derive(std.Json)
 pub struct ErrorLine {
@@ -31,7 +31,7 @@ priv fn read_body() -> str needs { std.sys.Stdio } fails { Failure } {
 
 pub fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
     validate(command)?
-    let socket = agent_socket(std.sys.Env.var("FIO_SOCKET") ?? "")?
+    let socket = agent_socket(std.sys.Env.var("WBLOOD_SOCKET") ?? "")?
     match command {
         .Status { .. } => ask(socket, std.json.encode(StatusRequest {}))?,
         .Chats { query, limit, all, .. } => {

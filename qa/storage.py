@@ -1,6 +1,6 @@
 """The storage pages against real files, on a throwaway archive kept in its own data folder.
 
-Files of known sizes go into FIO_DATA_HOME/clips, each with the message the app would have sent for it.
+Files of known sizes go into WBLOOD_DATA_HOME/clips, each with the message the app would have sent for it.
 One message's file is missing and chat 12, which holds one, is locked. The probe drives the pages by
 clicks and writes down what they count. Compare that with the folder on both sides of a lock."""
 import json
@@ -30,7 +30,7 @@ LOOSE = 3000
 
 
 def prepare(app):
-    data = Path(app.env['FIO_DATA_HOME'])
+    data = Path(app.env['WBLOOD_DATA_HOME'])
     clips = data / 'clips'
     clips.mkdir(parents=True, mode=0o700)
     data.chmod(0o700)
@@ -77,9 +77,9 @@ def inventory(folder):
 
 def run(theme, size, lang):
     with harness.isolated(launch=False) as app:
-        data = Path(app.env['FIO_DATA_HOME'])
+        data = Path(app.env['WBLOOD_DATA_HOME'])
         data.mkdir(mode=0o700)
-        app.db = data / 'fio.sqlite'
+        app.db = data / 'whatsblood.sqlite'
         app.start()
         loose = prepare(app)
         before = inventory(data / 'clips')
@@ -87,9 +87,9 @@ def run(theme, size, lang):
         for scene in ('storage', 'storageFiles', 'storageMissing', 'storageSearch', 'storageChats', 'storageChat'):
             shots.append(snapshot(app, SHOTS, 1, theme, scene, size, lang))
         assert len(set(shots)) == len(shots), 'two storage pages look the same'
-        env = dict(app.env, FIO_THEME=theme, FIO_SIZE=size, FIO_LANGUAGE=lang, FIO_SCENE='storage')
+        env = dict(app.env, WBLOOD_THEME=theme, WBLOOD_SIZE=size, WBLOOD_LANGUAGE=lang, WBLOOD_SCENE='storage')
         out = app.home / 'probe.json'
-        checks = probe(harness.BUILD / 'FioUI', env, out)['checks']
+        checks = probe(harness.BUILD / 'WhatsBloodUI', env, out)['checks']
         def also(name, ok, detail=''): checks.append(dict(name=name, path='file', ok=ok, detail=detail))
         first = next((c for c in checks if c['name'] == 'storage_summary_counts_real_files'), None)
         if first:
@@ -98,7 +98,7 @@ def run(theme, size, lang):
             also('storage_kinds_match_the_folder', kinds == want, f'{kinds} against {want}')
             also('storage_missing_matches_the_folder', missing == lost, f'{missing} against {lost}')
             also('storage_locked_files_only_add_to_other', other == unheld, f'{other} against {unheld}')
-            sqlite = sum((data / n).stat().st_size for n in ('fio.sqlite', 'fio.sqlite-wal', 'fio.sqlite-shm') if (data / n).exists())
+            sqlite = sum((data / n).stat().st_size for n in ('whatsblood.sqlite', 'whatsblood.sqlite-wal', 'whatsblood.sqlite-shm') if (data / n).exists())
             also('storage_archive_is_the_database', 0 < archive <= sqlite * 2 and total == archive + sum(v[1] for v in kinds.values()) + other, f'{archive} of {sqlite}, total {total}')
         else:
             also('storage_summary_was_checked', False)

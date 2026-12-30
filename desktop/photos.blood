@@ -34,7 +34,7 @@ pub fn photo_index(chat: WireChat) -> u64 {
     }
 }
 
-pub fn Fio.contact_photo(s: Fio, mut v: ui.View<Msg>, key: str, chat: WireChat, size: f32) {
+pub fn Inbox.contact_photo(s: Inbox, mut v: ui.View<Msg>, key: str, chat: WireChat, size: f32) {
     let pos = photo_index(chat)
     if pos < s.photos.len() {
         v.image(key, ui.Size { w: size, h: size }, s.photos[pos])
@@ -43,7 +43,7 @@ pub fn Fio.contact_photo(s: Fio, mut v: ui.View<Msg>, key: str, chat: WireChat, 
     }
 }
 
-pub fn Fio.owner_photo(s: Fio, mut v: ui.View<Msg>, size: f32) {
+pub fn Inbox.owner_photo(s: Inbox, mut v: ui.View<Msg>, size: f32) {
     if !s.custom_photo.is_none() { v.image("photo", ui.Size { w:size, h:size }, s.custom_photo) }
     else if s.photos.len() == 16 { v.image("photo", ui.Size { w: size, h: size }, s.photos[15]) }
     else { portrait(mut v, s.look, "photo", "A", 3, size) }

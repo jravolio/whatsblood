@@ -1,4 +1,4 @@
-namespace fiod
+namespace engine
 
 fn expression(query: str) -> str { std.bytes.Bytes.into_str_lossy(fts_expression(query)) }
 

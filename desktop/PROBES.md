@@ -1,6 +1,6 @@
 # Desktop modes and probes
 
-This is the interface between `build/FioUI` and the launcher, QA harness and packaging.
+This is the interface between `build/WhatsBloodUI` and the launcher, QA harness and packaging.
 
 ## Approach
 
@@ -22,7 +22,7 @@ From `desktop/`:
 ../scripts/blood check
 ../scripts/blood lint
 ../scripts/blood test
-../scripts/blood build desktop.main -o ../build/FioUI
+../scripts/blood build desktop.main -o ../build/WhatsBloodUI
 ```
 
 Two `blood test` runs cannot share a workspace at the same time: the second is refused over a lock file.
@@ -31,19 +31,19 @@ Two `blood test` runs cannot share a workspace at the same time: the second is r
 
 | Variable | Values | Meaning |
 |---|---|---|
-| `FIO_SOCKET` | absolute path | Application socket, used as given. Unset or unreachable shows the offline state and retries. |
-| `FIO_VOICE` | absolute path | The one voice.wav. Unset or unreadable shows voice notes as unavailable. |
-| `FIO_DATA_HOME` | absolute directory | Local settings, archive and private clip copies. Use a throwaway folder for QA. |
-| `FIO_OPEN_CHAT` | chat ID | Opens a secondary window without moving the primary window's resume position. |
-| `FIO_VARIANT` | `1` to `4` | One layout, four finishes: `1` wallpaper (default), `2` no wallpaper, `3` compact, `4` larger type. |
-| `FIO_THEME` | `light`, `dark` | Default follows the system in a normal launch and is `light` in snapshot and probe modes. |
-| `FIO_LANGUAGE` | `en`, `pt` | English or Brazilian Portuguese. Default follows the Mac in a normal launch and is `en` in snapshot and probe modes. |
-| `FIO_SNAPSHOT` | absolute `.png` path | Render one frame offscreen, write it at 2x, exit. |
-| `FIO_PROBE` | absolute `.json` path | Run the scripted checks offscreen, write results, exit. |
-| `FIO_SCENE` | see below | Which state a snapshot shows. Default `inbox`. |
-| `FIO_SIZE` | `WIDTHxHEIGHT` in points | Window or snapshot size, from `640x420` to `4000x3000`. Default `1180x760`. |
+| `WBLOOD_SOCKET` | absolute path | Application socket, used as given. Unset or unreachable shows the offline state and retries. |
+| `WBLOOD_VOICE` | absolute path | The one voice.wav. Unset or unreadable shows voice notes as unavailable. |
+| `WBLOOD_DATA_HOME` | absolute directory | Local settings, archive and private clip copies. Use a throwaway folder for QA. |
+| `WBLOOD_OPEN_CHAT` | chat ID | Opens a secondary window without moving the primary window's resume position. |
+| `WBLOOD_VARIANT` | `1` to `4` | One layout, four finishes: `1` wallpaper (default), `2` no wallpaper, `3` compact, `4` larger type. |
+| `WBLOOD_THEME` | `light`, `dark` | Default follows the system in a normal launch and is `light` in snapshot and probe modes. |
+| `WBLOOD_LANGUAGE` | `en`, `pt` | English or Brazilian Portuguese. Default follows the Mac in a normal launch and is `en` in snapshot and probe modes. |
+| `WBLOOD_SNAPSHOT` | absolute `.png` path | Render one frame offscreen, write it at 2x, exit. |
+| `WBLOOD_PROBE` | absolute `.json` path | Run the scripted checks offscreen, write results, exit. |
+| `WBLOOD_SCENE` | see below | Which state a snapshot shows. Default `inbox`. |
+| `WBLOOD_SIZE` | `WIDTHxHEIGHT` in points | Window or snapshot size, from `640x420` to `4000x3000`. Default `1180x760`. |
 
-If both `FIO_PROBE` and `FIO_SNAPSHOT` are set, the probe wins.
+If both `WBLOOD_PROBE` and `WBLOOD_SNAPSHOT` are set, the probe wins.
 
 ## Offscreen modes
 
@@ -53,14 +53,14 @@ A snapshot marks nothing as read. The probe stands in for a person, so it does.
 
 ### Snapshot scenes
 
-| `FIO_SCENE` | Shows |
+| `WBLOOD_SCENE` | Shows |
 |---|---|
 | `inbox` | Chat 1 open at the newest message |
 | `nav`, `list`, `row`, `muteMenu`, `chat`, `message` | Profile navigation, list filters, conversation actions, mute durations and message actions |
 | `settings`, `moreSettings`, `settingsSearch` | Top, scrolled and filtered settings |
 | `chatTheme`, `chatBubble`, `chatWall`, `chatThemeHere` | Default theme, bubble and wallpaper choices and one chat's override |
 | `appearance`, `privacy`, `profile`, `notifications` | Settings detail pages |
-| `customLook` | The page for the person's own `theme.json`, read from `FIO_DATA_HOME`, with its name or what is wrong with it |
+| `customLook` | The page for the person's own `theme.json`, read from `WBLOOD_DATA_HOME`, with its name or what is wrong with it |
 | `picture`, `pictureZoom`, `myPicture`, `groupPicture` | Full contact, zoomed contact, owner and group pictures |
 | `storage`, `storageFiles`, `storageMissing`, `storageSearch`, `storageChats`, `storageChat` | Inventory, file list, missing files, search, chats by usage and one chat. Use [storage.py](../qa/storage.py) to prepare the files. |
 | `account`, `chats`, `display`, `animations`, `language`, `helpPage` | Account, chat management, system colors, GIF previews, language and help |
@@ -101,7 +101,7 @@ Only the `resume-` scenes use the normal save and restore logic, save on closing
 2. `resume-read` changes nothing by itself.
 3. `resume-send` presses Return on chat 5's reply and types more before the answer. It then goes to chat 1 and presses Return as the app closes.
 
-[The interruption test](../qa/interrupted.py) also runs `resume-overlap` in a second window. It advances the idle timer to make a save due, presses Return before the save result can reach the composer and types a second sentence with leading spaces. The first window cannot overwrite that sentence. All packaged snapshots and probes need an isolated `FIO_DATA_HOME` and `FIO_SOCKET`.
+[The interruption test](../qa/interrupted.py) also runs `resume-overlap` in a second window. It advances the idle timer to make a save due, presses Return before the save result can reach the composer and types a second sentence with leading spaces. The first window cannot overwrite that sentence. All packaged snapshots and probes need an isolated `WBLOOD_DATA_HOME` and `WBLOOD_SOCKET`.
 
 Each prints one line of JSON when it closes, read back from the native composers:
 
@@ -133,11 +133,11 @@ The probe writes to the store (sends, simulated incoming messages, suggestions, 
 | drafts, filters | A draft per chat; All, Unread, Groups and Drafts by click and by keyboard |
 | agents | A suggestion never moves the view, the focus or human text; add, undo, send as is, dismiss |
 | searching | Accents, locked and deleted messages stay out, results open in place, search in this chat |
-| days | The date button only in a search of one chat, a clicked day opens its first message, an empty day by keys and the next one by click, nothing after today, Escape back to the same results and reply, a late answer after switching chats, no calendar in a locked chat. `FIO_SCENE=days` runs only these. |
+| days | The date button only in a search of one chat, a clicked day opens its first message, an empty day by keys and the next one by click, nothing after today, Escape back to the same results and reply, a late answer after switching chats, no calendar in a locked chat. `WBLOOD_SCENE=days` runs only these. |
 | sending | One send per message, a quick second Return, text typed after Return, an unseen reply holds the send |
 | outage | A lost answer is looked up and never resent, text is handed back, reconnecting sends nothing |
 | help, voice, edges | Keyboard held by the shortcut list; play, pause, seek, resume, end; locked chat and history gap |
-| notices | A banner leaves the focus, the draft and the view alone, closes, opens its chat and goes by itself. Each source has its own switches. `FIO_SCENE=notices` runs only these. |
+| notices | A banner leaves the focus, the draft and the view alone, closes, opens its chat and goes by itself. Each source has its own switches. `WBLOOD_SCENE=notices` runs only these. |
 | idle | An idle window draws no frames |
 | states | Contrast and layout lint on ten states, including the floating navigation, a row menu, settings and the new contact field |
 | panels | Profile placement, settings search and scrolling, draft retention, menus, emoji and the calls explanation |
@@ -145,9 +145,9 @@ The probe writes to the store (sends, simulated incoming messages, suggestions, 
 
 ### Special probe runs
 
-Use the runner for each case. The same scene name may also identify a snapshot when `FIO_SNAPSHOT` is supplied.
+Use the runner for each case. The same scene name may also identify a snapshot when `WBLOOD_SNAPSHOT` is supplied.
 
-| `FIO_SCENE` | Preparation and checks |
+| `WBLOOD_SCENE` | Preparation and checks |
 |---|---|
 | `coexist` | [coexist.py](../qa/coexist.py) runs three CLI workers during typing, scroll and a simulated arrival. It checks retries, private editor isolation, suggestions, scroll position and outgoing rows. |
 | `prefs-write`, `prefs-read`, `prefs-busy`, `prefs-corrupt` | [preferences.py](../qa/preferences.py) runs seven launches over one set of files. It checks persisted choices, lock contention and four damaged inputs. |

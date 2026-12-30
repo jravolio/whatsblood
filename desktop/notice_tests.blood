@@ -1,7 +1,7 @@
 namespace desktop
 
 /// The chat list as it would come next, with one more message in `chat`.
-priv fn list_with(s: Fio, chat: u64) -> Vec<WireChat> {
+priv fn list_with(s: Inbox, chat: u64) -> Vec<WireChat> {
     let next = s.chats.clone()
     for i in 0..next.len() {
         if next[i].id != chat { continue }
@@ -14,7 +14,7 @@ priv fn list_with(s: Fio, chat: u64) -> Vec<WireChat> {
 }
 
 /// `at_home` in use at a fixed time, with an empty set of banners.
-priv fn watching() -> Fio {
+priv fn watching() -> Inbox {
     let s = at_home()
     s.now = 1_798_440_000
     s.ms = 10_000
@@ -22,14 +22,14 @@ priv fn watching() -> Fio {
 }
 
 /// The list comes, takes its place, and the banners are looked at once.
-priv fn hear_of(mut n: Notices, mut s: Fio, chat: u64, a: Alerts) {
+priv fn hear_of(mut n: Notices, mut s: Inbox, chat: u64, a: Alerts) {
     let next = list_with(s, chat)
     n.arrive(s, next, a)
     s.chats = move next
     let _ = n.tend(s, a, ui.Id.none())
 }
 
-priv fn showing(n: Notices, s: Fio) -> Vec<u64> { [x.chat for x in n.up if x.from_ms <= s.ms] }
+priv fn showing(n: Notices, s: Inbox) -> Vec<u64> { [x.chat for x in n.up if x.from_ms <= s.ms] }
 
 test "a message in another chat shows one banner and leaves everything else alone" {
     let s = watching()
@@ -52,7 +52,7 @@ test "the first list, the open chat and our own reply raise nothing" {
     let n = Notices {}
     let a = Alerts { direct_sound: .Some(true) }
     let first = list_with(s, 6)
-    let empty = Fio.new(look_of(1, false))
+    let empty = Inbox.new(look_of(1, false))
     n.arrive(empty, first, a)
     assert n.up.is_empty() && !n.ring
     hear_of(mut n, mut s, 1, a)

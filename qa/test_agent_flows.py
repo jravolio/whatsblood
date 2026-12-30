@@ -17,7 +17,7 @@ class Agents(unittest.TestCase):
 
     def test_every_help_example_runs_on_the_sample_archive(self):
         app = self.app
-        (app.home / 'wblood').symlink_to(BUILD / 'fio')
+        (app.home / 'wblood').symlink_to(BUILD / 'wblood')
         env = dict(app.env, PATH=f"{app.home}:/usr/bin:/bin")
         text = subprocess.check_output(['wblood', '--help'], env=env, text=True, timeout=10)
         examples = text.split('Examples:\n', 1)[1].split('\n\n', 1)[0].splitlines()
@@ -128,7 +128,7 @@ class Agents(unittest.TestCase):
 
         cases = [('Landing','bottom bell',1,99996,100000,'Bottom bell twice. See you Thursday.'),
                  ('Lunch','Friday lunch',2,99977,99978,'Did they confirm all eight places?'),
-                 ('Jacket','silkneedle',12,39819,39820,'Still two doors from the pharmacy?')]
+                 ('Jacket','silkneedle',12,39592,39593,'Still two doors from the pharmacy?')]
         with ThreadPoolExecutor(3) as pool:
             jobs = [pool.submit(propose,*case) for case in cases]
             barrier.wait()

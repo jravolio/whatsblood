@@ -1,5 +1,5 @@
 /// What crosses the sockets: one JSON object in, one out. `docs/CONTRACT.md` is the authority.
-namespace fiod
+namespace engine
 
 pub const LIMIT_DEFAULT: u64 = 50
 pub const LIMIT_MAX: u64 = 100

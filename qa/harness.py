@@ -59,17 +59,18 @@ class Instance:
         self.home = Path(path)
         self.socket = path + '/ipc'
         self.db = self.home / 'qa.sqlite'
-        self.client = (BUILD / 'fio',)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith('FIO_')}
-        self.env.update(FIO_SOCKET=self.socket, FIO_VOICE=str(BUILD / 'voice.wav'),
-                        FIO_DATA_HOME=str(self.home / 'appdata'))
+        self.client = (BUILD / 'wblood',)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith('WBLOOD_')}
+        # An older build ignores these settings. A disposable HOME keeps it off the owner's archive.
+        self.env.update(HOME=str(self.home), WBLOOD_SOCKET=self.socket, WBLOOD_VOICE=str(BUILD / 'voice.wav'),
+                        WBLOOD_DATA_HOME=str(self.home / 'appdata'))
         self.daemon = None
 
     def start(self):
         if not self.db.exists():
             shutil.copyfile(BUILD / 'seed.sqlite', self.db)
         with (self.home / 'daemon.log').open('ab') as log:
-            self.daemon = subprocess.Popen([BUILD / 'fiod', '--db', self.db, '--socket', self.socket],
+            self.daemon = subprocess.Popen([BUILD / 'wblood-engine', '--db', self.db, '--socket', self.socket],
                                            env=self.env, stdout=subprocess.DEVNULL, stderr=log)
         def ready():
             if self.daemon.poll() is not None:
@@ -111,7 +112,7 @@ class Instance:
 
 @contextlib.contextmanager
 def isolated(launch=True):
-    with tempfile.TemporaryDirectory(prefix='fio-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='wblood-', dir='/tmp') as tmp:
         app = Instance(tmp)
         try:
             if launch:

@@ -12,13 +12,13 @@ priv fn kept(chat: u64, body: str, revision: u64) -> WireComposer { WireComposer
 
 priv fn stored(chat: u64, move composers: Vec<WireComposer>) -> WireResult { WireResult { ok: true, store: STORE, chat, composers: move composers } }
 
-priv fn done(mut s: Fio, ticket: Ticket, move result: WireResult) { s.apply(Done { ticket, result: move result }) }
+priv fn done(mut s: Inbox, ticket: Ticket, move result: WireResult) { s.apply(Done { ticket, result: move result }) }
 
 priv fn failed(error: str) -> WireResult { WireResult { error: error.clone() } }
 
 /// A window that keeps replies, before anything has been answered.
-priv fn fresh() -> Fio {
-    let s = Fio.new(look_of(1, false))
+priv fn fresh() -> Inbox {
+    let s = Inbox.new(look_of(1, false))
     s.memory.on = true
     s.ms = 10_000
     s.start()
@@ -26,7 +26,7 @@ priv fn fresh() -> Fio {
 }
 
 /// The same after the engine answered with `r`, on the chat it opened and with nothing left to ask.
-priv fn home(move r: WireResult) -> Fio {
+priv fn home(move r: WireResult) -> Inbox {
     let s = fresh()
     done(mut s, .Resume, move r)
     done(mut s, .Chats, chats())
@@ -38,7 +38,7 @@ priv fn home(move r: WireResult) -> Fio {
 }
 
 /// Lets `ms` pass and returns the requests that are then sent, leaving other work out.
-priv fn after(mut s: Fio, ms: u64) -> Vec<WireRequest> {
+priv fn after(mut s: Inbox, ms: u64) -> Vec<WireRequest> {
     s.ms += ms
     s.keep()
     let out: Vec<WireRequest> = []
@@ -49,7 +49,7 @@ priv fn after(mut s: Fio, ms: u64) -> Vec<WireRequest> {
     out
 }
 
-priv fn shown(s: Fio, chat: u64) -> str {
+priv fn shown(s: Inbox, chat: u64) -> str {
     let out: str = "nothing"
     for a in s.acts { if a is .Write { chat: c, text } { if c == chat { out = text.clone() } } }
     out
@@ -626,7 +626,7 @@ test "another window's newer words do not replace the ones shown here" {
 }
 
 /// A window showing the stored reply "chego às 19h" at revision 4 in chat 1.
-priv fn waiting() -> Fio { home(stored(1, [kept(1, "chego às 19h", 4)])) }
+priv fn waiting() -> Inbox { home(stored(1, [kept(1, "chego às 19h", 4)])) }
 
 /// Chat 1's reply as stored after a send used up revision `sent`.
 priv fn since(body: str, revision: u64, sent: u64) -> WireResult {
@@ -634,7 +634,7 @@ priv fn since(body: str, revision: u64, sent: u64) -> WireResult {
 }
 
 /// A message arrives in chat 1 and the replies are read again, with this answer.
-priv fn told(mut s: Fio, move r: WireResult) {
+priv fn told(mut s: Inbox, move r: WireResult) {
     done(mut s, .Changes, happened(2, 1, "message", 11, 2))
     assert after(mut s, LOOK_MS)[0].op == "resume"
     done(mut s, .Resume, move r)
@@ -750,7 +750,7 @@ test "the log read at launch asks for the replies again at most once" {
 }
 
 test "a window that does not keep replies asks for none" {
-    let s = Fio.new(look_of(1, false))
+    let s = Inbox.new(look_of(1, false))
     s.start()
     done(mut s, .Chats, chats())
     s.set_draft(1, "a")

@@ -1,4 +1,4 @@
-"""Linux source launcher for `wblood --once` and `scripts/headless` on build/fio and build/fiod.
+"""Linux source launcher for `wblood --once` and `scripts/headless` on build/wblood and build/wblood-engine.
 
 Follows packaging/src/launcher.c and supervisor.c with the same lock records, crash limit
 and exit codes. Linux uses a separate archive and has no Mac window or network sandbox.
@@ -21,12 +21,12 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI, ENGINE, SEED = ROOT / 'build' / 'fio', ROOT / 'build' / 'fiod', ROOT / 'build' / 'seed.sqlite'
+CLI, ENGINE, SEED = ROOT / 'build' / 'wblood', ROOT / 'build' / 'wblood-engine', ROOT / 'build' / 'seed.sqlite'
 EXIT_USAGE, EXIT_NO_ENGINE, EXIT_LAUNCH, EXIT_BUSY = 64, 69, 70, 75
 STARTUP, HANDOVER, QUEUE, STOP = 20, 12, 30, 5
 SOCKET_MAX = 96
-ARCHIVE, DATA_LOCK, LOG = 'fio.sqlite', 'fio.lock', 'fio-engine.log'
-LOG_HEAD, LOG_LIMIT = b'fio engine log\n', 1 << 20
+ARCHIVE, DATA_LOCK, LOG = 'whatsblood.sqlite', 'whatsblood.lock', 'whatsblood-engine.log'
+LOG_HEAD, LOG_LIMIT = b'wblood engine log\n', 1 << 20
 PR_SET_PDEATHSIG, RENAME_NOREPLACE = 1, 1
 libc = ctypes.CDLL(None, use_errno=True)
 mode = None
@@ -86,7 +86,7 @@ class Session:
         self.ui, self.supervisor, self.engine, self.once = Proc(), Proc(), Proc(), 0
 
     def write(self, *fds):
-        text = 'fio1 %d %d 0 %d %d 0 %d %d 0 %d' % (self.ui.pid, self.ui.start, self.supervisor.pid,
+        text = 'wblood1 %d %d 0 %d %d 0 %d %d 0 %d' % (self.ui.pid, self.ui.start, self.supervisor.pid,
                                                    self.supervisor.start, self.engine.pid, self.engine.start, self.once)
         for fd in fds:
             if os.pwrite(fd, (text.ljust(255) + '\n').encode(), 0) != 256:
@@ -95,7 +95,7 @@ class Session:
     @classmethod
     def read(cls, fd):
         cols = os.pread(fd, 256, 0).decode('ascii', 'replace').split()
-        if len(cols) != 11 or cols[0] != 'fio1' or not all(c.isdigit() for c in cols[1:]):
+        if len(cols) != 11 or cols[0] != 'wblood1' or not all(c.isdigit() for c in cols[1:]):
             return None
         n = [int(c) for c in cols[1:]]
         s = cls()
@@ -114,13 +114,13 @@ def choose_paths():
     home = os.environ.get('HOME', '')
     if not home.startswith('/'):
         home = pwd.getpwuid(os.getuid()).pw_dir
-    data = os.environ.get('FIO_DATA_HOME') or home + '/.fio-offline'
-    sock = os.environ.get('FIO_SOCKET') or '/tmp/fio-demo-%d/ipc' % os.getuid()
+    data = os.environ.get('WBLOOD_DATA_HOME') or home + '/.whatsblood-offline'
+    sock = os.environ.get('WBLOOD_SOCKET') or '/tmp/wblood-demo-%d/ipc' % os.getuid()
     if len(sock.encode()) >= SOCKET_MAX:
-        raise Refuse(EXIT_LAUNCH, 'FIO_SOCKET must be shorter than %d bytes.' % SOCKET_MAX)
+        raise Refuse(EXIT_LAUNCH, 'WBLOOD_SOCKET must be shorter than %d bytes.' % SOCKET_MAX)
     if not sock.startswith('/') or sock.endswith('/'):
-        raise Refuse(EXIT_LAUNCH, 'FIO_SOCKET must be an absolute path to a socket.')
-    plain_absolute(data, 'FIO_DATA_HOME')
+        raise Refuse(EXIT_LAUNCH, 'WBLOOD_SOCKET must be an absolute path to a socket.')
+    plain_absolute(data, 'WBLOOD_DATA_HOME')
     return home, data, sock
 
 
@@ -206,7 +206,7 @@ def install(dirfd, fd, partial, name):
 def new_lock(dirfd, name):
     # Publish the complete record in one step. A simultaneous opener can
     # distinguish our lock from an empty file that happens to share the name.
-    pending = '.fio.%s.lock' % os.urandom(12).hex()
+    pending = '.wblood.%s.lock' % os.urandom(12).hex()
     fd = open_private_file(dirfd, pending, os.O_RDWR | os.O_CREAT | os.O_EXCL)
     try:
         Session().write(fd)
@@ -308,7 +308,7 @@ def check_socket_paths(dirfd, sock, previous):
                 probe.settimeout(0.25)
                 if probe.connect_ex(path) == errno.ECONNREFUSED:
                     continue
-        raise Refuse(EXIT_BUSY, '%s already exists. Choose another FIO_SOCKET.' % path)
+        raise Refuse(EXIT_BUSY, '%s already exists. Choose another WBLOOD_SOCKET.' % path)
 
 
 def is_archive(fd):
@@ -357,7 +357,7 @@ def prepare_archive(dirfd):
     try:
         if not stat.S_ISREG(os.fstat(seed).st_mode) or not is_archive(seed):
             raise Refuse(EXIT_LAUNCH, 'build/seed.sqlite is damaged.')
-        partial = '.fio.sqlite.%s.partial' % os.urandom(12).hex()
+        partial = '.whatsblood.sqlite.%s.partial' % os.urandom(12).hex()
         fd = open_private_file(dirfd, partial, os.O_RDWR | os.O_CREAT | os.O_EXCL)
         size = os.fstat(seed).st_size
         try:
@@ -498,7 +498,7 @@ def on_stop(signals):
 
 
 def exec_cli(sock, args):
-    env = dict(os.environ, FIO_SOCKET=sock)
+    env = dict(os.environ, WBLOOD_SOCKET=sock)
     os.umask(caller_umask)
     os.execve(CLI, [str(CLI), *args], env)
 
@@ -683,14 +683,14 @@ def main(argv):
     args = argv[2:]
     if mode == 'once' and (not args or args[0].startswith('-')):
         exec_cli(sock, args)
-    for path, what in ((CLI, 'build/fio'), (ENGINE, 'build/fiod')):
+    for path, what in ((CLI, 'build/wblood'), (ENGINE, 'build/wblood-engine')):
         if not os.path.isfile(path) or not os.access(path, os.X_OK):
             raise Refuse(EXIT_LAUNCH, '%s is missing. Build it with make %s.' % (what, 'cli' if path == CLI else 'engine'))
     real = resolved(data)
-    if real in (resolved(home + '/Library/Application Support/Fio Offline'),):
-        raise Refuse(EXIT_LAUNCH, '%s is the Mac app\'s data folder. Use another FIO_DATA_HOME on Linux.' % data)
+    if real in (resolved(home + '/Library/Application Support/WhatsBlood Offline'),):
+        raise Refuse(EXIT_LAUNCH, '%s is the Mac app\'s data folder. Use another WBLOOD_DATA_HOME on Linux.' % data)
     if real in (os.path.realpath(ROOT / 'build'), os.path.dirname(os.path.realpath(SEED))):
-        raise Refuse(EXIT_LAUNCH, '%s holds the sample seed. Use another FIO_DATA_HOME.' % data)
+        raise Refuse(EXIT_LAUNCH, '%s holds the sample seed. Use another WBLOOD_DATA_HOME.' % data)
     data_dir = open_private_dir(data, True)
     socket_dir = open_private_dir(sock.rsplit('/', 1)[0], True)
     lock_name = sock.rsplit('/', 1)[1] + '.lock'

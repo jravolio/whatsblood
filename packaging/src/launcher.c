@@ -33,8 +33,8 @@ static enum { OPEN, HEADLESS, ATTACH, ONCE } mode;
 static mode_t caller_umask;
 
 static bool may_show_alert(void) {
-    return (mode == OPEN || mode == ATTACH) && getppid() == 1 && !getenv("FIO_DATA_HOME") && !getenv("FIO_SNAPSHOT") &&
-           !getenv("FIO_PROBE");
+    return (mode == OPEN || mode == ATTACH) && getppid() == 1 && !getenv("WBLOOD_DATA_HOME") && !getenv("WBLOOD_SNAPSHOT") &&
+           !getenv("WBLOOD_PROBE");
 }
 
 __attribute__((noreturn, format(printf, 2, 3))) static void quit(int code, const char *format, ...) {
@@ -101,39 +101,39 @@ static void find_contents(char contents[PATH_MAX]) {
 }
 
 static void choose_paths(char data[PATH_MAX], char sock[PATH_MAX]) {
-    const char *override = getenv("FIO_DATA_HOME");
+    const char *override = getenv("WBLOOD_DATA_HOME");
     if (override && *override) {
-        if (strlcpy(data, override, PATH_MAX) >= PATH_MAX) quit(EXIT_LAUNCH, "FIO_DATA_HOME is too long.");
+        if (strlcpy(data, override, PATH_MAX) >= PATH_MAX) quit(EXIT_LAUNCH, "WBLOOD_DATA_HOME is too long.");
     } else {
         const char *home = getenv("HOME");
         struct passwd *user = home && home[0] == '/' ? NULL : getpwuid(getuid());
         if (user) home = user->pw_dir;
         if (!home || home[0] != '/') quit(EXIT_LAUNCH, "Could not find your home folder.");
-        if (snprintf(data, PATH_MAX, "%s/Library/Application Support/Fio Offline", home) >= PATH_MAX)
+        if (snprintf(data, PATH_MAX, "%s/Library/Application Support/WhatsBlood Offline", home) >= PATH_MAX)
             quit(EXIT_LAUNCH, "Your home folder path is too long.");
     }
-    override = getenv("FIO_SOCKET");
+    override = getenv("WBLOOD_SOCKET");
     if (override && *override) {
-        if (strlcpy(sock, override, PATH_MAX) >= PATH_MAX) quit(EXIT_LAUNCH, "FIO_SOCKET is too long.");
+        if (strlcpy(sock, override, PATH_MAX) >= PATH_MAX) quit(EXIT_LAUNCH, "WBLOOD_SOCKET is too long.");
     } else {
-        snprintf(sock, PATH_MAX, "/tmp/fio-demo-%u/ipc", getuid());
+        snprintf(sock, PATH_MAX, "/tmp/wblood-demo-%u/ipc", getuid());
     }
-    if (strlen(sock) >= FIO_SOCKET_MAX) quit(EXIT_LAUNCH, "FIO_SOCKET must be shorter than %d bytes.", FIO_SOCKET_MAX);
-    if (sock[0] != '/' || !*path_leaf(sock)) quit(EXIT_LAUNCH, "FIO_SOCKET must be an absolute path to a socket.");
+    if (strlen(sock) >= WBLOOD_SOCKET_MAX) quit(EXIT_LAUNCH, "WBLOOD_SOCKET must be shorter than %d bytes.", WBLOOD_SOCKET_MAX);
+    if (sock[0] != '/' || !*path_leaf(sock)) quit(EXIT_LAUNCH, "WBLOOD_SOCKET must be an absolute path to a socket.");
 }
 
 // A probe can post sample messages and clear saved replies. Keep scripted launches off the
 // ordinary archive and its socket, including when a test runs with --attach.
 static void check_test_paths(const char *data, const char *sock) {
     if (mode != OPEN && mode != ATTACH) return;
-    const char *shot = getenv("FIO_SNAPSHOT"), *probe = getenv("FIO_PROBE");
+    const char *shot = getenv("WBLOOD_SNAPSHOT"), *probe = getenv("WBLOOD_PROBE");
     if ((!shot || !*shot) && (!probe || !*probe)) return;
-    const char *override = getenv("FIO_DATA_HOME"), *home = getenv("HOME");
-    char default_sock[FIO_SOCKET_MAX], default_data[PATH_MAX];
-    snprintf(default_sock, sizeof default_sock, "/tmp/fio-demo-%u/ipc", getuid());
-    snprintf(default_data, sizeof default_data, "%s/Library/Application Support/Fio Offline", home ? home : "");
+    const char *override = getenv("WBLOOD_DATA_HOME"), *home = getenv("HOME");
+    char default_sock[WBLOOD_SOCKET_MAX], default_data[PATH_MAX];
+    snprintf(default_sock, sizeof default_sock, "/tmp/wblood-demo-%u/ipc", getuid());
+    snprintf(default_data, sizeof default_data, "%s/Library/Application Support/WhatsBlood Offline", home ? home : "");
     if (!override || !*override || strcmp(data, default_data) == 0 || strcmp(sock, default_sock) == 0)
-        quit(EXIT_USAGE, "Offscreen tests need a separate FIO_DATA_HOME and FIO_SOCKET.");
+        quit(EXIT_USAGE, "Offscreen tests need a separate WBLOOD_DATA_HOME and WBLOOD_SOCKET.");
 }
 
 static int open_parent(const char *path, bool create) {
@@ -141,7 +141,7 @@ static int open_parent(const char *path, bool create) {
     strlcpy(parent, path, sizeof parent);
     *strrchr(parent, '/') = 0;
     int fd = open_private_dir(parent, create);
-    if (fd < 0) quit(EXIT_LAUNCH, "%s", fio_error);
+    if (fd < 0) quit(EXIT_LAUNCH, "%s", wblood_error);
     return fd;
 }
 
@@ -149,9 +149,9 @@ static int open_parent(const char *path, bool create) {
 static void stop_orphan(const Session *session, double *since) {
     if (proc_alive(&session->supervisor) || !proc_alive(&session->engine)) return;
     if (!*since) {
-        *since = fio_now();
+        *since = wblood_now();
         kill(session->engine.pid, SIGTERM);
-    } else if (fio_now() - *since > kOrphanGrace) {
+    } else if (wblood_now() - *since > kOrphanGrace) {
         kill(session->engine.pid, SIGKILL);
     }
 }
@@ -166,12 +166,12 @@ static bool peek_session(int dir, const char *name, Session *out) {
 // Waits out a session that is closing or running one command, and stops an engine whose
 // supervisor and UI are gone. A lasting session is returned in *host with -1, or refused.
 static int take_lock(int dir, const char *name, Session *host) {
-    double start = fio_now(), orphan_since = 0;
+    double start = wblood_now(), orphan_since = 0;
     for (;;) {
         bool busy;
         int fd = lock_file(dir, name, &busy);
         if (fd >= 0) return fd;
-        if (!busy) quit(EXIT_LAUNCH, "%s", fio_error);
+        if (!busy) quit(EXIT_LAUNCH, "%s", wblood_error);
         Session other = {0};
         bool known = peek_session(dir, name, &other), in_use = known && proc_alive(&other.ui);
         if (in_use && !other.once) {
@@ -180,7 +180,7 @@ static int take_lock(int dir, const char *name, Session *host) {
             return -1;
         }
         if (known && !in_use) stop_orphan(&other, &orphan_since);
-        if (fio_now() - start > (mode == ONCE ? kQueueLimit : kHandoverLimit))
+        if (wblood_now() - start > (mode == ONCE ? kQueueLimit : kHandoverLimit))
             quit(EXIT_BUSY, in_use ? "An agent command is still using this archive or socket."
                                    : "The previous WhatsBlood session has not closed yet.");
         usleep(20000);
@@ -194,7 +194,7 @@ static bool is_sqlite(int fd) {
 
 // Creates the archive from the seed once. An existing archive is only ever checked.
 static void prepare_archive(int dir, const char *seed_path) {
-    static const char *sidecars[] = {FIO_ARCHIVE "-wal", FIO_ARCHIVE "-shm", FIO_ARCHIVE "-journal"};
+    static const char *sidecars[] = {WBLOOD_ARCHIVE "-wal", WBLOOD_ARCHIVE "-shm", WBLOOD_ARCHIVE "-journal"};
     const char *leftover = NULL;
     for (int i = 0; i < 3; i++) {
         int fd = open_private_file(dir, sidecars[i], O_RDONLY);
@@ -202,30 +202,30 @@ static void prepare_archive(int dir, const char *seed_path) {
             leftover = sidecars[i];
             close(fd);
         } else if (errno != ENOENT) {
-            quit(EXIT_LAUNCH, "%s", fio_error);
+            quit(EXIT_LAUNCH, "%s", wblood_error);
         }
     }
-    int fd = open_private_file(dir, FIO_ARCHIVE, O_RDONLY);
+    int fd = open_private_file(dir, WBLOOD_ARCHIVE, O_RDONLY);
     if (fd >= 0) {
-        if (!is_sqlite(fd)) quit(EXIT_LAUNCH, "The saved archive %s is damaged. It was left unchanged.", FIO_ARCHIVE);
+        if (!is_sqlite(fd)) quit(EXIT_LAUNCH, "The saved archive %s is damaged. It was left unchanged.", WBLOOD_ARCHIVE);
         fchmod(fd, 0600);
         close(fd);
         return;
     }
-    if (errno != ENOENT) quit(EXIT_LAUNCH, "%s", fio_error);
+    if (errno != ENOENT) quit(EXIT_LAUNCH, "%s", wblood_error);
     // SQLite would replay an old journal into a fresh copy.
-    if (leftover) quit(EXIT_LAUNCH, "%s is missing but %s remains. Nothing was changed.", FIO_ARCHIVE, leftover);
+    if (leftover) quit(EXIT_LAUNCH, "%s is missing but %s remains. Nothing was changed.", WBLOOD_ARCHIVE, leftover);
 
     int seed = open(seed_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (seed < 0 || !is_sqlite(seed)) quit(EXIT_LAUNCH, "The bundled sample archive is damaged.");
     char partial[64];
-    snprintf(partial, sizeof partial, "." FIO_ARCHIVE ".%08x%08x.partial", arc4random(), arc4random());
+    snprintf(partial, sizeof partial, "." WBLOOD_ARCHIVE ".%08x%08x.partial", arc4random(), arc4random());
     fd = open_private_file(dir, partial, O_RDWR | O_CREAT | O_EXCL);
-    if (fd < 0) quit(EXIT_LAUNCH, "%s", fio_error);
+    if (fd < 0) quit(EXIT_LAUNCH, "%s", wblood_error);
     struct stat from, to;
     bool copied = fcopyfile(seed, fd, NULL, COPYFILE_DATA) == 0 && fsync(fd) == 0 && fstat(seed, &from) == 0 &&
                   fstat(fd, &to) == 0 && from.st_size == to.st_size && same_private_file(dir, partial, fd) &&
-                  renameatx_np(dir, partial, dir, FIO_ARCHIVE, RENAME_EXCL) == 0;
+                  renameatx_np(dir, partial, dir, WBLOOD_ARCHIVE, RENAME_EXCL) == 0;
     int reason = errno;
     if (!copied && same_private_file(dir, partial, fd)) unlinkat(dir, partial, 0);
     close(fd);
@@ -247,12 +247,12 @@ static void pass_fd(posix_spawn_file_actions_t *files, int fd, int target, int c
 // Returns the end of the pipe that windows hold. See FD_WINDOWS.
 static int start_supervisor(const char *program, const char *engine, const char *archive, const char *sock, int data_dir,
                             int socket_dir) {
-    int log = open_private_file(data_dir, FIO_LOG, O_WRONLY | O_CREAT | O_APPEND);
-    if (log < 0) quit(EXIT_LAUNCH, "%s", fio_error);
-    static const char log_head[] = "fio engine log\n";
-    int log_check = open_private_file(data_dir, FIO_LOG, O_RDONLY);
+    int log = open_private_file(data_dir, WBLOOD_LOG, O_WRONLY | O_CREAT | O_APPEND);
+    if (log < 0) quit(EXIT_LAUNCH, "%s", wblood_error);
+    static const char log_head[] = "wblood engine log\n";
+    int log_check = open_private_file(data_dir, WBLOOD_LOG, O_RDONLY);
     if (log_check < 0 || !file_starts_with(log_check, log_head, true))
-        quit(EXIT_LAUNCH, "%s was not written by WhatsBlood. It was left unchanged.", FIO_LOG);
+        quit(EXIT_LAUNCH, "%s was not written by WhatsBlood. It was left unchanged.", WBLOOD_LOG);
     close(log_check);
     struct stat log_info = {0};
     if (fstat(log, &log_info) == 0 && log_info.st_size > kLogLimit && ftruncate(log, 0) == 0) log_info.st_size = 0;
@@ -304,10 +304,10 @@ static int start_supervisor(const char *program, const char *engine, const char 
 
     char reply[1024] = {0};
     size_t used = 0;
-    double limit = fio_now() + kStartupLimit;
+    double limit = wblood_now() + kStartupLimit;
     while (used < sizeof reply - 1 && !strchr(reply, '\n')) {
         struct pollfd wait = {.fd = status[0], .events = POLLIN};
-        int left = (int)((limit - fio_now()) * 1000);
+        int left = (int)((limit - wblood_now()) * 1000);
         if (left <= 0) break;
         int ready = poll(&wait, 1, left);
         if (ready < 0 && errno == EINTR) continue;
@@ -320,7 +320,7 @@ static int start_supervisor(const char *program, const char *engine, const char 
     if (end) *end = 0;
     if (strcmp(reply, "ready") != 0)
         quit(EXIT_LAUNCH, "%s Details are in %s next to the archive.", *reply ? reply : "The engine did not start.",
-             FIO_LOG);
+             WBLOOD_LOG);
     return held[1];
 }
 
@@ -348,21 +348,21 @@ __attribute__((noreturn)) static void serve(const char *sock, int socket_dir, co
         stopped = event.filter == EVFILT_PROC;
     }
     if (!stopped && proc_alive(&session.supervisor)) kill(session.supervisor.pid, SIGTERM);
-    double start = fio_now(), orphan_since = 0;
+    double start = wblood_now(), orphan_since = 0;
     bool abandoned = false;
     // Both locks stay held here, so no other session can start until everything has stopped.
     while (session_read(data_lock, &session) &&
            (proc_alive(&session.supervisor) || proc_alive(&session.engine))) {
         abandoned = !proc_alive(&session.supervisor);
         stop_orphan(&session, &orphan_since);
-        if (fio_now() - start > kHandoverLimit) quit(EXIT_LAUNCH, "The engine did not stop.");
+        if (wblood_now() - start > kHandoverLimit) quit(EXIT_LAUNCH, "The engine did not stop.");
         usleep(5000);
     }
     if (abandoned && session.supervisor.pid) {
         if (observed) clear_sockets(socket_dir, sock, &endpoints);
         if (same_private_file(socket_dir, lock_name, socket_lock)) unlinkat(socket_dir, lock_name, 0);
     }
-    if (stopped) quit(EXIT_LAUNCH, "The engine stopped. Details are in %s next to the archive.", FIO_LOG);
+    if (stopped) quit(EXIT_LAUNCH, "The engine stopped. Details are in %s next to the archive.", WBLOOD_LOG);
     exit(0);
 }
 
@@ -371,7 +371,7 @@ __attribute__((noreturn)) static void become(const char *item, const char *conte
     char program[PATH_MAX], voice[PATH_MAX];
     bundle_path(program, contents, item);
     bundle_path(voice, contents, "Resources/voice.wav");
-    if (setenv("FIO_SOCKET", sock, 1) != 0 || setenv("FIO_VOICE", voice, 1) != 0) quit(EXIT_LAUNCH, "Out of memory.");
+    if (setenv("WBLOOD_SOCKET", sock, 1) != 0 || setenv("WBLOOD_VOICE", voice, 1) != 0) quit(EXIT_LAUNCH, "Out of memory.");
     umask(caller_umask);
     argv[0] = program;
     execv(program, argv);
@@ -391,27 +391,27 @@ __attribute__((noreturn)) static void attach(const char *contents, const char *s
         st.st_uid != getuid() || !socket_answers(sock, 0))
         quit(EXIT_NO_ENGINE, "No engine is answering at %s.", sock);
     argv[1] = NULL;
-    become("MacOS/FioUI", contents, sock, argv);
+    become("MacOS/WhatsBloodUI", contents, sock, argv);
 }
 
 // Becomes the CLI when a lasting session owns this archive on this socket. Otherwise returns the
 // archive lock, and the caller starts an engine for this one command.
 static int join_session(int data_dir, int socket_dir, const char *lock_name, const char *contents, const char *sock,
                         char **argv) {
-    char agent[FIO_SOCKET_MAX + 8];
+    char agent[WBLOOD_SOCKET_MAX + 8];
     snprintf(agent, sizeof agent, "%s.agent", sock);
-    double start = fio_now();
+    double start = wblood_now();
     for (;;) {
         Session host = {0}, other = {0};
-        int fd = take_lock(data_dir, FIO_DATA_LOCK, &host);
+        int fd = take_lock(data_dir, WBLOOD_DATA_LOCK, &host);
         if (fd >= 0) return fd;
         if (peek_session(socket_dir, lock_name, &other) && proc_same(&other.ui, &host.ui)) {
-            if (host.engine.pid && socket_answers(agent, host.engine.pid)) become("Helpers/fio", contents, sock, argv);
-        } else if (peek_session(data_dir, FIO_DATA_LOCK, &other) && proc_same(&other.ui, &host.ui)) {
+            if (host.engine.pid && socket_answers(agent, host.engine.pid)) become("Helpers/wblood", contents, sock, argv);
+        } else if (peek_session(data_dir, WBLOOD_DATA_LOCK, &other) && proc_same(&other.ui, &host.ui)) {
             // Still the same session, so the mismatch is real and not a session that just closed.
             quit(EXIT_BUSY, "This archive is open in a WhatsBlood session on another socket.");
         }
-        if (fio_now() - start > kStartupLimit) quit(EXIT_BUSY, "The running WhatsBlood session is not answering.");
+        if (wblood_now() - start > kStartupLimit) quit(EXIT_BUSY, "The running WhatsBlood session is not answering.");
         usleep(20000);
     }
 }
@@ -430,17 +430,17 @@ int main(int argc, char **argv) {
     check_test_paths(data, sock);
     if (mode == ATTACH) attach(contents, sock, argv);
     // The CLI's command comes first. Anything else is its help or a usage error and needs no engine.
-    if (mode == ONCE && (argc == 2 || argv[2][0] == '-')) become("Helpers/fio", contents, sock, argv + 1);
-    bundle_path(unused, contents, "MacOS/FioUI");
-    bundle_path(engine, contents, "Helpers/fiod");
-    bundle_path(supervisor, contents, "Helpers/fio-supervisor");
+    if (mode == ONCE && (argc == 2 || argv[2][0] == '-')) become("Helpers/wblood", contents, sock, argv + 1);
+    bundle_path(unused, contents, "MacOS/WhatsBloodUI");
+    bundle_path(engine, contents, "Helpers/wblood-engine");
+    bundle_path(supervisor, contents, "Helpers/wblood-supervisor");
     bundle_path(seed, contents, "Resources/seed.sqlite");
     bundle_path(unused, contents, "Resources/voice.wav");
 
     int data_dir = open_private_dir(data, true);
-    if (data_dir < 0) quit(EXIT_LAUNCH, "%s", fio_error);
+    if (data_dir < 0) quit(EXIT_LAUNCH, "%s", wblood_error);
     int socket_dir = open_parent(sock, true);
-    if (snprintf(archive, sizeof archive, "%s/%s", data, FIO_ARCHIVE) >= (int)sizeof archive)
+    if (snprintf(archive, sizeof archive, "%s/%s", data, WBLOOD_ARCHIVE) >= (int)sizeof archive)
         quit(EXIT_LAUNCH, "The archive path is too long.");
 
     char lock_name[NAME_MAX + 1];
@@ -450,7 +450,7 @@ int main(int argc, char **argv) {
         if (strcmp(argv[2], "watch") == 0)
             quit(EXIT_NO_ENGINE, "watch needs a running session. Open WhatsBlood or start it with --headless.");
     } else {
-        data_lock = take_lock(data_dir, FIO_DATA_LOCK, NULL);
+        data_lock = take_lock(data_dir, WBLOOD_DATA_LOCK, NULL);
     }
     socket_lock = take_lock(socket_dir, lock_name, NULL);
     Session session = {.once = mode == ONCE};
@@ -460,14 +460,14 @@ int main(int argc, char **argv) {
     session_write(data_lock, &session);
 
     SocketResult sockets = clear_sockets(socket_dir, sock, NULL);
-    if (sockets != SOCKETS_CLEAR) quit(sockets == SOCKETS_BUSY ? EXIT_BUSY : EXIT_LAUNCH, "%s", fio_error);
+    if (sockets != SOCKETS_CLEAR) quit(sockets == SOCKETS_BUSY ? EXIT_BUSY : EXIT_LAUNCH, "%s", wblood_error);
     prepare_archive(data_dir, seed);
     int windows = start_supervisor(supervisor, engine, archive, sock, data_dir, socket_dir);
 
     if (mode == HEADLESS) serve(sock, socket_dir, lock_name);
-    if (mode == ONCE) become("Helpers/fio", contents, sock, argv + 1);
+    if (mode == ONCE) become("Helpers/wblood", contents, sock, argv + 1);
     // Stdin, because NSTask passes that and nothing else to a window opened from this one.
     if (dup2(windows, STDIN_FILENO) != STDIN_FILENO || fcntl(STDIN_FILENO, F_SETFD, 0) != 0)
         quit(EXIT_LAUNCH, "Could not prepare the window: %s.", strerror(errno));
-    become("MacOS/FioUI", contents, sock, argv);
+    become("MacOS/WhatsBloodUI", contents, sock, argv);
 }

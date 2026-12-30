@@ -21,21 +21,21 @@ pub const REACT_W: f32 = 225.0
 priv const REACT_PAD: f32 = 4.0
 
 /// Whether this message can take a reaction, a pin or a reply.
-pub fn Fio.answerable(s: Fio, m: WireMessage) -> bool {
+pub fn Inbox.answerable(s: Inbox, m: WireMessage) -> bool {
     if s.chat(m.chat) is .Some(c) { !c.blocked && !c.restricted && !c.locked } else { false }
 }
 
 /// Choosing the reaction that is already there takes it off.
-pub fn Fio.react(mut s: Fio, chat: u64, id: u64, revision: u64, emoji: str) {
+pub fn Inbox.react(mut s: Inbox, chat: u64, id: u64, revision: u64, emoji: str) {
     let .Some(m) = s.message(chat, id) else { return }
     let body = if m.reaction == emoji { "" } else { emoji.clone() }
     s.message_change("react", chat, id, revision, body, 0)
 }
 
-pub fn Fio.react_h(s: Fio) -> f32 { 2.0 * REACT_PAD + CELL_H * (if s.menu.all { 2.0 } else { 1.0 }) }
+pub fn Inbox.react_h(s: Inbox) -> f32 { 2.0 * REACT_PAD + CELL_H * (if s.menu.all { 2.0 } else { 1.0 }) }
 
 /// The emoji to pick from, with the current one marked.
-pub fn react_bar(s: Fio, mut v: ui.View<Msg>, key: str, x: f32, y: f32, chat: u64, id: u64) {
+pub fn react_bar(s: Inbox, mut v: ui.View<Msg>, key: str, x: f32, y: f32, chat: u64, id: u64) {
     let l = s.look
     let now = if s.message(chat, id) is .Some(m) { m.reaction.clone() } else { "" }
     let all = reactions()
@@ -61,7 +61,7 @@ pub fn react_bar(s: Fio, mut v: ui.View<Msg>, key: str, x: f32, y: f32, chat: u6
     }
 }
 
-priv fn react_cell(s: Fio, mut v: ui.View<Msg>, i: u64, emoji: str, on: bool, chat: u64, id: u64) {
+priv fn react_cell(s: Inbox, mut v: ui.View<Msg>, i: u64, emoji: str, on: bool, chat: u64, id: u64) {
     let l = s.look
     let st = v.style(ui.Style { bg: if on { paint(l.chosen) } else { wash(l.ink, 0.0) }, hover_bg: paint(l.chosen), pressed_bg: paint(l.button), corners: .Capsule })
     v.row_ix(i, ui.Box { w: .Fixed { pt: CELL }, h: .Fixed { pt: CELL_H }, align: .Center, justify: .Center, style: st }) { mut v =>
@@ -72,7 +72,7 @@ priv fn react_cell(s: Fio, mut v: ui.View<Msg>, i: u64, emoji: str, on: bool, ch
 }
 
 /// Everything in an archive on this Mac was reacted to by its owner, so there is one line to show.
-pub fn reaction_card(s: Fio, mut v: ui.View<Msg>) {
+pub fn reaction_card(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let .Some(m) = s.message(s.menu.chat, s.menu.id) else { return }
     if m.reaction.is_empty() { return }
@@ -103,7 +103,7 @@ priv const PILL_LAP: f32 = 6.0
 
 /// The reaction hangs over the bubble's lower edge, on the side the bubble is on. `inset` is where
 /// the bubble itself starts, past the tail and any face.
-pub fn reaction_pill(s: Fio, mut v: ui.View<Msg>, m: WireMessage, inset: f32) {
+pub fn reaction_pill(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, inset: f32) {
     let l = s.look
     let edge = if l.dark { l.canvas } else { l.line }
     let st = v.style(ui.Style { bg: paint(l.raised), hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), border_w: 1.0, border: paint(edge), corners: .Capsule })
@@ -145,7 +145,7 @@ priv fn quote_ink(l: Look, who: str, mine: bool, on_mine: bool) -> u32 {
 }
 
 /// A recording is named, not transcribed.
-priv fn Fio.said_in(s: Fio, m: WireMessage) -> (str, str) {
+priv fn Inbox.said_in(s: Inbox, m: WireMessage) -> (str, str) {
     if m.kind == "voice" {
         let name = s.tr("Mensagem de voz", "Voice message")
         return (if m.duration > 0 { "$name (${span(m.duration * 1000)})" } else { name }, "mic.fill")
@@ -154,7 +154,7 @@ priv fn Fio.said_in(s: Fio, m: WireMessage) -> (str, str) {
 }
 
 /// What `m` answers, if it answers anything.
-pub fn Fio.quote_in(s: Fio, m: WireMessage) -> Option<Quote> {
+pub fn Inbox.quote_in(s: Inbox, m: WireMessage) -> Option<Quote> {
     if m.reply_to == 0 { return .None }
     let l = s.look
     if m.quote.is_empty() && m.quote_sender.is_empty() && !m.quote_mine {
@@ -168,7 +168,7 @@ pub fn Fio.quote_in(s: Fio, m: WireMessage) -> Option<Quote> {
 }
 
 /// The message about to be answered.
-pub fn Fio.quote_of(s: Fio, m: WireMessage) -> Quote {
+pub fn Inbox.quote_of(s: Inbox, m: WireMessage) -> Quote {
     let (text, symbol) = s.said_in(m)
     Quote { who: if m.mine { s.label(.You) } else { m.sender.clone() }, text, symbol, ink: quote_ink(s.look, m.sender, m.mine, false), source: m.id }
 }
@@ -210,7 +210,7 @@ pub fn quoted(mut v: ui.View<Msg>, l: Look, move q: Quote, room: f32, most: u64)
 }
 
 /// A coloured edge, who said it, and the first of the words. A press goes to the original.
-pub fn quote_box(s: Fio, mut v: ui.View<Msg>, key: str, x: Quoted, chat: u64, w: f32, soft: u32) {
+pub fn quote_box(s: Inbox, mut v: ui.View<Msg>, key: str, x: Quoted, chat: u64, w: f32, soft: u32) {
     let l = s.look
     let (name, said) = (quote_name(l), said_font(l))
     let rows = x.lines.len().to_f32() * said.line_height + (if x.q.who.is_empty() { 0.0 } else { name.line_height })
@@ -237,13 +237,13 @@ pub fn quote_box(s: Fio, mut v: ui.View<Msg>, key: str, x: Quoted, chat: u64, w:
 }
 
 /// The quote inside a bubble, if it has one, wrapped for the room the bubble has.
-pub fn Fio.quote_for(s: Fio, mut v: ui.View<Msg>, m: WireMessage) -> Option<Quoted> {
+pub fn Inbox.quote_for(s: Inbox, mut v: ui.View<Msg>, m: WireMessage) -> Option<Quoted> {
     let q = s.quote_in(m)
     if move q is .Some(found) { .Some(quoted(mut v, s.look, move found, s.quote_room(m), QUOTE_LINES)) } else { .None }
 }
 
 /// The message being answered, above the reply and on the same three columns: symbol, words, button.
-pub fn reply_strip(s: Fio, mut v: ui.View<Msg>, side: f32) {
+pub fn reply_strip(s: Inbox, mut v: ui.View<Msg>, side: f32) {
     let l = s.look
     let .Some(m) = s.replying(s.open) else { return }
     let w = s.main_w() - 2.0 * (side + DISC + 8.0)
@@ -261,7 +261,7 @@ pub fn reply_strip(s: Fio, mut v: ui.View<Msg>, side: f32) {
 // Marks beside the time
 
 /// The words in a bubble's corner: whether it was edited, then the time.
-pub fn Fio.stamp_words(s: Fio, m: WireMessage) -> str {
+pub fn Inbox.stamp_words(s: Inbox, m: WireMessage) -> str {
     if m.edited_at > 0 { "${s.tr("Editada", "Edited")} ${s.clock(m.ts)}" } else { s.clock(m.ts) }
 }
 
@@ -269,11 +269,11 @@ priv const STAMP_MARK: f32 = 11.0
 pub const STAMP_GAP: f32 = 3.0
 
 /// The room the pin and the star take before the time.
-pub fn Fio.stamp_marks_w(s: Fio, m: WireMessage) -> f32 {
+pub fn Inbox.stamp_marks_w(s: Inbox, m: WireMessage) -> f32 {
     (if s.is_pinned(m) { STAMP_MARK + STAMP_GAP } else { 0.0 }) + (if m.starred { STAMP_MARK + STAMP_GAP } else { 0.0 })
 }
 
-pub fn stamp_marks(s: Fio, mut v: ui.View<Msg>, m: WireMessage, rgb: u32) {
+pub fn stamp_marks(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, rgb: u32) {
     let ink = ui.Color.from_rgb(rgb, 1.0)
     if s.is_pinned(m) {
         v.system_symbol("pin", "pin.fill", STAMP_MARK, 9.0, 1, .Color { color: ink })
@@ -297,7 +297,7 @@ pub fn pin_next(pins: Vec<WireMessage>, picked: u64) -> u64 {
 }
 
 /// Under the chat's title while something is pinned: a press goes to it, and the button lists them all.
-pub fn pinned_bar(s: Fio, mut v: ui.View<Msg>, side: f32) {
+pub fn pinned_bar(s: Inbox, mut v: ui.View<Msg>, side: f32) {
     let l = s.look
     if s.h < PIN_MIN_H { return }
     let pins = s.pins_of(s.open)
@@ -352,7 +352,7 @@ pub fn pin_secs(name: str) -> u64 {
 
 /// Whose words the native text view holds: the message being edited or a file's caption, the open
 /// chat's reply, or nobody's while something else covers them.
-pub fn Fio.editor_for(s: Fio) -> u64 {
+pub fn Inbox.editor_for(s: Inbox) -> u64 {
     if s.menu.name == "editMessage" || s.captioning() { EDITOR } else if s.help || s.menu.up() { 0 } else { s.open }
 }
 
@@ -373,7 +373,7 @@ priv fn before_edit(mut v: ui.View<Msg>, body: str, font: ui.Font) -> Vec<str> {
 }
 
 /// The sheet is only as tall as what is in it, and grows with the words.
-pub fn Fio.edit_h(s: Fio, mut v: ui.View<Msg>) -> f32 {
+pub fn Inbox.edit_h(s: Inbox, mut v: ui.View<Msg>) -> f32 {
     let l = s.look
     let n = if s.message(s.menu.chat, s.menu.id) is .Some(m) { before_edit(mut v, m.body, body_font(l)).len() } else { 0 }
     let tall = std.num.clamp(s.composer_h, l.body_line, l.body_line * 7.0)
@@ -381,7 +381,7 @@ pub fn Fio.edit_h(s: Fio, mut v: ui.View<Msg>) -> f32 {
 }
 
 /// The message as it stands, then the box its words are changed in.
-pub fn edit_message(s: Fio, mut v: ui.View<Msg>) {
+pub fn edit_message(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let .Some(m) = s.message(s.menu.chat, s.menu.id) else {
         empty_tip(s, mut v, "pencil", s.tr("Mensagem indisponível", "Message unavailable"), s.tr("Ela não está mais nesta conversa.", "It is no longer in this chat."))

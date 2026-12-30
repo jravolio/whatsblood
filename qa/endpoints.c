@@ -11,11 +11,11 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-char fio_error[1024];
-bool fio_fail(const char *format, ...) {
+char wblood_error[1024];
+bool wblood_fail(const char *format, ...) {
     va_list args;
     va_start(args, format);
-    vsnprintf(fio_error, sizeof fio_error, format, args);
+    vsnprintf(wblood_error, sizeof wblood_error, format, args);
     va_end(args);
     return false;
 }
@@ -49,7 +49,7 @@ static void foreign_listener(int dir, const char *path, const char *active, cons
 }
 
 int main(void) {
-    char folder[] = "/tmp/fio-endpoints-XXXXXX";
+    char folder[] = "/tmp/wblood-endpoints-XXXXXX";
     assert(mkdtemp(folder));
     int dir = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     assert(dir >= 0);

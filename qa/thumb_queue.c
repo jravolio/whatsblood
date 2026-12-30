@@ -45,12 +45,12 @@ static void once(void) {
     thumb_finish(result(a, THUMB_MISSING));
     assert(thumb_push(folder(), key, 480) == THUMB_ACCEPTED);
     assert(!thumb_next(&a));
-    assert(fio_ui_thumb_ready() == 1);
-    assert(fio_ui_thumb_take(got, THUMB_KEY-1, info, 6, pixels, 4) == UINT64_MAX);
-    assert(fio_ui_thumb_take(got, THUMB_KEY, info, 5, pixels, 4) == UINT64_MAX);
-    assert(fio_ui_thumb_take(got, THUMB_KEY, info, 6, pixels, 4) == 0);
+    assert(wblood_ui_thumb_ready() == 1);
+    assert(wblood_ui_thumb_take(got, THUMB_KEY-1, info, 6, pixels, 4) == UINT64_MAX);
+    assert(wblood_ui_thumb_take(got, THUMB_KEY, info, 5, pixels, 4) == UINT64_MAX);
+    assert(wblood_ui_thumb_take(got, THUMB_KEY, info, 6, pixels, 4) == 0);
     assert(info[0] == THUMB_MISSING && !info[2] && !memcmp(got, key, THUMB_KEY));
-    assert(fio_ui_thumb_take(got, THUMB_KEY, info, 6, pixels, 4) == UINT64_MAX);
+    assert(wblood_ui_thumb_take(got, THUMB_KEY, info, 6, pixels, 4) == UINT64_MAX);
     for (int i = 1; i <= THUMB_SLOTS; ++i) {
         key[0] = (uint8_t)i;
         assert(thumb_push(folder(), key, 480) == (i == 1 ? THUMB_START : THUMB_ACCEPTED));
@@ -62,7 +62,7 @@ static void once(void) {
     while (thumb_next(&a)) thumb_finish(result(a, THUMB_READY));
     for (int i = 1; i <= THUMB_SLOTS; ++i) {
         bool small = i == 1;
-        assert(fio_ui_thumb_take(got, THUMB_KEY, info, 6, pixels, small ? 3 : 4) == (small ? 0 : 4));
+        assert(wblood_ui_thumb_take(got, THUMB_KEY, info, 6, pixels, small ? 3 : 4) == (small ? 0 : 4));
         assert(got[0] == i && info[0] == (small ? THUMB_PLAIN : THUMB_READY));
         if (small) assert(!info[2] && !info[3]);
         else assert(pixels[0] == i && pixels[3] == 255);
@@ -81,17 +81,17 @@ static void switch_chat(void) {
     assert(thumb_next(&a));
     key[0]++;
     assert(thumb_push(queued, key, 480) == THUMB_ACCEPTED);
-    fio_ui_thumb_forget();
+    wblood_ui_thumb_forget();
     closed(queued);
-    assert(!fio_ui_thumb_ready() && fcntl(a.store, F_GETFD) != -1);
+    assert(!wblood_ui_thumb_ready() && fcntl(a.store, F_GETFD) != -1);
     // Same key in the new chat must queue again even while the old decode runs.
     assert(thumb_push(folder(), a.key, 480) == THUMB_ACCEPTED);
     thumb_finish(result(a, THUMB_READY));
-    assert(!fio_ui_thumb_ready());
+    assert(!wblood_ui_thumb_ready());
     assert(thumb_next(&a) && a.key[0] == 2);
     thumb_finish(result(a, THUMB_PLAIN));
-    assert(!thumb_next(&a) && fio_ui_thumb_ready() == 1);
-    fio_ui_thumb_forget();
+    assert(!thumb_next(&a) && wblood_ui_thumb_ready() == 1);
+    wblood_ui_thumb_forget();
 }
 
 static atomic_bool stop;
@@ -115,17 +115,17 @@ static void stress(void) {
     for (unsigned i = 1; i <= 10000; i++) {
         key[0] = 1 + i % 100;
         thumb_push(folder(), key, 480);
-        if (i % 23 == 0) fio_ui_thumb_forget();
-        if (fio_ui_thumb_ready()) {
-            assert(fio_ui_thumb_take(got, THUMB_KEY, info, 6, pixels, 4) == 4);
+        if (i % 23 == 0) wblood_ui_thumb_forget();
+        if (wblood_ui_thumb_ready()) {
+            assert(wblood_ui_thumb_take(got, THUMB_KEY, info, 6, pixels, 4) == 4);
             assert(got[0] == pixels[0] && info[0] == THUMB_READY);
             n++;
         }
     }
     atomic_store(&stop, true);
     assert(pthread_join(thread, NULL) == 0);
-    fio_ui_thumb_forget();
-    assert(!fio_ui_thumb_ready() && n > 0);
+    wblood_ui_thumb_forget();
+    assert(!wblood_ui_thumb_ready() && n > 0);
 }
 
 int main(void) {

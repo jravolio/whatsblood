@@ -11,7 +11,7 @@ from harness import isolated
 MARINA, LISBON, SEALED, LUKASZ = 1, 2, 3, 12
 LAST = 253402300799
 SAID = 'deleted=0 AND chat NOT IN (SELECT id FROM chats WHERE restricted)'
-CAPTIONED = ('ab' * 16, 'Plano 7.pdf', 'Quintal çedilha\nhttps://fio.example/a "x" $(id)')
+CAPTIONED = ('ab' * 16, 'Plano 7.pdf', 'Quintal çedilha\nhttps://wblood.example/a "x" $(id)')
 
 
 def ids(reply):

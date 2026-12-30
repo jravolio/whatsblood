@@ -15,7 +15,7 @@ import unittest
 from harness import BUILD, ROOT, isolated, wait_until
 
 EXAMPLES = ROOT / 'examples/plugins'
-ONCE_READY = sys.platform != 'darwin' or (BUILD / 'WhatsBlood.app/Contents/MacOS/WhatsBlood').exists()
+ONCE_READY = sys.platform != 'darwin' or (BUILD / 'WhatsBlood.app/Contents/Helpers/wblood').exists()
 EVERYTHING = ['status', 'chats', 'messages', 'search', 'pins', 'stars', 'media', 'changes', 'voice', 'propose']
 # Reports how each call went, so one add-on can try many things.
 TRY = '''
@@ -137,7 +137,7 @@ class Discovery(Case):
         self.assertEqual(saved.read_text(), '{"mine": 1}')
 
     def test_bad_registry_paths_leave_other_files_alone(self):
-        data = Path(self.app.env['FIO_DATA_HOME'])
+        data = Path(self.app.env['WBLOOD_DATA_HOME'])
         other = self.app.home / 'elsewhere'
         other.mkdir(mode=0o700)
         data.symlink_to(other, target_is_directory=True)
@@ -153,7 +153,7 @@ class Discovery(Case):
         self.assertTrue(saved.is_dir())
 
     def test_registry_cannot_grow_past_its_read_limit(self):
-        data = Path(self.app.env['FIO_DATA_HOME'])
+        data = Path(self.app.env['WBLOOD_DATA_HOME'])
         data.mkdir(mode=0o700)
         saved = data / 'plugins.json'
         # Leave 24 bytes free in the format written by the host.
@@ -414,12 +414,13 @@ return {'ordinary': replies.count('unknown_method'), 'last': replies[-1]}
         self.assertEqual(result['data'], {'ordinary': 1000, 'last': 'limit_reached'})
 
     def test_the_add_on_is_not_told_about_the_app(self):
-        env = dict(self.app.env, FIO_SECRET='no', PYTHONSTARTUP='/x', API_TOKEN='no')
+        env = dict(self.app.env, WBLOOD_SECRET='no', PYTHONSTARTUP='/x', API_TOKEN='no')
         folder = self.write('import os\nreturn {"env": dict(os.environ), "cwd": os.getcwd(), "args": run.args}')
         found = self.plugin('run', folder, 'go', '--', '--text', '--', 'é', env=env)['data']
         self.assertEqual(found['args'], ['--text', '--', 'é'])
         self.assertEqual(found['cwd'], str(folder.resolve()))
-        self.assertFalse([k for k in found['env'] if k.startswith('FIO_') or k in ('API_TOKEN', 'PYTHONSTARTUP')])
+        self.assertFalse([k for k in found['env'] if k.startswith('WBLOOD_') and k != 'WBLOOD_PLUGIN_API'
+                          or k in ('API_TOKEN', 'PYTHONSTARTUP')])
         self.assertNotIn(self.app.socket, json.dumps(found['env']))
 
 
@@ -692,7 +693,7 @@ print(json.dumps(dict(type='result', data=dict(ids=[s['id'] for s in seen]))))
     def test_once_needs_no_running_session(self):
         a = self.app
         a.close()
-        env = dict(a.env, FIO_DATA_HOME=str(a.home / 'once'), FIO_SOCKET=str(a.home / 'once.ipc'))
+        env = dict(a.env, WBLOOD_DATA_HOME=str(a.home / 'once'), WBLOOD_SOCKET=str(a.home / 'once.ipc'))
         try:
             found = self.wblood('--once', 'plugin', 'run', EXAMPLES / 'catch-up', 'brief', '--allow', 'messages',
                                 '--chat', 2, env=env)

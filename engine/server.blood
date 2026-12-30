@@ -5,7 +5,7 @@
 ///   Writing   the one response, at most `WRITE_NS`
 ///   Draining  only after an oversized request: discards what the peer is still sending, so it can
 ///             finish its write and read why it was refused
-namespace fiod
+namespace engine
 
 /// The longest request, its newline included.
 pub const REQUEST_MAX: u64 = 65536
@@ -379,7 +379,7 @@ priv fn serve(mut s: Server, signals: std.sys.SignalWatcher) needs { std.sys.Pol
 }
 
 /// Linux can answer ECONNREFUSED for an ordinary file, too. Inspect the directory entry
-/// itself, including when the original listener's name was reused while Fio was running.
+/// itself, including when the original listener's name was reused while WhatsBlood was running.
 priv fn socket_file(path: str) -> std.sys.FileId needs { std.sys.Fs } fails { std.sys.IoError } {
     let st = std.sys.Fs.lstat(path)?
     if (st.mode & 0xF000) != 0xC000 { fail std.sys.io(.Exists, path) }
@@ -431,7 +431,7 @@ pub fn host(move store: Store, socket: str, signals: std.sys.SignalWatcher) need
     let ended: Result<(), std.sys.IoError> = try {
         s.doors.push(open_door(socket, .App)?)
         s.doors.push(open_door("$socket.agent", .Agent)?)
-        std.sys.Stdio.write_out("fiod: ready\n") ?? ()
+        std.sys.Stdio.write_out("wblood-engine: ready\n") ?? ()
         serve(mut s, signals)?
         .Ok(())
     } catch { e => .Err(e) }

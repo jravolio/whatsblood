@@ -1,4 +1,4 @@
-namespace fio_cli
+namespace wblood_cli
 
 const MAX_VOICE_BYTES: u64 = 65536
 const VOICE_START: str = "<!-- wblood:measured:start -->"

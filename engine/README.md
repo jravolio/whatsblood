@@ -1,4 +1,4 @@
-# fiod
+# wblood-engine
 
 Owns one synthetic WhatsBlood archive and answers for it on two Unix sockets. [docs/CONTRACT.md](../docs/CONTRACT.md) defines the wire and the schema; this covers what the engine adds. Nothing here transmits anything: `send`, `approve` and `incoming` only write to the local archive.
 
@@ -7,11 +7,11 @@ Owns one synthetic WhatsBlood archive and answers for it on two Unix sockets. [d
 From the repository root. The engine writes to the archive, so give it a private copy of the seed, never the seed itself.
 
 ```sh
-dir=$(mktemp -d) && cp build/seed.sqlite "$dir/fio.sqlite"
-build/fiod --db "$dir/fio.sqlite" --socket "$dir/fio.sock"
+dir=$(mktemp -d) && cp build/seed.sqlite "$dir/whatsblood.sqlite"
+build/wblood-engine --db "$dir/whatsblood.sqlite" --socket "$dir/wblood.sock"
 ```
 
-It prints `fiod: ready` on stdout once both sockets accept. TERM or INT stops it: responses under way get up to a second, the sockets are removed, and the archive is left as one file (Apple's SQLite may leave a `-shm`, which means nothing alone). Exit status is 0 after a stop, 1 when it can't start or serve, 2 for bad options.
+It prints `wblood-engine: ready` on stdout once both sockets accept. TERM or INT stops it: responses under way get up to a second, the sockets are removed, and the archive is left as one file (Apple's SQLite may leave a `-shm`, which means nothing alone). Exit status is 0 after a stop, 1 when it can't start or serve, 2 for bad options.
 
 `PATH.lock` beside the archive keeps a second engine off it. Use a private directory for both socket paths. The engine checks the entry type and file identity before removing a stale socket or cleaning up on exit. It refuses regular files, links and live listeners.
 
@@ -24,11 +24,11 @@ Run `./scripts/setup` from the project root first. The engine embeds SQLite 3.55
 From `engine/`, run the following commands.
 
 ```sh
-../scripts/blood build fiod.main -o ../build/fiod
+../scripts/blood build engine.main -o ../build/wblood-engine
 ../scripts/blood test
 ../scripts/blood check
 ../scripts/blood lint
-python3 tests/test_fiod.py    # drives build/fiod; FIOD=PATH picks another binary
+python3 tests/test_engine.py    # drives build/wblood-engine; WBLOOD_ENGINE=PATH picks another binary
 ```
 
 ## Files
@@ -47,7 +47,7 @@ python3 tests/test_fiod.py    # drives build/fiod; FIOD=PATH picks another binar
 
 - Errors: `bad_request`, `too_large`, `timeout`, `unknown_op`, `forbidden`, `bad_query`, `bad_body`, `bad_agent`, `bad_sender`, `bad_key`, `key_conflict`, `store_changed`, `not_found`, `restricted`, `blocked`, `draft`, `chat_limit`, `pin_limit`, `not_editable`, `edit_expired`, `reply_gone`, `wrong_kind`, `event_cancelled`, `stale`, `not_pending`, `busy`, `storage`.
 - A write checks the chat first, then its fields, then the key, then the revision.
-- The [voice request](../docs/CONTRACT.md#voice) reads one snapshot. It uses the message event at the next revision to identify an accepted draft. The partial index `fiod_message_revision` makes that lookup local to a chat and revision. A different message with the same text still counts.
+- The [voice request](../docs/CONTRACT.md#voice) reads one snapshot. It uses the message event at the next revision to identify an accepted draft. The partial index `wblood_message_revision` makes that lookup local to a chat and revision. A different message with the same text still counts.
 - `send` and `incoming` bodies share the 4000-byte limit. `incoming` ignores `revision`.
 - `limit` over 100 means 100. `drafts` returns the newest ones that fit, oldest first.
 - Searching a restricted chat by id finds nothing; an unknown chat is `not_found`.
@@ -60,7 +60,7 @@ python3 tests/test_fiod.py    # drives build/fiod; FIOD=PATH picks another binar
 - A request must end in a newline to run. Anything after the first newline is ignored.
 - A request has 5 seconds to arrive and a response 10 to be read. Each listener holds 96 clients; when it is full, one that has made no headway for 250 ms gives way.
 - `busy` means another process held the archive's write lock for 250 ms. Nothing changed, so ask again.
-- The engine adds the tables `fiod_archive`, `fiod_draft_keys`, `fiod_window`, `fiod_composers`, `fiod_sent_editors`, `fiod_chats`, `fiod_stars`, `fiod_attachments`, `fiod_details`, `fiod_cards`, `fiod_sweeps`, the search table `fiod_captions` and six indexes, all prefixed `fiod_`. An archive without them gets them when it opens, and its own tables keep their shape.
+- The engine adds the tables `wblood_archive`, `wblood_draft_keys`, `wblood_window`, `wblood_composers`, `wblood_sent_editors`, `wblood_chats`, `wblood_stars`, `wblood_attachments`, `wblood_details`, `wblood_cards`, `wblood_sweeps`, the search table `wblood_captions` and six indexes, all prefixed `wblood_`. An archive without them gets them when it opens, and its own tables keep their shape. An archive with tables from any other engine is refused unchanged, because its locks would not carry over.
 - A `send` that empties a saved draft also records which revision it emptied, in the same transaction. `resume` gives the newest one as that composer's `sent_revision`, and leaves it out until there is one. Nothing else records it: not `approve`, `clear`, `delete`, `attach`, a refused `send` or one that emptied nothing. The table holds only a chat and a revision, never words, and agents can't read it.
 
 ## Managing chats
@@ -97,11 +97,11 @@ These operations answer only on the app's socket, apart from the three lists age
 - `blocked` refuses `send`, `attach`, `createPoll`, `createEvent`, `incoming`, `approve` and proposals. Agents get `restricted` instead and never see the `blocked` flag.
 - `clear` and `delete` refuse with `draft` while a saved draft has text, unless `editor_revision` is that draft's revision. Then the draft goes too, and the reply carries its next `editor_revision`.
 - `clear` and `delete` blank the text of every proposal in the chat. `deleteMessage` blanks only a proposal that says exactly what the message said, and only if no visible message there still says it. A key keeps answering its proposal's id either way.
-- Clearing and deleting hide messages; the rows stay in the file. A `fiod` built before these operations knows nothing of locks, blocks or deleted chats, so never open the same archive with one.
+- Clearing and deleting hide messages; the rows stay in the file. A `wblood-engine` built before these operations knows nothing of locks, blocks or deleted chats, so never open the same archive with one.
 - `attach` with the same `key`, `chat`, `body`, `duration`, `caption` and `reply_to` answers the first message's id again, even after newer messages. The same `key` with anything else is `key_conflict`. A `/` in the label is `bad_body`: the engine stores a label and a token, never a path or a file.
 - `attach` with a `duration` of 1 to 900 makes a message of kind `voice` that long. Without one, or with 0, it makes `text`. Over 900 is `bad_request`. A voice note's body is its label, such as `🎙 0:05`, not a transcript.
 - A `caption` goes with a file, not a voice note: with a `duration` it is `bad_request`. It may have line breaks, links and `/`. The label and the caption together are at most 4000 bytes, and a caption of only spaces is `bad_body`. It can't be changed after sending.
-- `media` finds a link in a message by its text alone: `http://` or `https://` followed by a letter or digit, or `www.` followed by one and not part of a longer word or an e-mail address, in any case. Bare `http`, `www.` or `fio.example` is not a link. Nothing is fetched. A row with an `attachment` is a file, one of kind `voice` is a clip, and any other is a link. A message that is more than one of these comes once.
+- `media` finds a link in a message by its text alone: `http://` or `https://` followed by a letter or digit, or `www.` followed by one and not part of a longer word or an e-mail address, in any case. Bare `http`, `www.` or `wblood.example` is not a link. Nothing is fetched. A row with an `attachment` is a file, one of kind `voice` is a clip, and any other is a link. A message that is more than one of these comes once.
 - The index behind `media` is built the first time this engine opens an archive, and replaces the one for voice clips alone.
 - `create` refuses with `chat_limit` at 500 chats, locked and archived ones included, because `directory` shows no more.
 - `chats` lists pinned chats first. A chat with nothing to show comes last.
@@ -169,4 +169,4 @@ Every part is always present, and a message has at most one of the two fields.
 - `edit` on a poll or an event is `not_editable`.
 - Agents read both fields wherever they may read the message. They can't create, vote, respond or cancel.
 
-To add another kind, give `Card` in `wire.blood` one more optional field. The table `fiod_cards` keeps a card as JSON, and `message_at` reads it only for messages that have a row in `fiod_details`, so ordinary ones cost nothing.
+To add another kind, give `Card` in `wire.blood` one more optional field. The table `wblood_cards` keeps a card as JSON, and `message_at` reads it only for messages that have a row in `wblood_details`, so ordinary ones cost nothing.

@@ -11,7 +11,7 @@ void *blood_mac_nswindow(uint64_t host) {
     return (__bridge void *)hostWindow;
 }
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
-    REQUIRE(host == 1 && kind == FIO_WAKE_KIND);
+    REQUIRE(host == 1 && kind == WBLOOD_WAKE_KIND);
     wakes++;
     return 1;
 }
@@ -29,12 +29,12 @@ static void make_window(void) {
     hostWindow.titlebarAppearsTransparent = YES;
     hostWindow.titleVisibility = NSWindowTitleHidden;
     hostWindow.toolbarStyle = NSWindowToolbarStyleUnified;
-    hostWindow.toolbar = [[NSToolbar alloc] initWithIdentifier:@"fio.test"];
+    hostWindow.toolbar = [[NSToolbar alloc] initWithIdentifier:@"wblood.test"];
     hostWindow.toolbar.displayMode = NSToolbarDisplayModeIconOnly;
     hostWindow.contentView = [[NSView alloc] initWithFrame:rect];
     hostWindow.contentView.wantsLayer = YES;
     [hostWindow setContentSize:rect.size];
-    REQUIRE(fio_ui_init(1, 0, rect.size.width, rect.size.height));
+    REQUIRE(wblood_ui_init(1, 0, rect.size.width, rect.size.height));
     REQUIRE(!hostWindow.visible && !NSApp.active);
 }
 
@@ -57,11 +57,11 @@ static CGFloat check_geometry(CGFloat width, CGFloat height, BOOL dark) {
         CGFloat titleWidth = [title sizeWithAttributes:@{NSFontAttributeName:font}].width;
         REQUIRE(edge + 6 <= (side - titleWidth) / 2);
     }
-    fio_ui_composer_style(14,19,dark,0x151515,0x606060,0x127B4C);
-    fio_ui_composer_place(1,side+28,height-37.5,width-side-100,19,(const uint8_t *)"Marina",6);
-    fio_ui_focus_composer(1);
-    REQUIRE(fio_ui_composer_focused());
-    REQUIRE(!fio_ui_window_active());
+    wblood_ui_composer_style(14,19,dark,0x151515,0x606060,0x127B4C);
+    wblood_ui_composer_place(1,side+28,height-37.5,width-side-100,19,(const uint8_t *)"Marina",6);
+    wblood_ui_focus_composer(1);
+    REQUIRE(wblood_ui_composer_focused());
+    REQUIRE(!wblood_ui_window_active());
     NSScrollView *box = g_composers[@1];
     REQUIRE(NSContainsRect(g_holder.bounds, box.frame));
     REQUIRE(fabs(NSMinY(box.frame)-18.5)<1 && NSWidth(box.frame)>250);
@@ -72,7 +72,7 @@ static CGFloat check_geometry(CGFloat width, CGFloat height, BOOL dark) {
 
 static int drain_sends(void) {
     int count = 0;
-    for (uint64_t cmd; (cmd = fio_ui_take_command());) if (cmd==CMD_SEND) count++;
+    for (uint64_t cmd; (cmd = wblood_ui_take_command());) if (cmd==CMD_SEND) count++;
     return count;
 }
 
@@ -126,14 +126,14 @@ static NSPasteboard *board_typed(NSArray<NSPasteboardType> *types, NSData *data)
 
 static int drain_offers(void) {
     int count = 0;
-    for (uint64_t cmd; (cmd = fio_ui_take_command());) if (cmd==CMD_OFFER) count++;
+    for (uint64_t cmd; (cmd = wblood_ui_take_command());) if (cmd==CMD_OFFER) count++;
     return count;
 }
 
 static uint64_t take_offer(uint64_t *chat, NSPasteboard **kept) {
     uint64_t info[2] = { 0, 0 };
     uint8_t name[256];
-    uint64_t kind = fio_ui_offer_take(info, 2, name, sizeof name);
+    uint64_t kind = wblood_ui_offer_take(info, 2, name, sizeof name);
     *chat = info[0];
     NSString *board = [[NSString alloc] initWithBytes:name length:info[1] encoding:NSUTF8StringEncoding];
     *kept = board.length ? [NSPasteboard pasteboardWithName:board] : nil;
@@ -142,15 +142,15 @@ static uint64_t take_offer(uint64_t *chat, NSPasteboard **kept) {
 
 static void check_offers(void) {
     drain_offers();
-    FioTextView *tv = view_for(1);
-    NSURL *plan = [NSURL fileURLWithPath:@"/private/tmp/fio-offer/Plano de viagem.pdf"], *other = [NSURL fileURLWithPath:@"/private/tmp/fio-offer/b.txt"];
+    WBTextView *tv = view_for(1);
+    NSURL *plan = [NSURL fileURLWithPath:@"/private/tmp/wblood-offer/Plano de viagem.pdf"], *other = [NSURL fileURLWithPath:@"/private/tmp/wblood-offer/b.txt"];
     // The composer only carries a picture's bytes. clips.m decodes it.
     NSData *png = [@"picture bytes" dataUsingEncoding:NSUTF8StringEncoding];
     uint64_t chat;
     NSPasteboard *kept;
     // Words stay a paste of words, even beside a picture.
     REQUIRE(!offer_from(1, board_typed(@[ NSPasteboardTypeString ], nil)));
-    REQUIRE(!offer_from(1, board_of(@[ @"file:///private/tmp/fio-offer/b.txt" ])));
+    REQUIRE(!offer_from(1, board_of(@[ @"file:///private/tmp/wblood-offer/b.txt" ])));
     REQUIRE(!offer_from(1, board_typed(@[ NSPasteboardTypeString, NSPasteboardTypePNG ], png)));
     REQUIRE(drain_offers()==0 && take_offer(&chat, &kept)==OFFER_NOTHING && chat==0);
     // One file goes to a private pasteboard, and nothing else is kept.
@@ -159,7 +159,7 @@ static void check_offers(void) {
     NSArray *urls = [kept readObjectsForClasses:@[ NSURL.class ] options:nil];
     REQUIRE(urls.count==1 && [[urls.firstObject path] isEqualToString:plan.path]);
     REQUIRE(take_offer(&chat, &kept)==OFFER_NOTHING);
-    fio_ui_offer_release();
+    wblood_ui_offer_release();
     REQUIRE(g_offer_board==nil);
     REQUIRE(offer_from(1, board_of(@[ plan, other ])) && take_offer(&chat, &kept)==OFFER_MANY && !kept);
     NSPasteboardItem *one = [NSPasteboardItem new], *two = [NSPasteboardItem new];
@@ -169,7 +169,7 @@ static void check_offers(void) {
     REQUIRE(offer_from(2, board_of(@[ plan ])) && offer_from(1, board_typed(@[ NSPasteboardTypeTIFF ], png)));
     REQUIRE(drain_offers()==1 && take_offer(&chat, &kept)==OFFER_PICTURE && chat==1);
     REQUIRE([[kept dataForType:NSPasteboardTypeTIFF] isEqualToData:png] && ![kept availableTypeFromArray:@[ NSPasteboardTypeFileURL ]]);
-    fio_ui_offer_release();
+    wblood_ui_offer_release();
     // The edit sheet's text view and a half-typed accent never take a file.
     REQUIRE(![view_for(UINT64_MAX) takesFiles] && ![view_for(2) takesFiles] && [tv takesFiles]);
     [tv setMarkedText:@"´" selectedRange:NSMakeRange(1,0) replacementRange:NSMakeRange(NSNotFound,0)];
@@ -189,7 +189,7 @@ static void check_offers(void) {
     [tv concludeDragOperation:(id<NSDraggingInfo>)drop];
     REQUIRE(!tv.droppingFile && [tv.string isEqualToString:before]);
     REQUIRE(drain_offers()==1 && take_offer(&chat, &kept)==OFFER_FILE && chat==1);
-    fio_ui_offer_release();
+    wblood_ui_offer_release();
     for (NSPasteboard *pb in fixtures) [pb releaseGlobally];
     REQUIRE(!hostWindow.visible && !NSApp.active);
 }
@@ -216,12 +216,12 @@ int main(void) {
         check_geometry(820,520,YES);
         check_geometry(1440,900,NO);
         for (int i=0; i<12; ++i) check_geometry(820+25*i,520+15*i,i%2);
-        FioTextView *first = view_for(1);
+        WBTextView *first = view_for(1);
         [first insertText:@"São Paulo 🇧🇷" replacementRange:NSMakeRange(NSNotFound,0)];
         first.selectedRange = NSMakeRange(4,5);
-        fio_ui_composer_place(2,348,475,370,19,NULL,0);
+        wblood_ui_composer_place(2,348,475,370,19,NULL,0);
         [view_for(2) insertText:@"Água" replacementRange:NSMakeRange(NSNotFound,0)];
-        fio_ui_composer_place(1,348,475,370,19,NULL,0);
+        wblood_ui_composer_place(1,348,475,370,19,NULL,0);
         REQUIRE(NSEqualRanges(first.selectedRange,NSMakeRange(4,5)));
         REQUIRE([first.string isEqualToString:@"São Paulo 🇧🇷"]);
         REQUIRE([view_for(2).string isEqualToString:@"Água"]);
@@ -229,48 +229,48 @@ int main(void) {
         NSScrollView *editor = composer_for(1);
         NSPoint center = NSMakePoint(NSMidX(editor.frame),NSMidY(editor.frame));
         REQUIRE([[g_holder hitTest:center] isDescendantOf:editor]);
-        fio_ui_composer_place(0,0,0,0,0,NULL,0);
+        wblood_ui_composer_place(0,0,0,0,0,NULL,0);
         REQUIRE(editor.hidden && ![[g_holder hitTest:center] isDescendantOf:editor]);
-        fio_ui_composer_place(1,348,475,370,19,NULL,0);
+        wblood_ui_composer_place(1,348,475,370,19,NULL,0);
         REQUIRE(!editor.hidden);
-        fio_ui_focus_composer(1);
-        REQUIRE(fio_ui_composer_focused());
-        REQUIRE(fio_ui_composer_insert(1,(const uint8_t *)"💚",strlen("💚"),1));
+        wblood_ui_focus_composer(1);
+        REQUIRE(wblood_ui_composer_focused());
+        REQUIRE(wblood_ui_composer_insert(1,(const uint8_t *)"💚",strlen("💚"),1));
         REQUIRE([first.string isEqualToString:@"São Paulo💚 🇧🇷"]);
         first.selectedRange = NSMakeRange(4,5);
-        REQUIRE(fio_ui_composer_insert(1,(const uint8_t *)"encaminhada",11,2));
+        REQUIRE(wblood_ui_composer_insert(1,(const uint8_t *)"encaminhada",11,2));
         REQUIRE([first.string isEqualToString:@"São Paulo💚 🇧🇷\nencaminhada"]);
         REQUIRE([view_for(2).string isEqualToString:@"Água"]);
-        fio_ui_spelling(0);
+        wblood_ui_spelling(0);
         REQUIRE(!first.continuousSpellCheckingEnabled && !view_for(2).continuousSpellCheckingEnabled);
-        fio_ui_spelling(1);
+        wblood_ui_spelling(1);
         REQUIRE(first.continuousSpellCheckingEnabled);
-        NSString *dir = NSProcessInfo.processInfo.environment[@"FIO_DATA_HOME"];
-        REQUIRE([dir.lastPathComponent hasPrefix:@"fio-window."]);
+        NSString *dir = NSProcessInfo.processInfo.environment[@"WBLOOD_DATA_HOME"];
+        REQUIRE([dir.lastPathComponent hasPrefix:@"wblood-window."]);
         const char *json = "{\"name\":\"Café\",\"theme\":\"light\"}";
         uint8_t saved[65536];
-        REQUIRE(!fio_ui_settings_load(saved,sizeof(saved)));
-        REQUIRE(fio_ui_settings_stamp()==0);
-        REQUIRE(fio_ui_settings_lock()==1);
-        REQUIRE(fio_ui_settings_lock()==0);
-        REQUIRE(fio_ui_settings_save((const uint8_t *)json,strlen(json)));
-        uint64_t stamp = fio_ui_settings_stamp();
+        REQUIRE(!wblood_ui_settings_load(saved,sizeof(saved)));
+        REQUIRE(wblood_ui_settings_stamp()==0);
+        REQUIRE(wblood_ui_settings_lock()==1);
+        REQUIRE(wblood_ui_settings_lock()==0);
+        REQUIRE(wblood_ui_settings_save((const uint8_t *)json,strlen(json)));
+        uint64_t stamp = wblood_ui_settings_stamp();
         REQUIRE(stamp!=0);
-        fio_ui_settings_unlock();
-        REQUIRE(fio_ui_settings_lock()==1);
-        REQUIRE(fio_ui_settings_save((const uint8_t *)json,strlen(json)));
-        REQUIRE(fio_ui_settings_stamp()!=stamp);
-        fio_ui_settings_unlock();
-        REQUIRE(!fio_ui_settings_load(saved,8));
-        REQUIRE(fio_ui_settings_load(saved,sizeof(saved))==strlen(json));
+        wblood_ui_settings_unlock();
+        REQUIRE(wblood_ui_settings_lock()==1);
+        REQUIRE(wblood_ui_settings_save((const uint8_t *)json,strlen(json)));
+        REQUIRE(wblood_ui_settings_stamp()!=stamp);
+        wblood_ui_settings_unlock();
+        REQUIRE(!wblood_ui_settings_load(saved,8));
+        REQUIRE(wblood_ui_settings_load(saved,sizeof(saved))==strlen(json));
         REQUIRE(!memcmp(saved,json,strlen(json)));
         memset(saved + strlen(json),' ',sizeof(saved) - strlen(json));
-        REQUIRE(fio_ui_settings_lock());
-        REQUIRE(fio_ui_settings_save(saved,sizeof(saved)));
-        REQUIRE(!fio_ui_settings_save(saved,sizeof(saved)+1));
-        fio_ui_settings_unlock();
+        REQUIRE(wblood_ui_settings_lock());
+        REQUIRE(wblood_ui_settings_save(saved,sizeof(saved)));
+        REQUIRE(!wblood_ui_settings_save(saved,sizeof(saved)+1));
+        wblood_ui_settings_unlock();
         memset(saved,0,sizeof(saved));
-        REQUIRE(fio_ui_settings_load(saved,sizeof(saved))==sizeof(saved));
+        REQUIRE(wblood_ui_settings_load(saved,sizeof(saved))==sizeof(saved));
         REQUIRE(saved[sizeof(saved)-1]==' ' && !memcmp(saved,json,strlen(json)));
         first.selectedRange=NSMakeRange(first.string.length,0);
         REQUIRE(drain_sends()==0);

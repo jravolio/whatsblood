@@ -17,21 +17,21 @@ pub struct VoiceFile {
 /// The page shown while the file is prepared.
 pub fn Panel.voice_file(p: Panel) -> bool { p.name == "voiceFile" || p.name == "voiceFileAll" }
 
-pub fn Fio.voice_file_label(s: Fio) -> str { s.tr("Exportar estilo de escrita", "Export writing style") }
+pub fn Inbox.voice_file_label(s: Inbox) -> str { s.tr("Exportar estilo de escrita", "Export writing style") }
 
-pub fn Fio.voice_file_scope(s: Fio) -> str {
+pub fn Inbox.voice_file_scope(s: Inbox) -> str {
     if s.menu.name == "voiceFileAll" { s.tr("Só com mensagens que você enviou, em todas as conversas.", "Only from messages you sent, across all your chats.") }
     else { s.tr("Só com mensagens que você enviou nesta conversa.", "Only from messages you sent in this chat.") }
 }
 
 /// Some chat can be read, so there may be something to measure.
-pub fn Fio.has_voice(s: Fio) -> bool {
+pub fn Inbox.has_voice(s: Inbox) -> bool {
     for c in s.chats { if !c.restricted { return true } }
     false
 }
 
 /// The menu already names the chat. A missing one is refused, never taken to mean all of them.
-pub fn Fio.start_voice_file(mut s: Fio, everywhere: bool) {
+pub fn Inbox.start_voice_file(mut s: Inbox, everywhere: bool) {
     if everywhere { s.menu.chat = 0; s.menu.revision = 0 }
     let (chat, revision) = (s.menu.chat, s.menu.revision)
     if !everywhere {
@@ -45,12 +45,12 @@ pub fn Fio.start_voice_file(mut s: Fio, everywhere: bool) {
     s.ask(.VoiceFile { gen }, WireRequest { op: "voice", chat, all: everywhere, store: s.voice_file.store.clone() })
 }
 
-priv fn Fio.drop_voice_file(mut s: Fio, code: str) {
+priv fn Inbox.drop_voice_file(mut s: Inbox, code: str) {
     s.voice_file = VoiceFile { gen: s.voice_file.gen + 1 }
     s.failure(code)
 }
 
-pub fn Fio.take_voice_file(mut s: Fio, gen: u64, r: WireResult) {
+pub fn Inbox.take_voice_file(mut s: Inbox, gen: u64, r: WireResult) {
     if s.voice_file.gen != gen || !s.menu.voice_file() { return }
     if !r.ok { s.drop_voice_file(r.error); return }
     let f = s.voice_file
@@ -62,7 +62,7 @@ pub fn Fio.take_voice_file(mut s: Fio, gen: u64, r: WireResult) {
     s.ask(.VoiceFileCheck { gen }, WireRequest { op: "changes", store: s.voice_file.store.clone(), after: s.voice_file.seq, limit: PAGE })
 }
 
-pub fn Fio.offer_voice_file(mut s: Fio, gen: u64, r: WireResult) {
+pub fn Inbox.offer_voice_file(mut s: Inbox, gen: u64, r: WireResult) {
     if s.voice_file.gen != gen || !s.menu.voice_file() { return }
     if !r.ok { s.drop_voice_file(r.error); return }
     if r.store != s.voice_file.store { s.drop_voice_file("store_changed"); return }
@@ -83,7 +83,7 @@ pub fn Fio.offer_voice_file(mut s: Fio, gen: u64, r: WireResult) {
 }
 
 /// `chat` went out of sight or lost messages, so what was measured from it goes too.
-pub fn Fio.retire_voice_file(mut s: Fio, chat: u64) {
+pub fn Inbox.retire_voice_file(mut s: Inbox, chat: u64) {
     let f = s.voice_file
     if !f.everywhere && (f.chat == 0 || f.chat != chat) { return }
     let (all, showing) = (f.everywhere, s.menu.voice_file())

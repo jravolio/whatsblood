@@ -1,4 +1,4 @@
-namespace fiod
+namespace engine
 
 fn clauses(body: str) -> str {
     let parts: Vec<str> = []
@@ -55,7 +55,7 @@ test "how often is said from the counts" {
 
 test "agents may ask for one chat or for all, and closed chats stay closed" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         for surface in [Surface.App, Surface.Agent] {

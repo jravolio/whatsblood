@@ -18,7 +18,7 @@ pub enum Label {
     UnsavedDraft, OtherDraft, LongDraft
 }
 
-pub fn Fio.label(s: Fio, key: Label) -> str {
+pub fn Inbox.label(s: Inbox, key: Label) -> str {
     match key {
         .Chats => if s.pt { "Conversas" } else { "Chats" }
         .Search => if s.pt { "Pesquisar" } else { "Search" }
@@ -100,7 +100,7 @@ pub fn Fio.label(s: Fio, key: Label) -> str {
     }
 }
 
-pub fn Fio.say_none(s: Fio, f: InboxFilter) -> str {
+pub fn Inbox.say_none(s: Inbox, f: InboxFilter) -> str {
     match f {
         .All => if s.pt { "Nenhuma conversa" } else { "No chats" }
         .Unread => if s.pt { "Todas as conversas foram lidas" } else { "No unread chats" }
@@ -109,46 +109,46 @@ pub fn Fio.say_none(s: Fio, f: InboxFilter) -> str {
     }
 }
 
-pub fn Fio.say_row(s: Fio, c: WireChat) -> str {
+pub fn Inbox.say_row(s: Inbox, c: WireChat) -> str {
     if c.restricted { return if s.pt { "${c.title}, trancada" } else { "${c.title}, locked" } }
     if c.unread == 0 { return c.title.clone() }
     if s.pt { "${c.title}, ${s.say_fresh(c.unread)}" } else { "${c.title}, ${c.unread} unread" }
 }
 
-pub fn Fio.say_found(s: Fio, n: u64, more: bool) -> str {
+pub fn Inbox.say_found(s: Inbox, n: u64, more: bool) -> str {
     if n == 1 && !more { return if s.pt { "1 mensagem" } else { "1 message" } }
     if s.pt { return if more { "$n ou mais mensagens, mais recentes primeiro" } else { "$n mensagens, mais recentes primeiro" } }
     if more { "$n or more messages, newest first" } else { "$n messages, newest first" }
 }
 
-pub fn Fio.say_twin(s: Fio, id: u64, twins: u64) -> str {
+pub fn Inbox.say_twin(s: Inbox, id: u64, twins: u64) -> str {
     if s.pt { "#$id · $twins conversas com este nome" } else { "#$id · $twins chats with this name" }
 }
 
-pub fn Fio.say_below(s: Fio, n: u64) -> str {
+pub fn Inbox.say_below(s: Inbox, n: u64) -> str {
     if s.pt { return if n == 1 { "Última mensagem, 1 nova" } else { "Última mensagem, $n novas" } }
     if n == 1 { "Latest message, 1 new" } else { "Latest message, $n new" }
 }
 
-pub fn Fio.say_fresh(s: Fio, n: u64) -> str {
+pub fn Inbox.say_fresh(s: Inbox, n: u64) -> str {
     if s.pt { return if n == 1 { "1 mensagem não lida" } else { "$n mensagens não lidas" } }
     if n == 1 { "1 unread message" } else { "$n unread messages" }
 }
 
-pub fn Fio.say_no_recording(s: Fio, length: str) -> str {
+pub fn Inbox.say_no_recording(s: Inbox, length: str) -> str {
     if s.pt { "Áudio de $length indisponível neste Mac." } else { "Voice note, $length. The recording is not on this Mac." }
 }
 
-pub fn Fio.say_played(s: Fio, at: str, length: str) -> str { if s.pt { "$at de $length" } else { "$at of $length" } }
-pub fn Fio.say_message(s: Fio, name: str) -> str { if s.pt { "Mensagem para $name" } else { "Message $name" } }
-pub fn Fio.say_suggests(s: Fio, agent: str) -> str { if s.pt { "Sugestão de $agent" } else { "$agent suggests" } }
-pub fn Fio.say_steps(s: Fio, at: u64, n: u64) -> str { if s.pt { "$at de $n" } else { "$at of $n" } }
+pub fn Inbox.say_played(s: Inbox, at: str, length: str) -> str { if s.pt { "$at de $length" } else { "$at of $length" } }
+pub fn Inbox.say_message(s: Inbox, name: str) -> str { if s.pt { "Mensagem para $name" } else { "Message $name" } }
+pub fn Inbox.say_suggests(s: Inbox, agent: str) -> str { if s.pt { "Sugestão de $agent" } else { "$agent suggests" } }
+pub fn Inbox.say_steps(s: Inbox, at: u64, n: u64) -> str { if s.pt { "$at de $n" } else { "$at of $n" } }
 
-pub fn Fio.say_more_lines(s: Fio, n: u64) -> str {
+pub fn Inbox.say_more_lines(s: Inbox, n: u64) -> str {
     if s.pt { return if n == 1 { "Mais 1 linha. Insira na resposta para ler tudo." } else { "Mais $n linhas. Insira na resposta para ler tudo." } }
     if n == 1 { "1 more line. Add it to your reply to read it all." } else { "$n more lines. Add it to your reply to read it all." }
 }
 
-pub fn Fio.say_too_long(s: Fio, bytes: u64) -> str {
+pub fn Inbox.say_too_long(s: Inbox, bytes: u64) -> str {
     if s.pt { "A mensagem tem ${bytes} bytes. O limite é 4.000." } else { "Too long. ${bytes} bytes out of 4,000." }
 }

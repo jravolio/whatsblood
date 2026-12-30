@@ -1,4 +1,4 @@
-namespace fiod
+namespace engine
 
 /// `line` on the app's socket, naming this archive.
 fn own(s: Store, line: str) -> str needs { SqliteSys, std.sys.Stdio } { ask(s, .App, line.replace("{", "{\"store\":\"${s.id}\",")) }
@@ -26,7 +26,7 @@ const TOKEN: str = "0123456789abcdef0123456789abcdef"
 
 test "flags last, show only when set, and record one event each" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -55,7 +55,7 @@ test "flags last, show only when set, and record one event each" {
 
 test "manage refuses another archive, an old view and what it does not know" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -79,7 +79,7 @@ test "manage refuses another archive, an old view and what it does not know" {
 
 test "a mark made by hand outlives reading, and manage read clears both" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -104,7 +104,7 @@ test "a mark made by hand outlives reading, and manage read clears both" {
 
 test "a locked chat keeps its content from everyone and its existence from agents" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -156,7 +156,7 @@ test "a locked chat keeps its content from everyone and its existence from agent
 
 test "a blocked chat takes nothing in or out, and agents are not told why" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -184,7 +184,7 @@ test "a blocked chat takes nothing in or out, and agents are not told why" {
 
 test "clear empties a chat for every reader and it can start again" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -218,7 +218,7 @@ test "clear empties a chat for every reader and it can start again" {
 
 test "a saved draft stops clear and delete until its writer lets it go" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -245,7 +245,7 @@ test "a saved draft stops clear and delete until its writer lets it go" {
 
 test "a deleted chat is gone from every operation" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -282,7 +282,7 @@ test "a deleted chat is gone from every operation" {
 
 test "agents page past hidden events without losing any of their own" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -302,7 +302,7 @@ test "agents page past hidden events without losing any of their own" {
 
 test "deleting one message takes only the proposal text it was" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -345,7 +345,7 @@ fn unread(s: Store, chat: u64) -> u64 needs { SqliteSys, std.sys.Stdio } fails {
 
 test "deleting a message lowers unread only if it was one of the unread" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         assert act(s, "read", 2, 1, "") == at(1)
@@ -371,7 +371,7 @@ test "deleting a message lowers unread only if it was one of the unread" {
 
 test "clear takes both the unread count and the mark made by hand" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         assert act(s, "unread", 2, 1, "") == at(1)
@@ -386,7 +386,7 @@ test "clear takes both the unread count and the mark made by hand" {
 
 test "stars and media page newest first, over one chat or all" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -420,7 +420,7 @@ test "stars and media page newest first, over one chat or all" {
 
 test "an attachment is one tagged message, however often it is sent" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -462,7 +462,7 @@ test "an attachment is one tagged message, however often it is sent" {
 
 test "a voice note is one voice message, however often it is sent or paged past" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         let note = "{\"op\":\"attach\",\"chat\":2,\"revision\":1,\"body\":\"🎙 0:05\",\"key\":\"$TOKEN\",\"duration\":5}"
@@ -536,15 +536,15 @@ fn paged(s: Store, chat: u64, limit: u64) -> Vec<u64> needs { SqliteSys, std.sys
 
 test "media lists words with a web link, and nothing that only looks like one" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
         for (body, listed) in [
-            ("see http://fio.example/a?b=c", true), ("HTTPS://Fio.Example", true), ("www.fio.example", true), ("(WwW.fio.example)", true),
-            ("two\\nwww.fio.example", true), ("aquihttps://fio.example", true), ("https://água.example", true), ("http://10.0.0.1:80", true),
-            ("http", false), ("https: www", false), ("http://", false), ("https:// fio.example", false), ("http://…", false), ("http:/fio.example", false),
-            ("www.", false), ("www. fio", false), ("Awww.que fofo", false), ("ana@www.fio.example", false), ("fio.example", false), ("ftp://fio.example", false),
+            ("see http://wblood.example/a?b=c", true), ("HTTPS://WBlood.Example", true), ("www.wblood.example", true), ("(WwW.wblood.example)", true),
+            ("two\\nwww.wblood.example", true), ("aquihttps://wblood.example", true), ("https://água.example", true), ("http://10.0.0.1:80", true),
+            ("http", false), ("https: www", false), ("http://", false), ("https:// wblood.example", false), ("http://…", false), ("http:/wblood.example", false),
+            ("www.", false), ("www. wblood", false), ("Awww.que fofo", false), ("ana@www.wblood.example", false), ("wblood.example", false), ("ftp://wblood.example", false),
         ] {
             let id = number(ask(s, .App, "{\"op\":\"incoming\",\"chat\":2,\"sender\":\"Ana\",\"body\":\"$body\"}"), "id")?
             std.test.assert_eq(body, ids(ask(s, .App, r#"{"op":"media","chat":2}"#), "messages")?.contains(id), listed)
@@ -557,14 +557,13 @@ test "media lists words with a web link, and nothing that only looks like one" {
 
 test "links page with clips and files, once each, and go when they are hidden" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
         // 8 and 9 were there before the engine; 9 is a clip whose words hold a link, and 10 is in the restricted chat.
         s.close()
-        poke(path, "DROP INDEX IF EXISTS fiod_messages_media")?
-        poke(path, "CREATE INDEX IF NOT EXISTS fiod_messages_voice ON messages(id) WHERE kind='voice' AND deleted=0")?
+        poke(path, "DROP INDEX IF EXISTS wblood_messages_media")?
         poke(path, "INSERT INTO messages VALUES(8,1,'Marina','http://a.example','text',1007,0,0,0),(9,1,'Marina','www.b.example','voice',1008,0,3,0),(10,3,'Hidden','http://c.example','text',1009,0,0,0)")?
         let s = Store.open(path)?
         assert own(s, "{\"op\":\"attach\",\"chat\":2,\"revision\":1,\"body\":\"www.d.example.pdf\",\"key\":\"$TOKEN\"}") == r#"{"ok":true,"id":11,"revision":2}"#
@@ -600,7 +599,7 @@ test "links page with clips and files, once each, and go when they are hidden" {
 
 test "a new chat starts empty and takes messages" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -622,7 +621,7 @@ test "a new chat starts empty and takes messages" {
 
 test "no chat is made past what the directory shows" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -647,7 +646,7 @@ test "no chat is made past what the directory shows" {
 
 test "directory lists what chats cuts short" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -666,7 +665,7 @@ test "directory lists what chats cuts short" {
 
 test "all lists every chat its caller may see and nothing it may not" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -698,7 +697,7 @@ test "all lists every chat its caller may see and nothing it may not" {
 
 test "agents cannot reach any of the app's new operations" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -714,7 +713,7 @@ test "agents cannot reach any of the app's new operations" {
 
 test "a change that fails half way leaves the chat as it was" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?

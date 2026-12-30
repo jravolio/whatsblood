@@ -15,17 +15,17 @@
 #include <time.h>
 #include <unistd.h>
 
-char fio_error[1024];
+char wblood_error[1024];
 
-bool fio_fail(const char *format, ...) {
+bool wblood_fail(const char *format, ...) {
     va_list args;
     va_start(args, format);
-    vsnprintf(fio_error, sizeof fio_error, format, args);
+    vsnprintf(wblood_error, sizeof wblood_error, format, args);
     va_end(args);
     return false;
 }
 
-double fio_now(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
+double wblood_now(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
 
 bool proc_identify(pid_t pid, Proc *out) {
     struct proc_bsdinfo info;
@@ -46,7 +46,7 @@ bool proc_alive(const Proc *proc) {
 void session_write(int fd, const Session *s) {
     char text[256];
     memset(text, ' ', sizeof text);
-    int n = snprintf(text, sizeof text, "fio1 %d %llu %llu %d %llu %llu %d %llu %llu %d", s->ui.pid, s->ui.sec, s->ui.usec,
+    int n = snprintf(text, sizeof text, "wblood1 %d %llu %llu %d %llu %llu %d %llu %llu %d", s->ui.pid, s->ui.sec, s->ui.usec,
                      s->supervisor.pid, s->supervisor.sec, s->supervisor.usec, s->engine.pid, s->engine.sec,
                      s->engine.usec, s->once);
     text[n] = ' ';
@@ -57,7 +57,7 @@ void session_write(int fd, const Session *s) {
 bool session_read(int fd, Session *s) {
     char text[257] = {0};
     if (pread(fd, text, 256, 0) != 256) return false;
-    return sscanf(text, "fio1 %d %llu %llu %d %llu %llu %d %llu %llu %d", &s->ui.pid, &s->ui.sec, &s->ui.usec,
+    return sscanf(text, "wblood1 %d %llu %llu %d %llu %llu %d %llu %llu %d", &s->ui.pid, &s->ui.sec, &s->ui.usec,
                   &s->supervisor.pid, &s->supervisor.sec, &s->supervisor.usec, &s->engine.pid, &s->engine.sec,
                   &s->engine.usec, &s->once) == 10;
 }
@@ -73,10 +73,10 @@ static bool trusted_ancestors(const char *real) {
         memcpy(prefix, real, end);
         prefix[end] = 0;
         struct stat st;
-        if (lstat(prefix, &st) != 0) return fio_fail("Cannot inspect %s: %s.", prefix, strerror(errno));
+        if (lstat(prefix, &st) != 0) return wblood_fail("Cannot inspect %s: %s.", prefix, strerror(errno));
         if (!S_ISDIR(st.st_mode) || (st.st_uid != 0 && st.st_uid != getuid()) ||
             ((st.st_mode & 022) && !(st.st_mode & S_ISVTX)))
-            return fio_fail("%s can be changed by other users.", prefix);
+            return wblood_fail("%s can be changed by other users.", prefix);
     }
     return true;
 }
@@ -86,29 +86,29 @@ int open_private_dir(const char *path, bool create) {
     size_t length = strlen(path);
     if (path[0] != '/' || length < 2 || length >= sizeof parent || path[length - 1] == '/' || strstr(path, "//") ||
         strstr(path, "/../") || strstr(path, "/./")) {
-        fio_fail("%s is not a plain absolute path.", path);
+        wblood_fail("%s is not a plain absolute path.", path);
         return -1;
     }
     const char *leaf = path_leaf(path);
     if (strcmp(leaf, ".") == 0 || strcmp(leaf, "..") == 0) {
-        fio_fail("%s is not a plain absolute path.", path);
+        wblood_fail("%s is not a plain absolute path.", path);
         return -1;
     }
     size_t parent_length = (size_t)(leaf - path) > 1 ? (size_t)(leaf - path) - 1 : 1;
     memcpy(parent, path, parent_length);
     parent[parent_length] = 0;
     if (!realpath(parent, real)) {
-        fio_fail("Cannot open %s: %s.", parent, strerror(errno));
+        wblood_fail("Cannot open %s: %s.", parent, strerror(errno));
         return -1;
     }
     if (!trusted_ancestors(real)) return -1;
     int parent_fd = open(real, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (parent_fd < 0) {
-        fio_fail("Cannot open %s: %s.", parent, strerror(errno));
+        wblood_fail("Cannot open %s: %s.", parent, strerror(errno));
         return -1;
     }
     if (create && mkdirat(parent_fd, leaf, 0700) != 0 && errno != EEXIST) {
-        fio_fail("Cannot create %s: %s.", path, strerror(errno));
+        wblood_fail("Cannot create %s: %s.", path, strerror(errno));
         close(parent_fd);
         return -1;
     }
@@ -116,13 +116,13 @@ int open_private_dir(const char *path, bool create) {
     int reason = errno;
     close(parent_fd);
     if (fd < 0) {
-        if (reason == ELOOP || reason == ENOTDIR) fio_fail("%s is a symlink or not a folder.", path);
-        else fio_fail("Cannot open %s: %s.", path, strerror(reason));
+        if (reason == ELOOP || reason == ENOTDIR) wblood_fail("%s is a symlink or not a folder.", path);
+        else wblood_fail("Cannot open %s: %s.", path, strerror(reason));
         return -1;
     }
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_uid != getuid() || (st.st_mode & 077)) {
-        fio_fail("%s must belong to you and be closed to other users (mode 700).", path);
+        wblood_fail("%s must belong to you and be closed to other users (mode 700).", path);
         close(fd);
         return -1;
     }
@@ -134,14 +134,14 @@ int open_private_file(int dir, const char *name, int flags) {
     int fd = openat(dir, name, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (fd < 0) {
         int reason = errno;
-        if (reason == ELOOP) fio_fail("%s is a symlink.", name);
-        else fio_fail("Cannot open %s: %s.", name, strerror(reason));
+        if (reason == ELOOP) wblood_fail("%s is a symlink.", name);
+        else wblood_fail("Cannot open %s: %s.", name, strerror(reason));
         errno = reason;
         return -1;
     }
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() || st.st_nlink > 1) {
-        fio_fail("%s is not a private file.", name);
+        wblood_fail("%s is not a private file.", name);
         close(fd);
         errno = EPERM;
         return -1;
@@ -168,20 +168,20 @@ int lock_file(int dir, const char *name, bool *busy) {
         if (fd < 0) return -1;
         if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
             *busy = errno == EWOULDBLOCK;
-            fio_fail("Cannot lock %s: %s.", name, strerror(errno));
+            wblood_fail("Cannot lock %s: %s.", name, strerror(errno));
             close(fd);
             return -1;
         }
         // The previous owner may have unlinked this file between our open and our lock.
         if (same_private_file(dir, name, fd)) {
-            if (file_starts_with(fd, "fio1 ", true)) return fd;
-            fio_fail("%s was not written by WhatsBlood. It was left unchanged.", name);
+            if (file_starts_with(fd, "wblood1 ", true)) return fd;
+            wblood_fail("%s was not written by WhatsBlood. It was left unchanged.", name);
             close(fd);
             return -1;
         }
         close(fd);
     }
-    fio_fail("Cannot lock %s.", name);
+    wblood_fail("Cannot lock %s.", name);
     return -1;
 }
 

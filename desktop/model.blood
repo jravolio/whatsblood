@@ -79,7 +79,7 @@ pub enum Ticket {
     Around { chat: u64, target: u64 }
     Drafts { chat: u64 }
     Find { gen: u64, more: bool }
-    /// For the calendar in a search of one chat. See `Fio.day_answer`.
+    /// For the calendar in a search of one chat. See `Inbox.day_answer`.
     Day { gen: u64, chat: u64, step: DayStep }
     DayPage { gen: u64, chat: u64, target: u64 }
     Read { chat: u64 }
@@ -224,13 +224,13 @@ pub struct Sending {
     /// The chat's revision when Return was pressed.
     revision: u64
     reply_to: u64 = 0
-    /// Not asked for yet. See `Fio.release`.
+    /// Not asked for yet. See `Inbox.release`.
     held: bool = true
     /// The engine failed to answer: it may or may not have happened.
     unsure: bool = false
 }
 
-pub struct Fio {
+pub struct Inbox {
     look: Look
     /// The same, with the colours of the chat list.
     rail: Look
@@ -283,7 +283,7 @@ pub struct Fio {
     storage: Storage = Storage {}
     /// The revision that change was made at.
     changing: u64 = 0
-    /// Changes made here whose events are still to come. See `Fio.did`.
+    /// Changes made here whose events are still to come. See `Inbox.did`.
     own: Vec<Changed> = []
     /// The newest revision seen in each chat's events, or first in the chat list. Nothing loaded here is older.
     logged: Map<u64, u64> = Map.new()
@@ -306,12 +306,12 @@ pub struct Fio {
 
 priv fn empty_list() -> ui.VList { ui.VList.from(1, 0, [], [], 600.0, OVERSCAN) }
 
-pub fn Fio.new(move look: Look) -> Fio {
+pub fn Inbox.new(move look: Look) -> Inbox {
     let house = palette(DEFAULT_TINT, look.dark)
-    Fio { rail: look.clone(), look, house, side: empty_list(), find: Find { list: empty_list() } }
+    Inbox { rail: look.clone(), look, house, side: empty_list(), find: Find { list: empty_list() } }
 }
 
-pub fn Fio.start(mut s: Fio) {
+pub fn Inbox.start(mut s: Inbox) {
     s.ask_resume()
     s.ask_chats()
     s.ask_changes()
@@ -319,13 +319,13 @@ pub fn Fio.start(mut s: Fio) {
 
 // Requests
 
-pub fn Fio.ask(mut s: Fio, ticket: Ticket, move request: WireRequest) {
+pub fn Inbox.ask(mut s: Inbox, ticket: Ticket, move request: WireRequest) {
     // A closing window only settles what the person wrote. A send can only be one that was held.
     if s.memory.leaving && !(ticket is .Send { .. } || ticket is .Resume || ticket is .Compose { .. } || ticket is .Remember || ticket is .Newer { .. } || ticket is .Changes) { return }
     s.jobs.push(Job { ticket, request: move request })
 }
 
-pub fn Fio.ask_chats(mut s: Fio) {
+pub fn Inbox.ask_chats(mut s: Inbox) {
     // A write or change notification can overtake a read already in flight.
     // Coalesce all such notifications into one fresh directory after that read.
     if s.asking_chats { s.directory_changed = true; return }
@@ -333,20 +333,20 @@ pub fn Fio.ask_chats(mut s: Fio) {
     s.ask(.Chats, WireRequest { op: "directory", limit: 500 })
 }
 
-pub fn Fio.ask_changes(mut s: Fio) {
+pub fn Inbox.ask_changes(mut s: Inbox) {
     if s.asking_changes { return }
     s.asking_changes = true
     s.ask(.Changes, WireRequest { op: "changes", after: s.seq, limit: 100 })
 }
 
-priv fn Fio.ask_older(mut s: Fio, i: u64) {
+priv fn Inbox.ask_older(mut s: Inbox, i: u64) {
     if s.threads[i].asking_older || !s.threads[i].has_older || s.threads[i].rows.is_empty() { return }
     s.threads[i].asking_older = true
     let (chat, before) = (s.threads[i].chat, s.threads[i].rows[0].id)
     s.ask(.Older { chat, before }, WireRequest { op: "messages", chat, before, limit: PAGE })
 }
 
-pub fn Fio.ask_newer(mut s: Fio, i: u64) {
+pub fn Inbox.ask_newer(mut s: Inbox, i: u64) {
     if s.threads[i].asking_newer || !s.threads[i].loaded { return }
     if s.threads[i].rows.is_empty() { s.reload(i); return }
     s.threads[i].asking_newer = true
@@ -354,33 +354,33 @@ pub fn Fio.ask_newer(mut s: Fio, i: u64) {
     s.ask(.Newer { chat, after }, WireRequest { op: "messages", chat, after, limit: PAGE })
 }
 
-pub fn Fio.ask_drafts(mut s: Fio, chat: u64) {
+pub fn Inbox.ask_drafts(mut s: Inbox, chat: u64) {
     s.ask(.Drafts { chat }, WireRequest { op: "drafts", chat })
 }
 
 // Lookups
 
-pub fn Fio.chat(s: Fio, id: u64) -> Option<view WireChat> {
+pub fn Inbox.chat(s: Inbox, id: u64) -> Option<view WireChat> {
     for i in 0..s.chats.len() { if s.chats[i].id == id { return s.chats.get_view(i) } }
     .None
 }
 
-priv fn Fio.chat_at(s: Fio, id: u64) -> Option<u64> {
+priv fn Inbox.chat_at(s: Inbox, id: u64) -> Option<u64> {
     for i in 0..s.chats.len() { if s.chats[i].id == id { return .Some(i) } }
     .None
 }
 
-pub fn Fio.thread_at(s: Fio, chat: u64) -> Option<u64> {
+pub fn Inbox.thread_at(s: Inbox, chat: u64) -> Option<u64> {
     for i in 0..s.threads.len() { if s.threads[i].chat == chat { return .Some(i) } }
     .None
 }
 
-pub fn Fio.draft(s: Fio, chat: u64) -> str {
+pub fn Inbox.draft(s: Inbox, chat: u64) -> str {
     for d in s.drafts { if d.chat == chat { return d.text.clone() } }
     ""
 }
 
-pub fn Fio.set_draft(mut s: Fio, chat: u64, move text: str) {
+pub fn Inbox.set_draft(mut s: Inbox, chat: u64, move text: str) {
     if s.thread_at(chat) is .Some(i) { s.threads[i].forget_insert(text) }
     if s.draft_at(chat) is .None { s.drafts.push(Draft { chat }) }
     if s.draft_at(chat) is .Some(i) { s.drafts[i].edit(move text, s.ms) }
@@ -403,16 +403,16 @@ pub fn Thread.row_of(t: Thread, id: u64) -> Option<u64> {
 }
 
 /// The chats the list shows, newest first, as indexes into `chats`.
-pub fn Fio.order(s: Fio) -> Vec<u64> { s.order_of(s.filter) }
+pub fn Inbox.order(s: Inbox) -> Vec<u64> { s.order_of(s.filter) }
 
-priv fn Fio.order_of(s: Fio, filter: InboxFilter) -> Vec<u64> {
+priv fn Inbox.order_of(s: Inbox, filter: InboxFilter) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0..s.chats.len() { if s.belongs(i, filter) { out.push(i) } }
     out
 }
 
 /// A chat opened from `Unread` stays listed until the person leaves it.
-priv fn Fio.belongs(s: Fio, i: u64, filter: InboxFilter) -> bool {
+priv fn Inbox.belongs(s: Inbox, i: u64, filter: InboxFilter) -> bool {
     if s.section == "locked" { return s.chats[i].locked || s.chats[i].restricted }
     if s.chats[i].locked { return false }
     if s.section == "favorites" { return s.chats[i].favorite }
@@ -426,54 +426,54 @@ priv fn Fio.belongs(s: Fio, i: u64, filter: InboxFilter) -> bool {
 }
 
 /// Keeps the list's rows in step with the chats it shows.
-pub fn Fio.fit_side(mut s: Fio) {
+pub fn Inbox.fit_side(mut s: Inbox) {
     let n = s.order().len()
     if s.side.len() == n { return }
     s.refit_side()
 }
 
 /// Counts the rows again at the height they have now, and stays at the same place in the list.
-pub fn Fio.refit_side(mut s: Fio) {
+pub fn Inbox.refit_side(mut s: Inbox) {
     let n = s.order().len()
     let keep = s.side.offset()
     s.side = list_of(Vec.filled(n, ui.engine.units(s.look.row_h())), s.side.view)
     let _ = s.side.scroll_to(keep)
 }
 
-priv fn Fio.waiting(s: Fio, i: u64) -> bool {
+priv fn Inbox.waiting(s: Inbox, i: u64) -> bool {
     if s.chats[i].unread > 0 || s.chats[i].manual { return true }
     if s.chats[i].id != s.open { return false }
     if s.thread_at(s.open) is .Some(t) { s.threads[t].fresh > 0 } else { false }
 }
 
-pub fn Fio.unread_total(s: Fio) -> u64 {
+pub fn Inbox.unread_total(s: Inbox) -> u64 {
     let n: u64 = 0
     for c in s.chats { n += c.unread }
     n
 }
 
 /// How many chats carry this name. Above one, the number has to be shown beside it.
-pub fn Fio.namesakes(s: Fio, title: str) -> u64 {
+pub fn Inbox.namesakes(s: Inbox, title: str) -> u64 {
     let n: u64 = 0
     for c in s.chats { if c.title == title { n += 1 } }
     n
 }
 
 /// A person's colour, the same in the list and in groups. Namesakes each get their own.
-pub fn Fio.hue(s: Fio, c: WireChat) -> u64 {
+pub fn Inbox.hue(s: Inbox, c: WireChat) -> u64 {
     let n = hue_of(c.title)
     for o in s.chats { if o.title == c.title && o.id < c.id { n += 3 } }
     n
 }
 
-pub fn Fio.suggested_chats(s: Fio) -> u64 {
+pub fn Inbox.suggested_chats(s: Inbox) -> u64 {
     let n: u64 = 0
     for c in s.chats { if c.pending > 0 && !c.restricted { n += 1 } }
     n
 }
 
 /// The proposal on show for the open chat.
-pub fn Fio.proposal(s: Fio) -> Option<view WireDraft> {
+pub fn Inbox.proposal(s: Inbox) -> Option<view WireDraft> {
     let .Some(i) = s.thread_at(s.open) else { return .None }
     s.threads[i].proposals.get_view(s.threads[i].proposal)
 }
@@ -529,7 +529,7 @@ pub fn Thread.room_below(t: Thread) -> i64 { t.list.rows.total() - t.list.view -
 
 // Replies
 
-pub fn Fio.apply(mut s: Fio, move d: Done) {
+pub fn Inbox.apply(mut s: Inbox, move d: Done) {
     let ticket = d.ticket
     let r = move d.result
     let gone = !r.ok && r.error == "offline"
@@ -647,7 +647,7 @@ pub fn Fio.apply(mut s: Fio, move d: Done) {
     }
 }
 
-priv fn Fio.take_chats(mut s: Fio, move chats: Vec<WireChat>) {
+priv fn Inbox.take_chats(mut s: Inbox, move chats: Vec<WireChat>) {
     let notices = std.mem.replace(mut s.notices, Notices {})
     notices.arrive(s, chats, s.prefs.alerts)
     s.notices = move notices
@@ -666,11 +666,11 @@ priv fn Fio.take_chats(mut s: Fio, move chats: Vec<WireChat>) {
 }
 
 /// The chat has moved past what is on screen.
-priv fn Fio.behind(s: Fio, i: u64) -> bool {
+priv fn Inbox.behind(s: Inbox, i: u64) -> bool {
     if s.chat(s.threads[i].chat) is .Some(c) { s.threads[i].revision < c.revision } else { false }
 }
 
-priv fn Fio.take_events(mut s: Fio, r: WireResult) {
+priv fn Inbox.take_events(mut s: Inbox, r: WireResult) {
     s.seq = r.seq
     if s.archive_id.is_empty() { s.archive_id = r.store.clone() }
     if r.events.len() >= PAGE { s.ask_changes() }
@@ -693,7 +693,7 @@ priv fn Fio.take_events(mut s: Fio, r: WireResult) {
     s.recheck_erased()
 }
 
-priv fn Fio.take_latest(mut s: Fio, chat: u64, move r: WireResult) {
+priv fn Inbox.take_latest(mut s: Inbox, chat: u64, move r: WireResult) {
     let .Some(i) = s.thread_at(chat) else { return }
     s.threads[i].asking_newer = false
     if !r.ok {
@@ -715,7 +715,7 @@ priv fn Fio.take_latest(mut s: Fio, chat: u64, move r: WireResult) {
 }
 
 /// Finds the first unread message, loading further back while it is not here yet.
-priv fn Fio.seek_unread(mut s: Fio, i: u64) {
+priv fn Inbox.seek_unread(mut s: Inbox, i: u64) {
     if !s.threads[i].seeking { return }
     let left = s.threads[i].fresh
     let row = s.threads[i].rows.len()
@@ -734,7 +734,7 @@ priv fn Fio.seek_unread(mut s: Fio, i: u64) {
 
 // A page only fits the rows it was asked for. If they were replaced meanwhile, it is dropped.
 
-priv fn Fio.take_older(mut s: Fio, chat: u64, before: u64, move r: WireResult) {
+priv fn Inbox.take_older(mut s: Inbox, chat: u64, before: u64, move r: WireResult) {
     let .Some(i) = s.thread_at(chat) else { return }
     s.threads[i].asking_older = false
     if !r.ok { s.threads[i].retry_ms = s.ms + RETRY_MS; return }
@@ -746,7 +746,7 @@ priv fn Fio.take_older(mut s: Fio, chat: u64, before: u64, move r: WireResult) {
     s.seek_unread(i)
 }
 
-priv fn Fio.take_newer(mut s: Fio, chat: u64, after: u64, move r: WireResult) {
+priv fn Inbox.take_newer(mut s: Inbox, chat: u64, after: u64, move r: WireResult) {
     let .Some(i) = s.thread_at(chat) else { return }
     s.threads[i].asking_newer = false
     if !r.ok { s.threads[i].retry_ms = s.ms + RETRY_MS; return }
@@ -765,7 +765,7 @@ priv fn Fio.take_newer(mut s: Fio, chat: u64, after: u64, move r: WireResult) {
     if s.threads[i].tail { s.reconcile(i) } else if s.threads[i].stick || s.threads[i].sending is .Some(_) { s.ask_newer(i) }
 }
 
-priv fn Fio.take_around(mut s: Fio, chat: u64, target: u64, move r: WireResult) {
+priv fn Inbox.take_around(mut s: Inbox, chat: u64, target: u64, move r: WireResult) {
     let .Some(i) = s.thread_at(chat) else { return }
     if !r.ok { s.threads[i].problem = r.error.clone(); return }
     if r.messages.is_empty() { s.reload(i); return }
@@ -790,7 +790,7 @@ priv fn Fio.take_around(mut s: Fio, chat: u64, target: u64, move r: WireResult) 
 /// True when a failed write may still have reached the store.
 pub fn uncertain(r: WireResult) -> bool { r.error == "offline" || r.error == "bad_response" }
 
-priv fn Fio.take_sent(mut s: Fio, chat: u64, r: WireResult) {
+priv fn Inbox.take_sent(mut s: Inbox, chat: u64, r: WireResult) {
     let .Some(i) = s.thread_at(chat) else { return }
     s.take_cleared(chat, r)
     if r.ok {
@@ -827,7 +827,7 @@ priv fn Fio.take_sent(mut s: Fio, chat: u64, r: WireResult) {
 }
 
 /// Removes exactly the text that was sent. Anything typed after it stays as it was typed.
-priv fn Fio.finish_send(mut s: Fio, i: u64) {
+priv fn Inbox.finish_send(mut s: Inbox, i: u64) {
     let .Some(p) = move std.mem.replace(mut s.threads[i].sending, .None) else { return }
     let chat = s.threads[i].chat
     s.end_reply(chat, p.reply_to)
@@ -846,7 +846,7 @@ priv fn Fio.finish_send(mut s: Fio, i: u64) {
 
 /// Settles an unanswered send once the newest messages are here. Every message raises the revision
 /// by one, so only the rows added since the send can be it.
-priv fn Fio.reconcile(mut s: Fio, i: u64) {
+priv fn Inbox.reconcile(mut s: Inbox, i: u64) {
     if !s.threads[i].tail { return }
     let (body, was, target) = if s.threads[i].sending is .Some(p) {
         if !p.unsure { return }
@@ -861,7 +861,7 @@ priv fn Fio.reconcile(mut s: Fio, i: u64) {
     s.threads[i].notice = s.label(.RetrySend)
 }
 
-priv fn Fio.send(mut s: Fio) {
+priv fn Inbox.send(mut s: Inbox) {
     let chat = s.open
     if s.chat(chat) is .Some(c) && (c.restricted || c.blocked) { return }
     let .Some(i) = s.thread_at(chat) else { return }
@@ -894,7 +894,7 @@ priv fn Thread.take_proposals(mut t: Thread, move next: Vec<WireDraft>) {
     for i in 0..t.proposals.len() { if t.proposals[i].id == showing { t.proposal = i } }
 }
 
-priv fn Fio.take_approved(mut s: Fio, chat: u64, id: u64, r: WireResult) {
+priv fn Inbox.take_approved(mut s: Inbox, chat: u64, id: u64, r: WireResult) {
     let .Some(i) = s.thread_at(chat) else { return }
     s.threads[i].approving = 0
     if r.ok {
@@ -919,20 +919,20 @@ priv fn Thread.drop_proposal(mut t: Thread, id: u64) {
 // Moving around
 
 /// Follow the newest message again.
-pub fn Fio.follow(mut s: Fio, i: u64) {
+pub fn Inbox.follow(mut s: Inbox, i: u64) {
     s.threads[i].stick = true
     s.threads[i].goal = 0
     s.threads[i].below = 0
     if s.threads[i].tail { s.threads[i].settle() } else { s.reload(i) }
 }
 
-pub fn Fio.reload(mut s: Fio, i: u64) {
+pub fn Inbox.reload(mut s: Inbox, i: u64) {
     let chat = s.threads[i].chat
     s.threads[i].asking_newer = true
     s.ask(.Latest { chat }, WireRequest { op: "messages", chat, limit: PAGE })
 }
 
-priv fn Fio.load(mut s: Fio, chat: u64) {
+priv fn Inbox.load(mut s: Inbox, chat: u64) {
     let .Some(i) = s.thread_at(chat) else { return }
     if s.chat(chat) is .Some(c) {
         if c.restricted { return }
@@ -942,7 +942,7 @@ priv fn Fio.load(mut s: Fio, chat: u64) {
     s.ask_pins(chat)
 }
 
-priv fn Fio.ensure_thread(mut s: Fio, chat: u64) -> u64 {
+priv fn Inbox.ensure_thread(mut s: Inbox, chat: u64) -> u64 {
     if s.thread_at(chat) is .Some(i) { return i }
     let list = empty_list()
     if s.thread_at(s.open) is .Some(i) { list.view = s.threads[i].list.view }
@@ -951,7 +951,7 @@ priv fn Fio.ensure_thread(mut s: Fio, chat: u64) -> u64 {
 }
 
 /// Opens `chat` where the person left it, or at its first unread message.
-pub fn Fio.show(mut s: Fio, chat: u64) {
+pub fn Inbox.show(mut s: Inbox, chat: u64) {
     if s.prefs.read && s.link is .Online && s.chat(chat) is .Some(c) && c.manual && !c.restricted {
         let store = s.store_id()
         if !store.is_empty() {
@@ -983,7 +983,7 @@ pub fn Fio.show(mut s: Fio, chat: u64) {
     s.reveal_chat()
 }
 
-priv fn Fio.reveal_chat(mut s: Fio) {
+priv fn Inbox.reveal_chat(mut s: Inbox) {
     s.fit_side()
     let order = s.order()
     for at in 0..order.len() {
@@ -995,7 +995,7 @@ priv fn Fio.reveal_chat(mut s: Fio) {
     }
 }
 
-pub fn Fio.jump(mut s: Fio, chat: u64, target: u64) {
+pub fn Inbox.jump(mut s: Inbox, chat: u64, target: u64) {
     if s.open != chat {
         s.show(chat)
         if s.thread_at(chat) is .Some(i) { s.threads[i].seeking = false }
@@ -1011,7 +1011,7 @@ pub fn Fio.jump(mut s: Fio, chat: u64, target: u64) {
     s.ask(.Around { chat, target }, WireRequest { op: "messages", chat, before: target + 1, limit: PAGE })
 }
 
-priv fn Fio.step_chat(mut s: Fio, by: i64) {
+priv fn Inbox.step_chat(mut s: Inbox, by: i64) {
     let order = s.order()
     if order.is_empty() { return }
     // From a chat the filter hides, the first step lands on the nearest end of the list.
@@ -1025,7 +1025,7 @@ priv fn Fio.step_chat(mut s: Fio, by: i64) {
 /// Opens the next chat down the whole list that `wanted` picks, going round to the top. A filter
 /// that would hide it is cleared.
 /// The header counts proposals across the whole archive, including archived chats.
-priv fn Fio.next_proposal(mut s: Fio) {
+priv fn Inbox.next_proposal(mut s: Inbox) {
     let start = (s.chat_at(s.open) ?? 0) + 1
     for k in 0..s.chats.len() {
         let i = (start+k)%s.chats.len()
@@ -1037,7 +1037,7 @@ priv fn Fio.next_proposal(mut s: Fio) {
     }
 }
 
-priv fn Fio.next_where(mut s: Fio, wanted: |WireChat| -> bool) {
+priv fn Inbox.next_where(mut s: Inbox, wanted: |WireChat| -> bool) {
     let order = s.order_of(.All)
     let from: u64 = 0
     for k in 0..order.len() { if s.chats[order[k]].id == s.open { from = k + 1 } }
@@ -1052,7 +1052,7 @@ priv fn Fio.next_where(mut s: Fio, wanted: |WireChat| -> bool) {
     }
 }
 
-priv fn Fio.scroll(mut s: Fio, dy: f32) {
+priv fn Inbox.scroll(mut s: Inbox, dy: f32) {
     let .Some(i) = s.thread_at(s.open) else { return }
     s.threads[i].goal = 0
     let _ = s.threads[i].list.scroll_by(dy)
@@ -1060,7 +1060,7 @@ priv fn Fio.scroll(mut s: Fio, dy: f32) {
     if s.threads[i].stick { s.threads[i].below = 0 }
 }
 
-priv fn Fio.pick_message(mut s: Fio, by: i64) {
+priv fn Inbox.pick_message(mut s: Inbox, by: i64) {
     let .Some(i) = s.thread_at(s.open) else { return }
     let n = s.threads[i].rows.len()
     if n == 0 { return }
@@ -1080,7 +1080,7 @@ priv fn Fio.pick_message(mut s: Fio, by: i64) {
 
 /// Work that follows from where the view is: load more near an edge, and mark read at the end. This
 /// runs every turn, so after a failure it waits instead of asking again at once.
-pub fn Fio.tend(mut s: Fio) {
+pub fn Inbox.tend(mut s: Inbox) {
     let .Some(i) = s.thread_at(s.open) else { return }
     if !s.threads[i].loaded || s.link is .Offline || s.ms < s.threads[i].retry_ms { return }
     if s.threads[i].list.offset() < ui.engine.units(NEAR) { s.ask_older(i) }
@@ -1118,7 +1118,7 @@ priv fn Find.query(f: Find) -> str {
 pub fn Find.count(f: Find) -> u64 { f.people.len() + f.hits.len() }
 
 /// Opens search, empty. While it is open this only changes where to look, and keeps the words.
-priv fn Fio.begin_find(mut s: Fio, chat: u64) {
+priv fn Inbox.begin_find(mut s: Inbox, chat: u64) {
     if chat != 0 && s.chat(chat) is .Some(c) { if c.restricted { return } }
     if !s.find.open { s.find.field.set("") }
     if !s.find.open || s.find.chat != chat {
@@ -1151,7 +1151,7 @@ pub fn fold(text: str) -> str {
     out
 }
 
-priv fn Fio.search(mut s: Fio) {
+priv fn Inbox.search(mut s: Inbox) {
     let query = s.find.query()
     s.find.gen += 1
     s.find.at = 0
@@ -1176,7 +1176,7 @@ priv fn Fio.search(mut s: Fio) {
 }
 
 /// Runs the open search again after words changed here. What it found stays until the answer.
-pub fn Fio.search_again(mut s: Fio) {
+pub fn Inbox.search_again(mut s: Inbox) {
     let query = s.find.query()
     if !s.find.open || query.is_empty() { return }
     s.find.gen += 1
@@ -1184,7 +1184,7 @@ pub fn Fio.search_again(mut s: Fio) {
     s.ask(.Find { gen: s.find.gen, more: false }, WireRequest { op: "search", query, chat: s.find.chat, limit: 50 })
 }
 
-priv fn Fio.find_step(mut s: Fio, by: i64) {
+priv fn Inbox.find_step(mut s: Inbox, by: i64) {
     let n = s.find.count()
     if n == 0 { return }
     s.find.at = std.num.clamp(s.find.at.to_i64() + by, 0, n.to_i64() - 1).to_u64()
@@ -1201,7 +1201,7 @@ priv fn Fio.find_step(mut s: Fio, by: i64) {
 }
 
 /// Shows the chosen result in its conversation. The results stay, so the next one is a key away.
-priv fn Fio.find_open(mut s: Fio, at: u64) {
+priv fn Inbox.find_open(mut s: Inbox, at: u64) {
     if at >= s.find.count() { return }
     s.find.at = at
     if at < s.find.people.len() {
@@ -1217,7 +1217,7 @@ priv fn Fio.find_open(mut s: Fio, at: u64) {
     s.jump(chat, id)
 }
 
-priv fn Fio.close_find(mut s: Fio) {
+priv fn Inbox.close_find(mut s: Inbox) {
     s.find.open = false
     s.find.day.shut()
     s.acts.push(.FocusComposer)
@@ -1225,7 +1225,7 @@ priv fn Fio.close_find(mut s: Fio) {
 
 // Voice notes
 
-priv fn Fio.toggle_voice(mut s: Fio, message: u64) {
+priv fn Inbox.toggle_voice(mut s: Inbox, message: u64) {
     if s.voice.message == message && s.voice.playing {
         s.voice.playing = false
         s.acts.push(.Pause)
@@ -1240,7 +1240,7 @@ priv fn Fio.toggle_voice(mut s: Fio, message: u64) {
 }
 
 /// The player's own report. It is the only source of progress.
-pub fn Fio.hear(mut s: Fio, playing: bool, position_ms: u64) {
+pub fn Inbox.hear(mut s: Inbox, playing: bool, position_ms: u64) {
     if !s.voice.playing { return }
     if playing { s.voice.position_ms = position_ms } else {
         s.voice.playing = false
@@ -1250,7 +1250,7 @@ pub fn Fio.hear(mut s: Fio, playing: bool, position_ms: u64) {
 
 // Commands
 
-pub fn Fio.act(mut s: Fio, msg: Msg) {
+pub fn Inbox.act(mut s: Inbox, msg: Msg) {
     // Help covers the window, so nothing behind it answers until it closes.
     if s.help && !(msg is .Help || msg is .Escape) { return }
     if s.menu.name == "mic" {
@@ -1384,7 +1384,7 @@ pub fn Fio.act(mut s: Fio, msg: Msg) {
 }
 
 /// Leaves the innermost thing: shortcuts, the calendar, search, a chosen message, a reply, then history.
-priv fn Fio.escape(mut s: Fio) {
+priv fn Inbox.escape(mut s: Inbox) {
     if s.help { s.help = false; return }
     if s.menu.up() { s.choose("back", 0, 0); return }
     // From the calendar back to the search, with its words and results.
@@ -1399,14 +1399,14 @@ priv fn Fio.escape(mut s: Fio) {
 
 // Dates
 
-pub fn Fio.local(s: Fio, ts: u64) -> i64 {
+pub fn Inbox.local(s: Inbox, ts: u64) -> i64 {
     let at = ts.to_i64()
     let offset: i64 = 0
     for z in s.zone { if z.from <= at { offset = z.offset } }
     at + offset
 }
 
-pub fn Fio.today(s: Fio) -> i64 { day_of(s.local(s.now.to_u64())) }
+pub fn Inbox.today(s: Inbox) -> i64 { day_of(s.local(s.now.to_u64())) }
 
 priv fn day_of(local: i64) -> i64 { if local >= 0 { local / 86400 } else { (local - 86399) / 86400 } }
 
@@ -1433,7 +1433,7 @@ priv const WEEKDAYS: [str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Mo
 
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
-pub fn Fio.clock(s: Fio, ts: u64) -> str {
+pub fn Inbox.clock(s: Inbox, ts: u64) -> str {
     let t = s.local(ts)
     let secs = t - day_of(t) * 86400
     let (h, m) = (secs / 3600, two(secs / 60 % 60))
@@ -1444,7 +1444,7 @@ pub fn Fio.clock(s: Fio, ts: u64) -> str {
 }
 
 /// A day heading, such as "Yesterday" or "3 December".
-pub fn Fio.day(s: Fio, ts: u64) -> str {
+pub fn Inbox.day(s: Inbox, ts: u64) -> str {
     let d = day_of(s.local(ts))
     let today = day_of(s.local(s.now.to_u64()))
     if d == today { return if s.pt { "Hoje" } else { "Today" } }
@@ -1463,7 +1463,7 @@ pub fn Fio.day(s: Fio, ts: u64) -> str {
 }
 
 /// The shortest useful time for a list row.
-pub fn Fio.brief(s: Fio, ts: u64) -> str {
+pub fn Inbox.brief(s: Inbox, ts: u64) -> str {
     if ts == 0 { return "" }
     let d = day_of(s.local(ts))
     let today = day_of(s.local(s.now.to_u64()))
@@ -1478,9 +1478,9 @@ pub fn Fio.brief(s: Fio, ts: u64) -> str {
     "${c.day} ${MONTHS[c.month - 1][0..3]}"
 }
 
-pub fn Fio.same_day(s: Fio, a: u64, b: u64) -> bool { day_of(s.local(a)) == day_of(s.local(b)) }
+pub fn Inbox.same_day(s: Inbox, a: u64, b: u64) -> bool { day_of(s.local(a)) == day_of(s.local(b)) }
 
-pub fn Fio.calendar_date(s: Fio, ts: u64) -> str {
+pub fn Inbox.calendar_date(s: Inbox, ts: u64) -> str {
     let d = civil(day_of(s.local(ts)))
     "${d.year}-${two(d.month.to_i64())}-${two(d.day.to_i64())}"
 }

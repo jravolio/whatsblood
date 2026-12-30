@@ -67,7 +67,7 @@ def measure(app, rounds, ui, packaged_pid=None):
     result = dict(platform=platform.platform(), cpu=cpu,
         rows=status['messages'], chats=status['chats'], seed_bytes=app.db.stat().st_size,
         engine_ready_rss_kib=rss_kib(pid), cli_workers=3,
-        client='./wblood --once' if packaged_pid else 'build/fio')
+        client='./wblood --once' if packaged_pid else 'build/wblood')
     # A quiet, warm engine sample for context. Subprocess startup is included.
     solo = []
     for q in SEARCHES * 3:
@@ -88,11 +88,11 @@ def measure(app, rounds, ui, packaged_pid=None):
             assert all(e.wait(timeout=5) for e in launches)
             if ui:
                 report = app.home / 'native.json'
-                env = dict(app.env, FIO_PROBE=str(report), FIO_LANGUAGE='pt')
+                env = dict(app.env, WBLOOD_PROBE=str(report), WBLOOD_LANGUAGE='pt')
                 t_ui = CLOCK()
                 log = app.home / 'timings.log'
                 with log.open('wb') as out:
-                    command = [bundle_executable(), '--attach'] if packaged_pid else [BUILD/'FioUI']
+                    command = [bundle_executable(), '--attach'] if packaged_pid else [BUILD/'WhatsBloodUI']
                     probe = subprocess.Popen(['/usr/bin/time', '-l', *command], env=env,
                                              stdout=subprocess.DEVNULL, stderr=out, start_new_session=True)
                     while probe.poll() is None:
@@ -151,7 +151,7 @@ def measure_bundle(app, rounds):
     launcher, ids = start(app)
     supervisor, engine = ids
     try:
-        app.db = Path(app.env['FIO_DATA_HOME']) / 'fio.sqlite'
+        app.db = Path(app.env['WBLOOD_DATA_HOME']) / 'whatsblood.sqlite'
         app.client = (ROOT / 'wblood', '--once')
         data = measure(app, rounds, True, engine)
         assert session(app, launcher) == ids, 'a command replaced the shared engine'

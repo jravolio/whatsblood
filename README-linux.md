@@ -15,13 +15,13 @@ sha256sum -c SHA256SUMS
 ./wblood --once messages --chat 1 --around 99996 --limit 3
 ```
 
-The launcher creates a private, persistent sample under ~/.fio-offline on the first request. It reuses a running session or closes its temporary engine after the command completes. The sample is independent of every Mac archive.
+The launcher creates a private, persistent sample under ~/.whatsblood-offline on the first request. It reuses a running session or closes its temporary engine after the command completes. The sample is independent of every Mac archive.
 
 ## Concurrent agents
 
 Run ./scripts/headless in one terminal and leave it open. After it reports ready, use ./wblood without --once in other terminals under the same login. Each client can search the archive and save suggestions. Only the owner interface can approve a proposal. No window or computer control is involved. A watch needs a running session. Control-C ends that session.
 
-For an isolated test choose a fresh private folder and export both FIO_DATA_HOME and FIO_SOCKET to every participant. Keep the socket path under 96 bytes. The archive is unencrypted. There is no Linux network sandbox. Messages, drafts and watch checkpoints on disk can be read by processes with access to this login.
+For an isolated test choose a fresh private folder and export both WBLOOD_DATA_HOME and WBLOOD_SOCKET to every participant. Keep the socket path under 96 bytes. The archive is unencrypted. There is no Linux network sandbox. Messages, drafts and watch checkpoints on disk can be read by processes with access to this login.
 
 ## Writing profiles
 

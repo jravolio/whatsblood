@@ -1,4 +1,4 @@
-namespace fio_cli
+namespace wblood_cli
 
 const REQUEST_NS: u64 = 5_000_000_000
 const CONNECT_RETRY_NS: u64 = 250_000_000
@@ -6,7 +6,7 @@ const MAX_REPLY_BYTES: u64 = 4_194_304
 const MAX_CHATS: u64 = 500
 
 priv fn unavailable() -> Failure {
-    Failure { code: 3, error: "engine_unavailable", detail: "no engine is listening on FIO_SOCKET" }
+    Failure { code: 3, error: "engine_unavailable", detail: "no engine is listening on WBLOOD_SOCKET" }
 }
 
 priv fn bad_response(detail: str) -> Failure {

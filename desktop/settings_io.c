@@ -12,7 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-extern int fio_ui_settings_folder(void);
+extern int wblood_ui_settings_folder(void);
 static const char settings_file[] = "preferences.json";
 // The person writes this one in an editor. The app only creates it, reads it and moves it aside.
 static const char theme_file[] = "theme.json";
@@ -25,7 +25,7 @@ static int regular_settings(const struct stat *st) {
 
 // Zero means missing. A path which cannot safely be read must never look like a first launch.
 static uint64_t stamp_of(const char *file, uint64_t no_folder) {
-    int fd = settings_dir_fd >= 0 ? settings_dir_fd : fio_ui_settings_folder();
+    int fd = settings_dir_fd >= 0 ? settings_dir_fd : wblood_ui_settings_folder();
     if (fd < 0) return no_folder;
     struct stat st;
     int ok = fstatat(fd, file, &st, AT_SYMLINK_NOFOLLOW);
@@ -43,11 +43,11 @@ static uint64_t stamp_of(const char *file, uint64_t no_folder) {
     return stamp ? stamp : 1;
 }
 
-uint64_t fio_ui_settings_stamp(void) { return stamp_of(settings_file, UINT64_MAX); }
+uint64_t wblood_ui_settings_stamp(void) { return stamp_of(settings_file, UINT64_MAX); }
 
-uint64_t fio_ui_settings_lock(void) {
+uint64_t wblood_ui_settings_lock(void) {
     if (settings_lock_fd >= 0) return 0;
-    int dir = fio_ui_settings_folder();
+    int dir = wblood_ui_settings_folder();
     if (dir < 0) return 0;
     int fd = openat(dir, "preferences.lock", O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     struct stat st;
@@ -61,14 +61,14 @@ uint64_t fio_ui_settings_lock(void) {
     return 1;
 }
 
-void fio_ui_settings_unlock(void) {
+void wblood_ui_settings_unlock(void) {
     if (settings_lock_fd >= 0) close(settings_lock_fd);
     if (settings_dir_fd >= 0) close(settings_dir_fd);
     settings_lock_fd = settings_dir_fd = -1;
 }
 
 static uint64_t load_from(const char *file, uint8_t *out, size_t capacity) {
-    int dir = settings_dir_fd >= 0 ? settings_dir_fd : fio_ui_settings_folder();
+    int dir = settings_dir_fd >= 0 ? settings_dir_fd : wblood_ui_settings_folder();
     if (dir < 0) return 0;
     int fd = openat(dir, file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (settings_dir_fd < 0) close(dir);
@@ -107,9 +107,9 @@ static int write_temp(int dir, char *name, size_t capacity, const uint8_t *bytes
     return 0;
 }
 
-uint64_t fio_ui_settings_load(uint8_t *out, size_t capacity) { return load_from(settings_file, out, capacity); }
+uint64_t wblood_ui_settings_load(uint8_t *out, size_t capacity) { return load_from(settings_file, out, capacity); }
 
-uint64_t fio_ui_settings_save(const uint8_t *bytes, size_t len) {
+uint64_t wblood_ui_settings_save(const uint8_t *bytes, size_t len) {
     int dir = settings_dir_fd;
     if (dir < 0 || !len || len > 64 * 1024) return 0;
     struct stat st;
@@ -124,9 +124,9 @@ uint64_t fio_ui_settings_save(const uint8_t *bytes, size_t len) {
 }
 
 // A person who has no folder yet, or none for this run, simply has no look of their own.
-uint64_t fio_ui_theme_stamp(void) { return stamp_of(theme_file, 0); }
+uint64_t wblood_ui_theme_stamp(void) { return stamp_of(theme_file, 0); }
 
-uint64_t fio_ui_theme_load(uint8_t *out, size_t capacity) { return load_from(theme_file, out, capacity); }
+uint64_t wblood_ui_theme_load(uint8_t *out, size_t capacity) { return load_from(theme_file, out, capacity); }
 
 static int move_new(int dir, const char *from, const char *to) {
 #ifdef __APPLE__
@@ -137,8 +137,8 @@ static int move_new(int dir, const char *from, const char *to) {
 }
 
 // Writes a first file. One that is already there, whatever it is, is left alone.
-uint64_t fio_ui_theme_create(const uint8_t *bytes, size_t len) {
-    int dir = fio_ui_settings_folder();
+uint64_t wblood_ui_theme_create(const uint8_t *bytes, size_t len) {
+    int dir = wblood_ui_settings_folder();
     if (dir < 0) return 0;
     struct stat st;
     int ready = fstatat(dir, theme_file, &st, AT_SYMLINK_NOFOLLOW) == 0;
@@ -155,8 +155,8 @@ uint64_t fio_ui_theme_create(const uint8_t *bytes, size_t len) {
 }
 
 // Puts the file aside as theme-old-N.json and answers N. Nothing is ever deleted or replaced.
-uint64_t fio_ui_theme_reset(void) {
-    int dir = fio_ui_settings_folder();
+uint64_t wblood_ui_theme_reset(void) {
+    int dir = wblood_ui_settings_folder();
     if (dir < 0) return 0;
     struct stat source;
     if (fstatat(dir, theme_file, &source, AT_SYMLINK_NOFOLLOW) != 0 || !regular_settings(&source)) {

@@ -2,12 +2,12 @@
 /// after the native text surface has been replaced by the recorder.
 namespace desktop
 
-pub fn mic_button(s: Fio, mut v: ui.View<Msg>) {
+pub fn mic_button(s: Inbox, mut v: ui.View<Msg>) {
     disc(mut v, s.look, "mic", "mic.fill", s.tr("Gravar áudio. Arraste à esquerda para cancelar ou para cima para manter a gravação.", "Record voice. Drag left to cancel or up to lock recording."), .Solid, DISC, .Menu { name:"mic",chat:s.open,id:0 })
     v.on_drag(|e| { .Some(.HoldMic(e)) })
 }
 
-priv fn recording_track(s: Fio, mut v: ui.View<Msg>, width: f32) {
+priv fn recording_track(s: Inbox, mut v: ui.View<Msg>, width: f32) {
     let l = s.look
     let take = s.media.take
     let count = std.num.max(8,((width+2.0)/4.0).to_u64())
@@ -39,7 +39,7 @@ priv fn still_icon(mut v: ui.View<Msg>, name: str, glyph: str, color: u32) {
     v.decorative()
 }
 
-pub fn recording_bar(s: Fio, mut v: ui.View<Msg>) {
+pub fn recording_bar(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let waiting = s.media.waiting
     let paused = s.media.take.paused

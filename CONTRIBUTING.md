@@ -16,7 +16,7 @@ Start in the repository root. The first build installs the pinned Blood compiler
 BLOOD_NO_VERDICT_CACHE=1 ./scripts/local portable
 ```
 
-On Linux x86_64, `./scripts/local dist-linux` rebuilds the archive from the fixtures, checks the extracted kit in a directory with spaces and non-ASCII characters, and tests both command names.
+On Linux x86_64, `./scripts/local dist-linux` rebuilds the archive from the fixtures, and checks the extracted kit in a directory with spaces and non-ASCII characters.
 
 On Apple silicon, run the full suite and check the app in both light and dark.
 

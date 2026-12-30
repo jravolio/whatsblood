@@ -13,11 +13,11 @@ from desktop import verify_png
 
 
 def session(app, launcher):
-    path = Path(app.env['FIO_DATA_HOME']) / 'fio.lock'
+    path = Path(app.env['WBLOOD_DATA_HOME']) / 'whatsblood.lock'
     if not path.exists():
         return None
     cols = path.read_text().split()
-    if len(cols) < 10 or cols[0] != 'fio1' or cols[1] != str(launcher.pid):
+    if len(cols) < 10 or cols[0] != 'wblood1' or cols[1] != str(launcher.pid):
         return None
     supervisor, engine = int(cols[4]), int(cols[7])
     if supervisor < 2 or engine < 2:
@@ -61,8 +61,8 @@ def main(attach=True):
         launcher, (supervisor, engine) = start(app)
         try:
             helpers = BUILD if linux else BUILD/'WhatsBlood.app'/'Contents'/'Helpers'
-            cli = helpers/'fio'
-            assert (helpers/'fiod').is_file()
+            cli = helpers/'wblood'
+            assert (helpers/'wblood-engine').is_file()
             def cmd(*args,body=''):
                 v = subprocess.run([cli,*args],input=body,text=True,env=app.env,timeout=6,
                                    check=True,capture_output=True)
@@ -71,7 +71,7 @@ def main(attach=True):
             assert status['synthetic'] and status['messages'] == 100000
             assert status == json.loads(subprocess.check_output([ROOT/'wblood','status'],env=app.env))
             assert status == app.cli('status')
-            db = Path(app.env['FIO_DATA_HOME']) / 'fio.sqlite'
+            db = Path(app.env['WBLOOD_DATA_HOME']) / 'whatsblood.sqlite'
             assert db.stat().st_mode & 0o077 == 0
             assert Path(app.socket).stat().st_mode & 0o077 == 0
             assert Path(app.socket+'.agent').stat().st_mode & 0o077 == 0
@@ -87,7 +87,7 @@ def main(attach=True):
             command = subprocess.check_output(['/bin/ps','-ww','-p',str(engine),'-o','ppid=,command='],
                                               text=True).split(None,1)
             assert int(command[0]) == supervisor
-            assert command[1].startswith(str(helpers/'fiod') + ' --db ')
+            assert command[1].startswith(str(helpers/'wblood-engine') + ' --db ')
             assert app.home.name in command[1]
             os.kill(engine,signal.SIGKILL)
             t = time.monotonic()
@@ -104,7 +104,7 @@ def main(attach=True):
             if attach:
                 shot = app.home / 'window.png'
                 subprocess.run([ROOT/'scripts/window','1'],check=True,timeout=20,
-                               env=dict(app.env,FIO_SNAPSHOT=str(shot),FIO_SIZE='1180x760'))
+                               env=dict(app.env,WBLOOD_SNAPSHOT=str(shot),WBLOOD_SIZE='1180x760'))
                 verify_png(shot,'1180x760')
             assert session(app, launcher) == (new_supervisor,new_engine)
         finally:

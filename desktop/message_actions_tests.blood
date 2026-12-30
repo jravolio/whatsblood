@@ -6,7 +6,7 @@ priv const NOW: i64 = 1_798_440_100
 
 /// `mid_history` with a clock and an archive to write to. Message 150 is the person's own, and 160
 /// answers 120.
-priv fn talking() -> Fio {
+priv fn talking() -> Inbox {
     let s = mid_history()
     s.now = NOW
     s.link = .Online
@@ -27,13 +27,13 @@ priv fn archive(edit: |mut WireMessage| -> ()) -> Vec<WireMessage> {
 }
 
 /// The last change asked of the archive.
-priv fn last_change(s: Fio) -> WireRequest {
+priv fn last_change(s: Inbox) -> WireRequest {
     let found = WireRequest { op: "none" }
     for j in s.jobs { if j.request.op == "manage" { found = j.request.clone() } }
     found
 }
 
-priv fn changed_as(mut s: Fio, id: u64, edit: Change, move r: WireResult) { answer(mut s, .Manage { chat: 1, message: id, edit }, move r) }
+priv fn changed_as(mut s: Inbox, id: u64, edit: Change, move r: WireResult) { answer(mut s, .Manage { chat: 1, message: id, edit }, move r) }
 
 test "each change to a message goes out once, for its own message" {
     for (command, id, body, until, edit) in [
@@ -295,10 +295,10 @@ test "a message shows as pinned, and can be edited, only for as long as the arch
 
 // Replies
 
-priv fn reply_of(s: Fio, chat: u64) -> str { if s.replying(chat) is .Some(m) { m.body.clone() } else { "" } }
+priv fn reply_of(s: Inbox, chat: u64) -> str { if s.replying(chat) is .Some(m) { m.body.clone() } else { "" } }
 
 /// `talking` with "ok" typed in answer to 120, and Return pressed.
-priv fn replied() -> Fio {
+priv fn replied() -> Inbox {
     let s = talking()
     s.begin_reply(1, 120)
     s.set_draft(1, "ok")

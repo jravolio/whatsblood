@@ -12,7 +12,7 @@ The 0.3.0 downloads do not include custom looks. Until the next release, [build 
 2. Choose **Use Slate and show in Finder** (**Usar Slate e mostrar no Finder**). Slate keeps previews, fits more chats and increases message text from 13 to 15 points. If you already have a file, choose **Show the file in Finder** to edit it.
 3. Open `theme.json` in a plain text editor. Try changing `message_size` from `15` to `16` and save. The open window changes right away.
 
-The file is in `~/Library/Application Support/Fio Offline/`. If you set `FIO_DATA_HOME`, it is in that folder instead.
+The file is in `~/Library/Application Support/WhatsBlood Offline/`. If you set `WBLOOD_DATA_HOME`, it is in that folder instead.
 
 Every setting is optional. This is a complete file:
 

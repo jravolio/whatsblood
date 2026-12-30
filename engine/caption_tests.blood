@@ -1,5 +1,5 @@
 /// Files sent with words of their own.
-namespace fiod
+namespace engine
 
 /// A request to send file `label` to `chat` at `revision` under the key that ends in `mark`.
 fn file(chat: u64, revision: u64, label: str, mark: str, fields: str) -> str {
@@ -12,16 +12,16 @@ fn found(s: Store, query: str) -> Vec<u64> needs { SqliteSys, std.sys.Stdio } fa
 
 test "a caption is read wherever its file is, and agents never get the key" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
-        assert own(s, file(2, 1, "IMG_2041.jpg", "f", r#","caption":"Pôr do sol\nem Cascais www.fio.example/a","reply_to":7"#)) == r#"{"ok":true,"id":8,"revision":2}"#
+        assert own(s, file(2, 1, "IMG_2041.jpg", "f", r#","caption":"Pôr do sol\nem Cascais www.wblood.example/a","reply_to":7"#)) == r#"{"ok":true,"id":8,"revision":2}"#
         let (event, _) = last_event(s)?
         assert event == "2 message 8 2"
         assert act(s, "pinMessage", 2, 2, ",\"id\":8,\"until\":9000") == at(2)
         assert act(s, "star", 2, 2, ",\"id\":8") == at(2)
-        let words = r#""caption":"Pôr do sol\nem Cascais www.fio.example/a","pinned_until":9000,"reply_to":7,"quote":"Don't forget the well-known bakery","quote_sender":"Ana"}"#
+        let words = r#""caption":"Pôr do sol\nem Cascais www.wblood.example/a","pinned_until":9000,"reply_to":7,"quote":"Don't forget the well-known bakery","quote_sender":"Ana"}"#
         for (surface, tag) in [(Surface.App, "\"starred\":true,\"attachment\":\"$TOKEN\","), (.Agent, "\"starred\":true,\"file\":true,")] {
             let reads = if surface is .App { ["stars", "media", "pins"] } else { ["starredMessages", "sharedMedia", "pinnedMessages"] }
             for line in [
@@ -32,13 +32,13 @@ test "a caption is read wherever its file is, and agents never get the key" {
                 std.test.assert_eq(line, got.contains("\"body\":\"IMG_2041.jpg\",\"kind\":\"text\"") && got.contains("$tag$words"), true)
                 std.test.assert_eq("$line $tag", got.contains(TOKEN) || got.contains("attachment"), surface is .App)
             }
-            assert ask(s, surface, r#"{"op":"chats"}"#).contains(r#""preview":"IMG_2041.jpg","ts":5000,"pending":0,"preview_mine":true,"preview_caption":"Pôr do sol\nem Cascais www.fio.example/a"}"#)
+            assert ask(s, surface, r#"{"op":"chats"}"#).contains(r#""preview":"IMG_2041.jpg","ts":5000,"pending":0,"preview_mine":true,"preview_caption":"Pôr do sol\nem Cascais www.wblood.example/a"}"#)
             let changes = ask(s, surface, r#"{"op":"changes"}"#)
             assert !changes.contains("Cascais") && !changes.contains("IMG")
         }
         // A reply quotes the caption on one line, for as long as the file is there.
         assert own(s, r#"{"op":"send","chat":2,"revision":2,"body":"lindo","reply_to":8}"#) == r#"{"ok":true,"id":9,"revision":3}"#
-        assert row(s, .Agent, 2, 9).contains(r#""reply_to":8,"quote":"IMG_2041.jpg","quote_caption":"Pôr do sol em Cascais www.fio.example/a","quote_sender":"You","quote_mine":true}"#)
+        assert row(s, .Agent, 2, 9).contains(r#""reply_to":8,"quote":"IMG_2041.jpg","quote_caption":"Pôr do sol em Cascais www.wblood.example/a","quote_sender":"You","quote_mine":true}"#)
         assert !ask(s, .App, r#"{"op":"chats"}"#).contains("preview_caption")
         let long = "é".repeat(150)
         assert own(s, file(1, 1, "b.pdf", "1", ",\"caption\":\"$long\"")).contains("\"id\":10")
@@ -53,7 +53,7 @@ test "a caption is read wherever its file is, and agents never get the key" {
 
 test "search finds a file by its name, its caption or both, once and in order" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -87,7 +87,7 @@ test "search finds a file by its name, its caption or both, once and in order" {
 
 test "a caption is hidden with its message and its chat" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -112,7 +112,7 @@ test "a caption is hidden with its message and its chat" {
 
 test "a caption is part of what is sent once" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -133,7 +133,7 @@ test "a caption is part of what is sent once" {
         assert row(s, .App, 2, 8).contains(r#""caption":"Cascais","reaction":"👍"}"#)
         assert own(s, file(2, 3, "c.jpg", "2", ",\"caption\":\"${"x".repeat(3995)}\"")).contains("\"id\":10")
         // Neither the file nor its words are kept without the other.
-        poke(path, "INSERT INTO fiod_captions(rowid, label, caption) VALUES(11, 'in', 'the way')")?
+        poke(path, "INSERT INTO wblood_captions(rowid, label, caption) VALUES(11, 'in', 'the way')")?
         let before = ask(s, .App, r#"{"op":"messages","chat":2}"#)
         assert own(s, file(2, 4, "d.jpg", "3", ",\"caption\":\"y\"")) == refused("storage")
         assert ask(s, .App, r#"{"op":"messages","chat":2}"#) == before && events(s)? == 4
@@ -143,7 +143,7 @@ test "a caption is part of what is sent once" {
 
 test "an archive from before captions opens with its files as they were" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -153,7 +153,7 @@ test "an archive from before captions opens with its files as they were" {
         let before: Vec<str> = []
         for read in reads { before.push(ask(s, .App, read)) }
         s.close()
-        poke(path, "DROP TABLE fiod_captions")?
+        poke(path, "DROP TABLE wblood_captions")?
         let s = Store.open(path)?
         for i in 0..reads.len() { std.test.assert_eq(reads[i], ask(s, .App, reads[i]), before[i]) }
         assert own(s, line) == r#"{"ok":true,"id":8,"revision":2}"#

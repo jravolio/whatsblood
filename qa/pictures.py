@@ -41,16 +41,16 @@ def verify():
     results = {}
     for shape in ('portrait', 'landscape', 'legacy'):
         with isolated(launch=False) as app:
-            home = app.env['FIO_DATA_HOME']
+            home = app.env['WBLOOD_DATA_HOME']
             ref = json.loads(subprocess.check_output(['./qa/clips.sh', 'owner', home, shape]))
             assert ref['legacy'] == (shape == 'legacy')
             assert len(ref['samples']) == (0 if ref['legacy'] else 8)
             for theme,w,h in [('light',820,520), ('dark',1512,948)]:
                 png = dest/f'{theme}-{shape}.png'
                 with_path = app.home / png.name
-                env = dict(app.env, FIO_SNAPSHOT=str(with_path), FIO_LANGUAGE='pt',
-                           FIO_SIZE=f'{w}x{h}', FIO_THEME=theme, FIO_SCENE='myPicture')
-                env.pop('FIO_VOICE', None)
+                env = dict(app.env, WBLOOD_SNAPSHOT=str(with_path), WBLOOD_LANGUAGE='pt',
+                           WBLOOD_SIZE=f'{w}x{h}', WBLOOD_THEME=theme, WBLOOD_SCENE='myPicture')
+                env.pop('WBLOOD_VOICE', None)
                 invoke(bundle_executable(), env)
                 wait_until(lambda: closed(app))
                 verify_png(with_path, f'{w}x{h}')

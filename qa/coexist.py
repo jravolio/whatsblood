@@ -60,9 +60,9 @@ def exercise(app, executable, output, theme, size):
     sent = app.sql('select count(*) from messages where mine = 1')
     untouched = app.sql('select id, unread from chats where id in (12, 3) order by id')
     report = app.home / f'coexist-{theme}-{size}.json'
-    env = dict(app.env, FIO_PROBE=str(report), FIO_SCENE='coexist',
-               FIO_THEME=theme, FIO_SIZE=size, FIO_LANGUAGE='pt' if theme == 'light' else 'en')
-    env.pop('FIO_VOICE', None)
+    env = dict(app.env, WBLOOD_PROBE=str(report), WBLOOD_SCENE='coexist',
+               WBLOOD_THEME=theme, WBLOOD_SIZE=size, WBLOOD_LANGUAGE='pt' if theme == 'light' else 'en')
+    env.pop('WBLOOD_VOICE', None)
     start, offer, done = threading.Barrier(4), threading.Event(), threading.Event()
     samples = []
     with ThreadPoolExecutor(3) as pool:
@@ -77,7 +77,7 @@ def exercise(app, executable, output, theme, size):
                 while ui.poll() is None:
                     if time.monotonic() > deadline:
                         raise TimeoutError('coexist probe timed out')
-                    if not offer.is_set() and app.sql('select body from fiod_composers where chat=2') == [(OWNER,)]:
+                    if not offer.is_set() and app.sql('select body from wblood_composers where chat=2') == [(OWNER,)]:
                         offer.set()
                     for worker in workers:
                         if worker.done():
@@ -97,7 +97,7 @@ def exercise(app, executable, output, theme, size):
     assert len({r for _, r in groups}) == 3
     assert app.sql('select count(*) from messages where mine = 1') == sent
     assert app.sql('select id, unread from chats where id in (12, 3) order by id') == untouched
-    assert app.sql('select chat, body from fiod_composers where body != ? order by chat', '') == [(2, OWNER + CONTINUED)]
+    assert app.sql('select chat, body from wblood_composers where body != ? order by chat', '') == [(2, OWNER + CONTINUED)]
     assert app.sql('select chat, state from drafts order by chat') == [(1, 'pending'), (2, 'pending'), (12, 'pending')]
     assert app.cli('search', MARKER)['messages'] == []
     assert app.sql('pragma quick_check') == [('ok',)]
@@ -112,7 +112,7 @@ def exercise(app, executable, output, theme, size):
     return results
 
 
-def main(executable=BUILD / 'FioUI', output=ART):
+def main(executable=BUILD / 'WhatsBloodUI', output=ART):
     results = []
     for theme, size in [('light', '820x520'), ('dark', '1180x760')]:
         with isolated() as app:

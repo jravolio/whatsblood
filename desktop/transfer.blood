@@ -22,9 +22,9 @@ pub struct Transfer {
 priv const FILE_WORDS: u64 = 4000
 
 /// Whether the attachment sheet has a caption editor: a picked file, not a recording.
-pub fn Fio.captioning(s: Fio) -> bool { s.menu.name == "file" && !s.media.clip.key.is_empty() && s.media.clip.ms == 0 }
+pub fn Inbox.captioning(s: Inbox) -> bool { s.menu.name == "file" && !s.media.clip.key.is_empty() && s.media.clip.ms == 0 }
 
-pub fn Fio.media_command(mut s: Fio, command: str, chat: u64, id: u64) -> bool {
+pub fn Inbox.media_command(mut s: Inbox, command: str, chat: u64, id: u64) -> bool {
     if s.media.sending { return true }
     if s.menu.name == "mic" { s.take_command(command); return true }
     if command == "mic" { s.start_take(chat, false); return true }
@@ -69,7 +69,7 @@ pub fn Fio.media_command(mut s: Fio, command: str, chat: u64, id: u64) -> bool {
     true
 }
 
-pub fn Fio.post_clip(mut s: Fio) {
+pub fn Inbox.post_clip(mut s: Inbox) {
     if s.media.sending || s.media.clip.key.is_empty() { return }
     if s.menu.name != "file" && !(s.menu.name == "mic" && s.media.take.sealed) { return }
     let target = s.menu.chat
@@ -104,7 +104,7 @@ pub fn Fio.post_clip(mut s: Fio) {
         duration:s.media.clip.ms/1000, caption, reply_to:s.media.reply_to })
 }
 
-pub fn Fio.playable(s: Fio, id: u64) -> bool {
+pub fn Inbox.playable(s: Inbox, id: u64) -> bool {
     let .Some(m) = s.message(s.open,id) else { return false }
     m.kind == "voice" && (!m.attachment.is_empty() || s.voice.length_ms > 0)
 }
@@ -163,7 +163,7 @@ pub fn Stage.discard_media(mut g: Stage) needs { Clips, Native } {
     g.app.media = Transfer {}
 }
 
-pub fn Fio.media_problem(s: Fio, error: str) -> str {
+pub fn Inbox.media_problem(s: Inbox, error: str) -> str {
     match error {
         "too_large" => s.tr("Escolha um arquivo de até 256 MB.", "Choose a file up to 256 MB.")
         "not_a_file" => s.tr("Selecione um arquivo comum.", "Choose a regular file.")
@@ -233,7 +233,7 @@ pub fn Stage.media_action(mut g: Stage, cmd: str) needs { Clips, Native, ui.Wind
 /// What is about to be added: a picture of it when there is one, otherwise its kind and name. A file
 /// can have a caption, typed in its own editor, so the chat's draft stays as it was. Nothing is added
 /// until Send or Return.
-pub fn media_card(s: Fio, mut v: ui.View<Msg>) {
+pub fn media_card(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let clip = s.media.clip
     let t = s.thumbs.find(clip.key)
