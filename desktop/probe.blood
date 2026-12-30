@@ -726,9 +726,10 @@ priv fn voice(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, N
     }
     let player = player_id(row)
     let pressed = g.click(player.child("play"))
-    g.run_for(pipes, 700)
+    // An audio device can take several hundred milliseconds to start, especially over Bluetooth.
+    let advanced = g.wait(pipes, 1500, { s => s.voice.playing && s.voice.position_ms > 200 })
     let at = g.app.voice.position_ms
-    p.check("play_button_advances", "native", pressed && g.app.voice.playing && at > 200 && at < 1500, "$at ms after 700 ms")
+    p.check("play_button_advances", "native", pressed && advanced && at < 1500, "$at ms")
     let _ = g.click(player.child("play"))
     let _ = g.turn(pipes, 0)
     let held = Native.voice_position()
@@ -1663,8 +1664,8 @@ priv fn recorded(mut p: Probe, mut g: Stage, pipes: Pipes, missing: bool) needs 
         let _ = g.settle(pipes,WAIT_MS)
         p.check("outside_click_keeps_recording","scene",g.app.menu.name=="mic" && g.app.media.clip.key==key,"")
         let play = g.click(controls.child("play"))
-        g.run_for(pipes,380)
-        p.check("preview_plays_before_post","native",play && g.app.media.take.playing && g.app.media.take.position>60 && g.app.media.take.peaks.len()==BARS,"")
+        let preview = g.wait(pipes, 1500, { s => s.media.take.playing && s.media.take.position > 60 && s.media.take.peaks.len() == BARS })
+        p.check("preview_plays_before_post","native",play && preview,"${g.app.media.take.position} ms")
         g.scene_key(.Space,ui.Mods {})
         let _ = g.settle(pipes,WAIT_MS)
         if g.w.rect_of(controls.child("track")) is .Some(r) { g.tap(r.x+r.w*0.5,r.y+r.h*0.5) }
@@ -1704,8 +1705,8 @@ priv fn recorded(mut p: Probe, mut g: Stage, pipes: Pipes, missing: bool) needs 
     }
     p.check("playback_speed_cycles_without_playing","scene",cycle,"")
     let _ = g.click(button)
-    g.run_for(pipes,180)
-    p.check("recorded_voice_resumes","native",g.app.voice.playing && g.app.voice.position_ms > position,"")
+    let resumed = g.wait(pipes, 1500, { s => s.voice.playing && s.voice.position_ms > position })
+    p.check("recorded_voice_resumes","native",resumed,"$position to ${g.app.voice.position_ms} ms")
     let done = g.wait(pipes,1900,{ s => !s.voice.playing })
     p.check("recorded_voice_ends_at_its_own_length","native",done && g.app.voice.position_ms==0,"")
     // Switch back to the sample. It has a different file and a supplied transcript.
