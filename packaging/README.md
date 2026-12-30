@@ -36,7 +36,7 @@ The disk image installs the app by drag and drop. To install the app and command
 
 ## Portable kit
 
-Run `./scripts/local dist` to build `build/WhatsBlood-macOS-arm64.zip` and its SHA-256 file. The kit contains a signed app, the `wblood` command and a short agent guide. Keep them together after extraction. The packer unzips to a different directory, checks the signature and contents, runs the CLI, captures both appearances and checks that the fresh archive did not change.
+Run `./scripts/local dist` to build `build/WhatsBlood-macOS-arm64.zip` and its SHA-256 file. The kit contains a signed app, the `wblood` command, a short agent guide and the add-on SDK with its examples. Keep them together after extraction. The packer unzips to a different directory, checks the signature and contents, runs the CLI and add-ons, captures both appearances and checks that the fresh archive did not change.
 
 ## Linux CLI kit
 
@@ -45,6 +45,8 @@ On Linux x86_64, `./scripts/local dist-linux` builds the two release commands. [
 ```sh
 (cd build && sha256sum -c WhatsBlood-CLI-linux-x86_64.tar.gz.sha256)
 ```
+
+Both kits copy the SDK, examples and guides named in [kit-files.txt](kit-files.txt) and nothing else from those folders. Add a line there to ship another file. `qa/test_kit_files.py` fails if a tracked SDK or example file is missing from the list, or a guide links to a file the kits lack.
 
 Use [the Linux instructions](../README-linux.md) with the extracted kit. Its archive, runtime and tests are independent of the Mac app.
 

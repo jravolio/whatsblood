@@ -23,4 +23,17 @@ Run ./scripts/headless in one terminal and leave it open. After it reports ready
 
 For an isolated test choose a fresh private folder and export both FIO_DATA_HOME and FIO_SOCKET to every participant. Keep the socket path under 96 bytes. The archive is unencrypted. There is no Linux network sandbox. Messages, drafts and watch checkpoints on disk can be read by processes with access to this login.
 
+## Add-ons
+
+Small local programs can read chats and suggest replies through `wblood`. Two examples and a template are included.
+
+```sh
+./wblood --once plugin run examples/plugins/catch-up waiting --allow chats --all-chats --text
+./wblood plugin new ~/my-add-on
+```
+
+An add-on runs with the full access of your account, so read its code first. Keep your own add-ons outside this folder. See the [add-on guide](docs/PLUGINS.md).
+
+## More
+
 See [instructions for agents](docs/AGENT.md) and the [CLI reference](cli/README.md). Build instructions in the reference apply to a source checkout. The two executables here were compiled in release mode with Blood 0.0.25. Notices are in the Notices folder.

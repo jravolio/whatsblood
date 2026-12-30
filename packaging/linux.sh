@@ -12,15 +12,14 @@ notices=.tools/blood/toolchains/v0.0.25
 stage=$(mktemp -d "$root/build/.linux-kit.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 out=$stage/$kit
-mkdir -p "$out"/{build,scripts,cli,docs,Notices}
+mkdir -p "$out"/{build,scripts,Notices}
 install -m 700 wblood fio "$out/"
 install -m 700 scripts/headless "$out/scripts/"
 install -m 700 build/fio build/fiod "$out/build/"
 install -m 600 scripts/linux_session.py "$out/scripts/"
-install -m 600 cli/README.md "$out/cli/"
-install -m 600 docs/AGENT.md "$out/docs/"
 install -m 600 README-linux.md "$out/README.md"
 install -m 600 LICENSE "$out/"
+env -i PATH="$PATH" LANG=C.UTF-8 python3 -B packaging/kit_files.py "$out"
 install -m 600 "$notices"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$out/Notices/"
 
 # Generate the sample in private staging. Never copy an existing archive into the kit.
@@ -40,6 +39,7 @@ sha256sum -c --quiet SHA256SUMS
 mkdir qa
 cp "$root/qa/linux_session.py" qa/
 env -i PATH="$PATH" LANG=C.UTF-8 /usr/bin/python3 -IB qa/linux_session.py
+env -i PATH="$PATH" LANG=C.UTF-8 /usr/bin/python3 -B "$root/qa/kit_addons.py" "$PWD"
 sha256sum -c --quiet SHA256SUMS
 cd "$stage"
 mv -T "$name" "$root/build/$name"

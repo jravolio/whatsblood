@@ -103,6 +103,10 @@ The default style is Standard. To open another version, quit the existing window
 FIO_LANGUAGE=en FIO_THEME=dark ./scripts/window
 ```
 
+## Run a local add-on
+
+An add-on is a small program that reads chats or suggests replies through `wblood`. Use a source checkout or a kit you build from one. The 0.3.0 downloads and Homebrew packages do not include add-ons. Add-ons run under your account. Review the code first, then follow the [add-on guide](PLUGINS.md).
+
 ## What stays on disk
 
 The Mac launcher copies the sample archive once to `~/Library/Application Support/Fio Offline/fio.sqlite`. It keeps sent sample messages, proposals, read state, chat flags, stars, the last open conversation and unfinished replies there. Profile preferences and private file copies live beside the database. Closing the last normal window stops the engine. A separately started headless session has its own lifetime.

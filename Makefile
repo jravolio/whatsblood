@@ -50,6 +50,8 @@ system: engine cli seed
 	$(PYTHON) qa/test_management.py -v
 	$(PYTHON) qa/test_message_actions.py -v
 	$(PYTHON) qa/test_search_dates.py -v
+	$(PYTHON) qa/test_plugins.py -v
+	$(PYTHON) qa/test_kit_files.py -v
 
 bundle: binaries seed
 	./packaging/bundle.sh
@@ -85,6 +87,7 @@ test: check system processes bundle
 	./qa/clips.sh
 	./qa/storage.sh
 	$(PYTHON) qa/once.py
+	$(PYTHON) qa/test_plugins.py -v Sessions.test_once_needs_no_running_session
 	$(PYTHON) qa/headless.py
 	$(PYTHON) qa/archive.py
 	$(PYTHON) qa/no_focus.py

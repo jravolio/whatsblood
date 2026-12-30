@@ -3,6 +3,26 @@
 set -eu
 root=$(cd "$(dirname "$0")" && pwd)
 export FIO_SOCKET="${FIO_SOCKET:-/tmp/fio-demo-$(id -u)/ipc}"
+addons=
+case "${1:-} ${2:-}" in
+    plugin\ *) addons=running; shift ;;
+    "--once plugin") addons=once; shift 2 ;;
+esac
+if [ -n "$addons" ]; then
+    if [ ! -r "$root/sdk/host.py" ]; then
+        printf '%s\n' '{"ok":false,"error":"sdk_missing","detail":"Keep the sdk folder beside wblood to use add-ons."}' >&2
+        exit 3
+    fi
+    # Without developer tools, the Mac python3 opens an install dialog instead of running.
+    if [ "$(uname -s)" = Darwin ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1 || [ ! -x /usr/bin/python3 ]; then
+        printf '%s\n' '{"ok":false,"error":"python_missing","detail":"Add-ons need /usr/bin/python3. On a Mac, xcode-select --install adds it."}' >&2
+        exit 3
+    fi
+    exec /usr/bin/python3 -I -B "$root/sdk/host.py" "$addons" "$@"
+fi
+if [ "${1:-}" = "--help" ] && [ -r "$root/sdk/host.py" ]; then
+    printf '%s\n\n' 'Use wblood [--once] plugin --help for local add-ons.'
+fi
 if [ -r /proc/sys/kernel/ostype ] && [ "$(uname -s)" = Linux ]; then
     if [ "${1:-}" = "--once" ]; then
         exec /usr/bin/python3 -I -B "$root/scripts/linux_session.py" "$@"

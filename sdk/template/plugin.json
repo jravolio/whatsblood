@@ -1,0 +1,16 @@
+{
+  "api": 1,
+  "id": "my-add-on",
+  "name": "My add-on",
+  "version": "0.1.0",
+  "description": "Shows who wrote the latest messages in one chat.",
+  "runtime": "python3",
+  "entry": "main.py",
+  "commands": {
+    "latest": {
+      "description": "List the latest messages, 5 unless you give a number.",
+      "usage": "[COUNT]",
+      "permissions": ["messages"]
+    }
+  }
+}

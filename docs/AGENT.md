@@ -59,4 +59,12 @@ Use the response cursor even if the event list is empty. The engine can advance 
 
 A bare `./wblood` command uses only a running engine and fails if disconnected. A one-shot command reuses a running session or briefly starts one. A watch needs a persistent session. If the person has chosen to run one without a window, the command in the unpacked kit is `./WhatsBlood.app/Contents/MacOS/WhatsBlood --headless`. Stop it with Control-C.
 
+## Local add-ons
+
+These commands need a source checkout or a kit with the `sdk` folder beside `wblood`. The 0.3.0 downloads and Homebrew packages do not have it.
+
+`./wblood --once plugin list` shows the small programs the person has added. An add-on runs with the full access of this account, so run one only when the person asks for it, and grant only what the task needs. Some save suggestions, which wait for review like your own. See `docs/PLUGINS.md` in the folder that holds `wblood`.
+
+## Output
+
 Normal output is JSON. A watch prints one event per line. Errors go to stderr with a nonzero exit code. Use `./wblood --help` or `./wblood messages --help` for options. Use only this interface. The application socket and SQLite files belong to the desktop.
