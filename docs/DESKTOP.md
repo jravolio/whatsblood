@@ -1,6 +1,6 @@
 # Desktop
 
-The window always has two panes. By default the 320-point chat list and search are on the left. The conversation, optional agent suggestion and composer share the other pane. The profile button floats over the bottom of the list and opens navigation above it. The default uses 69-point rows, 48-point portraits, 13-point message text and an original repeating pattern. Plain, Compact and Larger Text use the same structure and actions. A [custom look](CUSTOMIZATION.md) can move the list to the right, change its width and adjust the type, colors and spacing.
+On first launch, a [welcome screen](GUIDE.md#first-launch) fills the window. It leads to the inbox, which has two panes. By default the 320-point chat list and search are on the left. The conversation, optional agent suggestion and composer share the other pane. The profile button floats over the bottom of the list and opens navigation above it. The default uses 69-point rows, 48-point portraits, 13-point message text and an original repeating pattern. Plain, Compact and Larger Text use the same structure and actions. A [custom look](CUSTOMIZATION.md) can move the list to the right, change its width and adjust the type, colors and spacing.
 
 The visual reference is WhatsApp for Mac in Brazilian Portuguese. WhatsBlood uses generated fictional portraits, macOS symbols and its own drawings. The ticks on outgoing bubbles are illustrative. No delivery acknowledgement, online status or remote call is available. The window uses the system appearance and language on first launch. A saved choice wins on subsequent launches. Environment overrides last for the current launch.
 
@@ -10,6 +10,8 @@ The visual reference is WhatsApp for Mac in Brazilian Portuguese. WhatsBlood use
 |---|---|
 | [main.blood](../desktop/main.blood) | Startup, configuration and orderly shutdown |
 | [stage.blood](../desktop/stage.blood) | Blood UI scene, Metal frames, native input, background socket worker and polling |
+| [setup.blood](../desktop/setup.blood), [setup_view.blood](../desktop/setup_view.blood) | Welcome and tour pages, saved start page and landscape, Reduce Motion |
+| [landscape_shader.blood](../desktop/landscape_shader.blood), [scenery.blood](../desktop/scenery.blood), [slosh.blood](../desktop/slosh.blood) | Moving landscapes, their colors and still fallback, and the response to dragging the window |
 | [model.blood](../desktop/model.blood) | Filters, chat state, unread boundaries, search, anchoring, sending and proposal review |
 | [memory.blood](../desktop/memory.blood) | Private composer recovery, save coalescing, write conflicts and last open chat |
 | [scene.blood](../desktop/scene.blood), [parts.blood](../desktop/parts.blood) | Two-pane layout, reusable controls, keyboard and accessibility elements |

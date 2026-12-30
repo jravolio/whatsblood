@@ -22,6 +22,22 @@ To run `wblood` from any directory, open a terminal in the checkout or unpacked 
 
 **Updating from 0.3.0 or earlier?** Copy out any edits or drafts you want to keep. Quit the app and stop any headless session. Version 0.4.0 starts with a fresh sample archive in a [new data folder](#what-stays-on-disk). The previous archive stays on disk. WhatsBlood won’t import its messages, drafts or pending suggestions. Use the `wblood` executable from the same kit as the app and start a new checkpoint file for `wblood watch`.
 
+### First launch
+
+Version 0.4.1 adds a welcome screen to the Mac app. It works offline and never asks for a phone number, a QR code or a WhatsApp account.
+
+1. Pick a landscape with the colored circles at the bottom. From left to right they are **Lagoon** (the default), **Dunes**, **Summit**, **Orbit** and **Blood**.
+2. Use the buttons at the top right to switch between English and Portuguese or between light and dark.
+3. Choose **Take a tour** for three things to try, or **Explore sample chats** to go straight to the inbox. The tour ends with the same **Explore sample chats** button.
+
+After you open the sample chats, later launches go straight to the inbox. To see the welcome screen again, choose **You › Welcome tour** or **Settings › Account › Welcome tour**. Your sample messages and drafts stay as they are. On these later visits, **Back to chats** replaces **Explore sample chats**. You can also press **Escape** on the welcome screen to return to the inbox. On the tour, **Escape** goes back to the welcome screen first.
+
+The landscape moves slowly while the window is active. It stays still when **Reduce motion** is on in the Mac’s Accessibility settings.
+
+Updating from 0.4.0 keeps your current archive, with its edits and drafts. The welcome screen appears until you open the sample chats once.
+
+### Search from the command line
+
 Try a search with the app closed. The examples use a built checkout or portable kit. With Homebrew, replace `./wblood` with `wblood` and `./scripts/headless` with `wblood-headless` from any folder.
 
 ```sh

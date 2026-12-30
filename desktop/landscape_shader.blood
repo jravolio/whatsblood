@@ -1,0 +1,418 @@
+/// The onboarding landscapes as one Metal fragment, appended to the UI library's shaders.
+/// Every clock term is a whole number of turns per 24 seconds, so the loop has no seam.
+namespace desktop
+
+/// Source for `wb_landscape`. The colours come from `daylight`, so the moving backdrop,
+/// the uploaded one and the controls cannot drift apart.
+pub fn landscape_msl() -> str {
+    let inks: Vec<str> = []
+    for dark in [false, true] {
+        for n in 1..LANDSCAPES + 1 {
+            let l = daylight(n, dark)
+            for hex in [l.sky, l.air, l.glow, l.ridge, l.deep] { inks.push("${hex}u") }
+        }
+    }
+    let table = std.text.join(inks, ", ")
+    "constant uint wb_inks[${inks.len()}] = { $table };\nconstant float2 wb_fade = float2(${FADE_LIGHT}f, ${FADE_DARK}f);\n$LANDSCAPE_BODY"
+}
+
+/// Slots on the quad: fill is scene + 8 * dark + 16 * second, tilt, heave; second_ink is part of a
+/// second, chop, tour. The sway is -1 to 1 and at rest it is 0, which draws the backdrop exactly as it is without a window to move.
+priv const LANDSCAPE_BODY: str = r#"
+static inline float3 wb_dye(uint h) {
+    return float3(float((h >> 16u) & 255u), float((h >> 8u) & 255u), float(h & 255u)) / 255.0f;
+}
+
+static inline float3 wb_linear(float3 c) {
+    return mix(c / 12.92f, pow((c + 0.055f) / 1.055f, float3(2.4f)), step(float3(0.04045f), c));
+}
+
+static inline float wb_hash(float2 p) {
+    float3 q = fract(float3(p.x, p.y, p.x) * 0.1031f);
+    q += dot(q, q.yzx + 33.33f);
+    return fract((q.x + q.y) * q.z);
+}
+
+// Height of one ridge. tour is 0 on the welcome and 1 on the tour.
+static inline float wb_crest(int n, float x, float k, float t, float tour, float3 sway) {
+    float side = x * x;
+    float ax = abs(x);
+    float base = 0.85f + 0.041f * k;
+    float phase = k * 1.27f;
+    float lull = 0.36f * sin(t + k * 0.8f);
+    float e = base + 0.007f * sin(2.0f * t - k * 0.7f);
+    float bowl = 0.42f;
+    if (n == 2) {
+        bowl = 0.32f;
+        e += 0.084f - 0.32f * side + 0.103f * sin(3.6f * x + phase + lull) + 0.032f * sin(7.0f * x + phase - t);
+    } else if (n == 3) {
+        bowl = 0.30f;
+        float u = x + 0.0035f * (k + 1.0f) * sin(t);
+        float peaks = 0.22f + 0.14f * abs(sin(u * 6.8f + phase)) + 0.08f * abs(sin(u * 15.0f + phase))
+            + 0.023f * sin(59.0f * u + phase) + 0.009f * cos(143.0f * u - phase) + 0.005f * sin(417.0f * u + phase);
+        e += 0.072f * (1.0f - side) - abs(u) * peaks + 0.047f * sin(u * 6.0f + phase);
+    } else {
+        bowl = 0.20f;
+        e += -0.20f * side + 0.15f * sin(x * 2.8f + phase + lull) * x + 0.025f * cos(9.0f * x - phase + t);
+    }
+    // Folded ground leans with the window. Peaks stand still.
+    if (n != 3) e -= (0.055f * sway.x * x + 0.020f * sway.y * cos(3.1f * x) + 0.008f * sway.z * sin(8.0f * x + phase)) * (0.6f + 0.1f * k);
+    // Tour: the floor drops away and both flanks climb, layer over layer.
+    float relief = e - (base - bowl * side);
+    float climb = smoothstep(0.34f, 1.12f, ax);
+    float valley = 0.955f + 0.017f * k - (0.77f - 0.050f * k) * climb + relief * (0.22f + 0.30f * climb);
+    e = mix(e, valley, tour);
+    return e;
+}
+
+struct WbWater { float3 ink; float left; float gap; };
+
+// Surface of one sheet of water: 0 is the far waterline, 1 the near one, 2 and 3 swells inside.
+static inline float wb_tide(float x, float k, float t, float tour, float3 sway) {
+    float side = x * x;
+    float ax = abs(x);
+    // The far waterline follows the near one, so the surface between them never folds over.
+    float m = max(k, 1.0f);
+    float wall = exp((ax - 1.0f) * 9.0f);
+    float swell = 0.034f * sin(2.7f * x + 1.9f * m + 0.5f * sin(t + m)) + 0.017f * sin(5.3f * x - 1.3f * m + t)
+        + 0.006f * sin(11.0f * x + 2.1f * m - 2.0f * t) + 0.0028f * sin(23.0f * x - m + 3.0f * t);
+    float e = 0.802f + 0.062f * m - (0.350f - 0.045f * m) * side * (1.0f - 0.22f * side) + swell * (0.50f + 0.80f * ax)
+        + 0.080f * x * sin(2.4f * m + 0.7f) - 0.026f * wall;
+    // Tour: the water parts and stands along both sides.
+    float climb = smoothstep(0.36f, 1.10f, ax);
+    float parted = 0.975f + 0.020f * m - (0.86f - 0.125f * m) * climb + swell * (0.30f + 0.90f * climb) - 0.026f * wall;
+    e = mix(e, parted, tour);
+    // The sway: a slope that piles up on the glass, a standing wave, and a restless chop.
+    float reach = (0.76f + 0.10f * m) * (1.0f - 0.35f * tour);
+    float lean = 0.150f * sin(1.25f * x) + 0.018f * sin(4.4f * x + 0.9f * m);
+    float stand = 0.010f + (0.022f + 0.026f * ax) * cos(3.0f * x + 0.35f * m);
+    float chop = 0.018f * sin(7.3f * x + 1.7f * m + t) + 0.011f * sin(12.7f * x - 2.3f * m) + 0.006f * sin(23.0f * x + m - 2.0f * t);
+    e -= reach * (sway.x * lean + sway.y * stand + sway.z * chop);
+    if (k < 0.5f) {
+        float open = 0.034f + 0.062f * side + 0.010f * sin(3.1f * x + 0.6f - t) + 0.005f * sin(8.3f * x + 2.0f * t);
+        e -= open * (1.0f - 0.30f * tour) * (1.0f + 0.35f * sway.y + 0.20f * sway.x * x);
+    }
+    return e;
+}
+
+// Relief of the liquid itself: slow folds that wind around each other below the surface.
+static inline float wb_flow(float2 p, float k, float t, float3 sway) {
+    float a = 2.6f * p.x + 1.7f * k + 0.8f * sin(4.3f * p.y + t + k) + 0.9f * sway.x;
+    float b = 7.4f * p.y - 1.9f * p.x + 0.7f * sin(3.1f * p.x - t + k) + 0.7f * sway.y;
+    return 0.060f * sin(a + 1.6f * sin(b)) + 0.034f * sin(1.7f * b + 1.4f * sin(1.6f * a + t))
+        + 0.007f * (1.0f + 2.0f * abs(sway.z)) * sin(4.3f * a - 2.6f * b + 2.0f * t);
+}
+
+// Light through a rippled surface lands closer together where the surface curves like a lens. For
+// five plane waves the curvature is exact, and the light is the inverse of how far it spreads.
+static inline float wb_net(float2 p, float t) {
+    const float2 ways[5] = { float2(1.10f, 0.42f), float2(-0.62f, 1.24f), float2(0.93f, -1.41f), float2(2.05f, 0.71f), float2(-1.57f, 1.66f) };
+    const float turns[5] = { 1.0f, -1.0f, 2.0f, -2.0f, 1.0f };
+    p += 0.55f * float2(sin(0.83f * p.y + t), sin(0.71f * p.x - t));
+    float3 curve = float3(0.0f);
+    for (int j = 0; j < 5; j++) {
+        float2 way = ways[j];
+        float lens = cos(dot(way, p) + turns[j] * t + 1.7f * float(j)) / (0.55f + 0.45f * dot(way, way));
+        curve += lens * float3(way.x * way.x, way.y * way.y, way.x * way.y);
+    }
+    float spread = abs((1.0f - 0.62f * curve.x) * (1.0f - 0.62f * curve.y) - 0.3844f * curve.z * curve.z);
+    float light = 0.24f / (spread + 0.24f);
+    return light * light;
+}
+
+// A pool seen from just above its waterline: a lit surface, then thick clear liquid behind glass.
+// Nearest sheet first, and each one bends what stands behind it.
+static inline WbWater wb_water(int n, float2 pt, float2 from, float2 size, float x, float y, float t, float point, float room,
+                               bool dark, float tour, float3 sway, float3 air, float3 glow, float3 ridge, float3 deep) {
+    WbWater w;
+    w.ink = float3(0.0f);
+    w.left = 1.0f;
+    w.gap = y - wb_tide(x, 0.0f, t, tour, sway) - room;
+    float thick = n == 5 ? 1.0f : 0.0f;
+    float wide = size.x / max(size.y, 1.0f);
+    float2 bent = float2(0.0f);
+    float shade = 0.0f;
+    float3 white = mix(float3(1.0f), glow, 0.12f);
+    for (int i = 3; i >= 1; i--) {
+        float k = float(i);
+        float sx = x + bent.x;
+        float top = wb_tide(sx, k, t, tour, sway);
+        float rise = (wb_tide(sx + 0.004f, k, t, tour, sway) - wb_tide(sx - 0.004f, k, t, tour, sway)) / 0.008f * 2.0f / wide;
+        // Distance to the surface in points, measured across it.
+        float upright = 1.0f / sqrt(1.0f + rise * rise);
+        float d = y + bent.y - top - room;
+        float across = d * size.y * upright;
+        float cover = saturate(across / point + 0.5f);
+        if (cover <= 0.0f) {
+            // A sheet in front throws a soft shadow on the ones behind.
+            shade = max(shade, exp(across / 24.0f) * 0.34f);
+            continue;
+        }
+        float far = max(across, 0.0f);
+        d = max(d, 0.0f) * mix(1.0f, upright, 0.65f);
+
+        float2 p = float2(sx * wide * 0.5f, d);
+        float h0 = wb_flow(p, k, t, sway);
+        float2 pull = float2(wb_flow(p + float2(0.006f, 0.0f), k, t, sway) - h0, wb_flow(p + float2(0.0f, 0.006f), k, t, sway) - h0) / 0.006f;
+        // The meniscus rolls over at the edge, so its normal turns up and away.
+        float roll = exp(-far / 12.0f);
+        float2 up = float2(rise, -1.0f) * upright;
+        float3 normal = normalize(float3(-pull * (1.0f - 0.7f * roll) + up * 1.8f * roll, 0.80f));
+
+        // Thin water glows, deep water keeps the light.
+        float body = 1.0f - exp(-d * (dark ? 6.0f : 4.6f) * (1.0f + 0.35f * thick));
+        float3 c = mix(mix(glow, ridge, 0.50f + 0.50f * saturate(body * 2.4f + 0.10f * k + 0.35f * thick)), deep, saturate(body * 1.10f - 0.12f + 0.05f * k));
+        c = mix(c, ridge, saturate(0.40f + 4.0f * h0) * 0.34f * (1.0f - 0.40f * body));
+
+        // Tall soft light from the left, a low return on the right, and one hot spot.
+        float3 bounce = 2.0f * normal.z * normal - float3(0.0f, 0.0f, 1.0f);
+        float lit = -0.55f * bounce.x - 0.80f * bounce.y;
+        float key = smoothstep(0.34f, 0.60f, lit) * (1.0f - smoothstep(0.80f, 0.98f, lit));
+        float back = smoothstep(0.40f, 0.95f, 0.85f * bounce.x + 0.45f * bounce.y);
+        float hot = pow(saturate(dot(normal, float3(-0.37f, -0.56f, 0.742f))), 70.0f);
+        c = mix(c, glow, 0.30f * key * (1.0f - 0.5f * body) + 0.16f * back * (1.0f - 0.9f * body));
+        c = mix(c, white, saturate((0.50f + 0.25f * thick) * hot) * (1.0f - 0.5f * body));
+
+        // Light gathered by the surface plays through the water, bent by its folds.
+        float net = wb_net(float2(p.x * 13.0f - 1.6f * pull.x + 1.2f * sway.x + 9.0f * k, p.y * 19.0f - 1.2f * pull.y + 2.0f * k), t);
+        float reach = (1.0f - exp(-far / 22.0f)) * exp(-d * (dark ? 5.0f : 4.0f));
+        c = mix(c, mix(glow, white, 0.25f), saturate((0.95f - 0.78f * thick) * net * reach));
+
+        // The edge of the glass: a dark refracted line between two bright ones.
+        float glint = 0.5f + 0.5f * cos(4.0f * x + 1.9f * k - (i % 2 == 0 ? 1.0f : -1.0f) * t + 2.0f * sway.x);
+        glint = glint * glint * glint * glint;
+        float inner = exp(-(far - 8.5f) * (far - 8.5f) / 9.0f);
+        float under = exp(-(far - 4.2f) * (far - 4.2f) / 4.0f);
+        c = mix(c, deep, 0.42f * under);
+        c = mix(c, white, inner * (0.10f + 0.60f * glint));
+        c = mix(c, glow, 0.34f * exp(-far / 22.0f) * (0.35f + 0.65f * glint));
+        float rim = saturate(2.1f - far);
+        c = mix(c, mix(glow, white, 0.30f + 0.70f * glint), rim * (0.74f + 0.26f * glint));
+
+        // A few bubbles find their way up. Each trip takes a whole number of turns.
+        float lane = floor((pt.x - from.x) / 58.0f);
+        float seed = wb_hash(float2(lane + 3.0f, 17.0f + 31.0f * k));
+        float grow = wb_hash(float2(lane + 41.0f, 7.0f + 13.0f * k));
+        float trip = fract(seed + t * (grow > 0.6f ? 2.0f : 1.0f) / 6.2831853f);
+        float radius = 1.8f + 5.0f * grow * grow;
+        float2 o = float2((lane + 0.5f + 0.20f * sin(3.0f * t + 40.0f * seed)) * 58.0f + from.x, from.y + size.y * (1.05f - 0.55f * trip));
+        float2 off = (pt - o) / radius;
+        float ring = length(off);
+        float shell = saturate((1.0f - ring) * radius / point + 0.5f);
+        float show = (seed > 0.35f ? 1.0f : 0.0f) * smoothstep(6.0f, 34.0f, far) * smoothstep(0.0f, 0.10f, trip) * (1.0f - smoothstep(0.75f, 1.0f, trip));
+        float spark = saturate(1.5f - length(off - float2(-0.36f, -0.40f)) * 3.2f);
+        c = mix(c, mix(glow, white, 0.5f), show * shell * saturate(0.10f + 0.65f * ring * ring * ring + spark));
+
+        c = mix(c, deep, shade * (dark ? 1.0f : 0.75f));
+        float solid = cover * mix(0.66f + 0.16f * thick, 0.98f, saturate(far / 150.0f + (i == 1 ? 0.30f : 0.0f)));
+        w.ink += w.left * solid * c;
+        w.left *= 1.0f - solid;
+        shade *= 0.4f;
+        // Refraction fades in below the edge, where a sharp jump would tear the lines behind it.
+        bent += normal.xy * float2(-0.060f, 0.034f) * smoothstep(0.0f, 16.0f, far);
+        if (w.left < 0.004f) return w;
+    }
+
+    // The surface itself, foreshortened between the two waterlines.
+    float sx = x + bent.x;
+    float back = wb_tide(sx, 0.0f, t, tour, sway);
+    float front = wb_tide(sx, 1.0f, t, tour, sway);
+    float d = y + bent.y - back - room;
+    float slant = (wb_tide(sx + 0.004f, 0.0f, t, tour, sway) - back) / 0.004f * 2.0f / wide;
+    float far = d * size.y / sqrt(1.0f + slant * slant);
+    float cover = saturate(far / point + 0.5f);
+    if (cover > 0.0f) {
+        far = max(far, 0.0f);
+        float v = saturate(d / max(front - back, 0.004f));
+        float away = 1.0f / (0.34f + v);
+        float u = sx * wide * 0.5f * (1.0f + 0.30f * away) + 0.35f * sway.x;
+        float r1 = sin(5.0f * u + 4.6f * away + t + 0.8f * sin(2.3f * u - t));
+        float r2 = sin(9.0f * u - 7.0f * away + 2.0f * t + 1.1f * r1);
+        float r3 = sin(17.0f * u + 11.0f * away - 3.0f * t + 1.3f * r2);
+        float near = smoothstep(0.0f, 0.45f, v);
+        float ripple = 0.50f * r1 + (0.32f + 0.20f * abs(sway.z)) * r2 + 0.20f * near * r3;
+        float3 c = mix(mix(glow, ridge, 0.52f + 0.20f * thick), ridge, saturate(0.55f - 0.55f * ripple));
+        c = mix(c, deep, saturate(0.30f - 0.55f * ripple) * (0.35f + 0.45f * v));
+        c = mix(c, air, 0.42f * exp(-v * 3.5f) * (dark ? 0.55f : 1.0f));
+        float crest = pow(saturate(0.5f + 0.52f * ripple), 9.0f);
+        c = mix(c, mix(glow, white, 0.55f), 0.80f * crest * (0.35f + 0.65f * near));
+        c = mix(c, deep, max(shade, 0.30f * smoothstep(0.72f, 1.0f, v)) * (dark ? 1.0f : 0.7f));
+        float rim = saturate(1.7f - far);
+        float glint = 0.5f + 0.5f * cos(3.0f * x + t + 2.0f * sway.x);
+        c = mix(c, mix(glow, white, 0.7f * glint * glint), rim * 0.85f);
+        w.ink += w.left * cover * c;
+        w.left *= 1.0f - cover;
+    }
+    return w;
+}
+
+static inline float3 wb_sky(int n, float2 uv, float x, float e0, float t, float tour,
+                            float3 sky, float3 air, float3 glow, float3 ridge) {
+    float y = uv.y;
+    float side = x * x;
+    float ax = abs(x);
+    float depth = abs(y - e0);
+    float breath = 1.0f + 0.10f * sin(t);
+    float3 ink = mix(sky, air, saturate(1.12f - 3.0f * (y - 0.48f) * (y - 0.48f) - 0.68f * side));
+    if (n == 2) {
+        // The sun sits low on the tour, clear of the words.
+        float2 at = float2(0.675f + 0.09f * tour, 0.578f + 0.012f * sin(t) - 0.17f * tour);
+        float haze = 0.0011f * sin(y * 95.0f - 3.0f * t) * smoothstep(at.y - 0.02f, at.y + 0.09f, y);
+        float2 p = float2((x - at.x + haze) * 0.75f, y - at.y);
+        float sun = dot(p, p);
+        ink = mix(ink, glow, saturate(0.012f * breath / (0.017f + sun)));
+        ink = mix(ink, float3(1.0f, 0.976f, 0.839f), saturate((0.009f - sun) * 3400.0f));
+    } else if (n == 3) {
+        ink = mix(ink, ridge, 0.40f * saturate(1.0f - depth * 3.0f) * side);
+        // Curtains hang from a smooth line behind the peaks; rays slide along them.
+        float fold = 0.5f + 0.5f * sin(13.0f * x + 2.0f * sin(3.0f * x + t) + t);
+        float ray = 0.5f + 0.5f * sin(31.0f * x + 3.0f * sin(4.0f * x - t) - 2.0f * t);
+        float fine = 0.5f + 0.5f * sin(97.0f * x + 4.0f * sin(5.0f * x + t) + 3.0f * t);
+        float shape = (0.30f + 0.70f * fold) * (0.62f + 0.38f * ray) * (0.84f + 0.16f * fine);
+        float open = smoothstep(0.16f, 0.85f, ax);
+        float rise = max(0.94f - 0.40f * ax - 0.24f * smoothstep(0.34f, 1.12f, ax) * tour - y, 0.0f);
+        float low = exp(-rise / (0.07f + 0.17f * fold + 0.05f * ray)) * shape * open;
+        float line = 0.33f + 0.07f * sin(3.0f * x + t) + 0.025f * sin(8.0f * x - t);
+        float up = line - y;
+        float high = exp(-max(up, 0.0f) * 7.0f) * smoothstep(-0.09f, 0.10f, up) * shape * smoothstep(0.30f, 0.95f, ax);
+        ink = mix(ink, mix(ridge, glow, 0.45f), saturate(0.50f * high * breath));
+        ink = mix(ink, mix(glow, ridge, saturate(rise * 2.6f)), saturate(0.95f * low));
+    } else if (n == 4) {
+        float2 p = float2(x * 0.78f, y - 0.378f);
+        float ring = length(p);
+        float wave = 31.0f * ring + 2.0f * x - 2.0f * t;
+        float turn = wave / 3.14159265f;
+        float index = floor(turn + 0.5f);
+        float off = abs(turn - index) * 3.14159265f;
+        float mask = saturate((ring - 0.32f) * 1.8f);
+        float stroke = saturate(1.0f - off * 11.0f);
+        // Two rings pass per loop, so a ring may only differ from its neighbour by parity.
+        float odd = index - 2.0f * floor(index * 0.5f);
+        float way = 1.0f - 2.0f * odd;
+        float spin = fract((atan2(p.y, p.x) * way - 3.0f * t) / 6.2831853f + 0.37f * odd);
+        float comet = pow(spin, 7.0f) * (1.0f - smoothstep(0.985f, 1.0f, spin));
+        float halo = exp(-off * 3.4f) * comet;
+        float show = smoothstep(0.34f, 0.50f, ring) * smoothstep(0.07f, 0.24f, y);
+        ink = mix(ink, ridge, mask * (0.30f + 0.34f * stroke));
+        ink = mix(ink, glow, saturate(show * (0.80f * stroke * comet + 0.20f * halo)));
+    } else {
+        ink = mix(ink, ridge, 0.46f * saturate(1.0f - depth * 3.4f) * side);
+        // Slow shafts of light through the water above the folds.
+        float shaft = 0.5f + 0.5f * sin(15.0f * x + 5.0f * y + 1.7f * sin(4.0f * x - t) + t);
+        ink = mix(ink, glow, 0.17f * shaft * shaft * smoothstep(0.35f, 1.0f, ax) * saturate(1.0f - depth * 2.3f));
+    }
+    float aura = saturate(1.0f - depth * 6.5f) * (0.12f + 0.64f * side) * breath;
+    if (n == 3) aura *= 0.35f;
+    // The window bar stays legible above the raised flanks.
+    aura *= mix(1.0f, smoothstep(0.03f, 0.22f, y), tour);
+    return mix(ink, n == 5 ? mix(glow, ridge, 0.62f) : glow, saturate(aura));
+}
+
+fragment QuadFOut wb_landscape(QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]]) {
+    device const QuadInst &q = quads[in.iid];
+    float2 uv = (in.pt - q.rect.xy) / max(q.rect.zw, float2(1.0f));
+    int code = int(float(q.fill.r) + 0.5f);
+    int n = clamp(code % 8, 1, 5);
+    bool dark = (code / 8) % 2 == 1;
+    float t = (float(code / 16) + float(q.second_ink.r)) * 0.2617993878f;
+    float3 sway = clamp(float3(float(q.fill.g), float(q.fill.b), float(q.second_ink.g)), float3(-1.0f), float3(1.0f));
+    float tour = saturate(float(q.second_ink.b));
+    float strength = 1.0f - tour * (dark ? wb_fade.y : wb_fade.x);
+
+    int at = (dark ? 25 : 0) + (n - 1) * 5;
+    float3 sky = wb_dye(wb_inks[at]);
+    float3 air = wb_dye(wb_inks[at + 1]);
+    float3 glow = wb_dye(wb_inks[at + 2]);
+    float3 ridge = wb_dye(wb_inks[at + 3]);
+    float3 deep = wb_dye(wb_inks[at + 4]);
+
+    float x = uv.x * 2.0f - 1.0f;
+    float y = uv.y;
+    float ax = abs(x);
+    float side = x * x;
+    float point = max(fwidth(in.pt.y), 1e-4f);
+
+    // Short windows bring the last link down to the folds, so the valley floor makes room.
+    float room = 0.075f * (1.0f - smoothstep(520.0f, 660.0f, q.rect.w)) * (1.0f - smoothstep(0.30f, 0.80f, ax)) * (1.0f - tour);
+
+    float3 ink = float3(0.0f);
+    float left = 1.0f;
+    float gap = 0.0f;
+    if (n == 1 || n == 5) {
+        WbWater water = wb_water(n, in.pt, q.rect.xy, q.rect.zw, x, y, t, point, room, dark, tour, sway, air, glow, ridge, deep);
+        ink = water.ink;
+        left = water.left;
+        gap = water.gap;
+    } else {
+        // All eight edges first: derivatives need every pixel of a quad on the same path.
+        float drop[8];
+        float slope[8];
+        for (int i = 0; i < 8; i++) {
+            float d = y - wb_crest(n, x, float(i), t, tour, sway) - room;
+            drop[i] = d;
+            slope[i] = max(length(float2(dfdx(d), dfdy(d))), 1e-6f);
+        }
+
+        float bend = 0.13f * sin(x * 5.0f + 0.5f * sin(t)) + 0.27f * side;
+        // Nearest ridge first. Most pixels stop after one.
+        for (int i = 7; i >= 0; i--) {
+            float cover = saturate(drop[i] / slope[i] + 0.5f);
+            if (cover <= 0.0f) continue;
+            float d = max(drop[i], 0.0f);
+            float far = d / slope[i] * point;
+            float layer = float(i);
+            float k = layer / 7.0f;
+            float3 c = mix(mix(glow, ridge, saturate(k * 2.2f + 0.18f + bend)), deep, saturate(k * 1.35f - 0.28f));
+            c = mix(c, deep, saturate(d * 3.2f + (dark ? 0.16f : 0.0f)));
+            float sheen = saturate(1.0f - d * 22.0f);
+            // Light that walks along the folds.
+            float walk = 0.5f + 0.5f * sin(3.4f * x + 1.1f * layer + 5.0f * d - t);
+            walk = walk * walk * walk;
+            float glint = 0.5f + 0.5f * cos(5.0f * x + 1.9f * layer - (i % 2 == 0 ? 2.0f : -2.0f) * t);
+            glint = pow(glint, 14.0f);
+            float rim = saturate(1.6f - far);
+            if (n == 3) {
+                c = mix(c, air, 0.36f * sheen);
+                c = mix(c, glow, (0.05f + 0.20f * walk) * exp(-d * 13.0f) * (1.0f - 0.55f * k));
+                c = mix(c, glow, rim * (0.10f + 0.34f * glint));
+            } else {
+                float grain = (d + 0.22f * d * d) * 410.0f;
+                float rate = 410.0f * (1.0f + 0.44f * d) * slope[i];
+                float strand = saturate(1.0f - abs(sin(grain - 3.0f * t)) * 2.9f);
+                strand = mix(strand, 0.11f, smoothstep(0.42f, 0.88f, rate));
+                c = mix(c, glow, saturate(0.18f * sheen + (0.13f + 0.17f * walk) * strand));
+                c = mix(c, glow, 0.15f * walk * exp(-d * 9.0f));
+                // Sparse grains that swell and fade over many seconds.
+                float2 cell = floor(in.pt / 9.0f);
+                float seed = wb_hash(cell);
+                float2 q2 = in.pt - (cell + 0.5f) * 9.0f;
+                float spark = seed > 0.965f ? 0.5f + 0.5f * sin(2.0f * t + seed * 900.0f) : 0.0f;
+                c = mix(c, float3(1.0f), 0.60f * spark * spark * saturate(1.5f - length(q2)) * exp(-d * 7.0f));
+                c = mix(c, glow, rim * (0.48f + 0.40f * glint));
+                c = mix(c, float3(1.0f), 0.45f * rim * glint);
+            }
+            // Lit crests: a glint blooms into its fold, and the tour carves every edge.
+            c = mix(c, glow, 0.30f * glint * exp(-far / 9.0f));
+            c = mix(c, glow, tour * 0.34f * exp(-far / 16.0f) * smoothstep(0.35f, 0.9f, ax));
+            ink += left * cover * c;
+            left *= 1.0f - cover;
+            if (left < 0.004f) break;
+        }
+        gap = drop[0];
+    }
+    float ground = 1.0f - left;
+    if (left > 0.0f) {
+        float3 c = wb_sky(n, uv, x, y - gap, t, tour, sky, air, glow, ridge);
+        ink += left * c;
+    }
+
+    // The tour rests behind the words but keeps its full colour along the edges.
+    float edge = max(smoothstep(0.44f, 0.80f, ax), ground);
+    float hold = mix(strength, max(strength, 0.94f), tour * edge);
+    float3 color = mix(wb_linear(air), wb_linear(saturate(ink)), hold);
+    // A fixed grain, sized to the display curve, keeps the long ramps from banding.
+    float noise = (wb_hash(floor(in.pos.xy)) - 0.5f) * 2.4f / 255.0f;
+    color += noise * clamp(2.27488f * pow(max(color, float3(0.0031308f)), float3(0.5833333f)), float3(0.0774f), float3(1.0f));
+    return quad_over(float4(saturate(color), 1.0f));
+}
+"#

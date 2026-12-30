@@ -77,10 +77,10 @@ static int drain_sends(void) {
 }
 
 // NSApp's private event queue, never a global key or a foreground activation.
-static void press_return(NSEventModifierFlags flags) {
+static void press_return(NSEventModifierFlags flags, BOOL again) {
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:hostWindow.windowNumber context:nil
-        characters:@"\r" charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36];
+        characters:@"\r" charactersIgnoringModifiers:@"\r" isARepeat:again keyCode:36];
     [NSApp postEvent:event atStart:YES];
     NSEvent *own = [NSApp nextEventMatchingMask:NSEventMaskKeyDown untilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]
                                         inMode:NSDefaultRunLoopMode dequeue:YES];
@@ -274,9 +274,17 @@ int main(void) {
         REQUIRE(saved[sizeof(saved)-1]==' ' && !memcmp(saved,json,strlen(json)));
         first.selectedRange=NSMakeRange(first.string.length,0);
         REQUIRE(drain_sends()==0);
-        press_return(NSEventModifierFlagShift);
+        press_return(NSEventModifierFlagShift, NO);
         REQUIRE(drain_sends()==0 && [first.string hasSuffix:@"\n"]);
-        press_return(0);
+        press_return(0, NO);
+        REQUIRE(drain_sends()==1);
+        // A Return held since the welcome page repeats into the composer. Only a new press sends.
+        NSString *draft = first.string.copy;
+        for (int i=0; i<3; ++i) press_return(0, YES);
+        REQUIRE(drain_sends()==0 && [first.string isEqualToString:draft]);
+        press_return(NSEventModifierFlagShift, YES);
+        REQUIRE(drain_sends()==0 && [first.string isEqualToString:[draft stringByAppendingString:@"\n"]]);
+        press_return(0, NO);
         REQUIRE(drain_sends()==1);
         REQUIRE(wakes>0 && !hostWindow.visible && !NSApp.active);
         check_offers();

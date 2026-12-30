@@ -1,0 +1,181 @@
+namespace desktop
+
+@derive(Copy)
+pub struct Scenery {
+    index: u64 = 0
+    dark: bool = false
+    sky: ui.ImageId = ui.ImageId.none()
+    mark: ui.ImageId = ui.ImageId.none()
+}
+
+/// A different horizon in each direction. The same inks carry through to the window controls.
+@derive(Copy)
+pub struct Light {
+    sky: u32, air: u32, glow: u32, ridge: u32, deep: u32
+    ink: u32, soft: u32, solid: u32, on_solid: u32
+}
+
+pub fn daylight(n: u64, dark: bool) -> Light {
+    if dark {
+        return match n {
+            2 => Light { sky:0x240E1F, air:0x35182B, glow:0xFFB35F, ridge:0xCD473F, deep:0x200C25, ink:0xFFF7EF, soft:0xE9C6C9, solid:0xFFC698, on_solid:0x39162A }
+            3 => Light { sky:0x0A0A28, air:0x19153A, glow:0xE3ABFF, ridge:0x6742BF, deep:0x0D0B23, ink:0xFAF8FF, soft:0xCEC7EE, solid:0xD7C2FF, on_solid:0x201344 }
+            4 => Light { sky:0x07132C, air:0x0D1D37, glow:0x69DEFF, ridge:0x245FFF, deep:0x020A22, ink:0xF3FAFF, soft:0xBBD8EE, solid:0xA0E1FF, on_solid:0x062043 }
+            5 => Light { sky:0x14040A, air:0x260810, glow:0xFF8C6E, ridge:0xC9142F, deep:0x24020D, ink:0xFFF6F4, soft:0xEBC4C4, solid:0xFFB9AE, on_solid:0x4B0815 }
+            _ => Light { sky:0x041C20, air:0x082C2B, glow:0xB7FA88, ridge:0x00AA85, deep:0x031629, ink:0xF3FFF9, soft:0xBDDFDA, solid:0x93F8C4, on_solid:0x073D32 }
+        }
+    }
+    match n {
+        2 => Light { sky:0xFFD5BB, air:0xFFF3E4, glow:0xFFE288, ridge:0xF26739, deep:0x63193C, ink:0x441A23, soft:0x784738, solid:0x982E20, on_solid:0xFFF8F2 }
+        3 => Light { sky:0xC3B4FA, air:0xF8F4FF, glow:0xFFCCF3, ridge:0x9669DF, deep:0x271B62, ink:0x261541, soft:0x574A72, solid:0x543193, on_solid:0xFFFAFF }
+        4 => Light { sky:0xADD8FF, air:0xF0F9FF, glow:0x89F5FF, ridge:0x4192FF, deep:0x071D69, ink:0x062956, soft:0x325478, solid:0x0B449D, on_solid:0xFFFFFF }
+        5 => Light { sky:0xF8CDCB, air:0xFFF6F3, glow:0xFFB59C, ridge:0xDB1F3D, deep:0x4C0419, ink:0x400A15, soft:0x7A4047, solid:0x9C1029, on_solid:0xFFF8F6 }
+        _ => Light { sky:0xB5E9E1, air:0xF4FFF4, glow:0xDEFF96, ridge:0x25C6A1, deep:0x003B52, ink:0x063C36, soft:0x315F57, solid:0x075B49, on_solid:0xF3FFF8 }
+    }
+}
+
+@derive(Copy)
+priv struct Dye { r:f32, g:f32, b:f32 }
+
+priv fn dye(hex: u32) -> Dye {
+    Dye { r:(hex >> 16).to_f32(), g:((hex >> 8) & 255).to_f32(), b:(hex & 255).to_f32() }
+}
+
+pub fn unit(x:f32) -> f32 { std.num.clamp(x, 0.0, 1.0) }
+
+priv fn Dye.mix(a:Dye, b:Dye, t:f32) -> Dye {
+    let k = unit(t)
+    Dye { r:a.r+k*(b.r-a.r), g:a.g+k*(b.g-a.g), b:a.b+k*(b.b-a.b) }
+}
+
+priv fn sky_byte(x:f32) -> u8 { std.num.clamp(x, 0.0, 255.0).to_u8() }
+
+priv fn Dye.put(c:Dye, mut px:Vec<u8>, i:u64, a:f32, grain:f32) {
+    px[i] = sky_byte(c.r+grain)
+    px[i+1] = sky_byte(c.g+grain)
+    px[i+2] = sky_byte(c.b+grain)
+    px[i+3] = sky_byte(a*255.0)
+}
+
+pub fn sq(x:f32) -> f32 { x*x }
+
+/// Elevation is sampled once per column, including the fine facets of the peaks.
+priv fn crest(n:u64, x:f32, layer:f32) -> f32 {
+    let side = x*x
+    let base = 0.85 + 0.041*layer
+    let phase = layer*1.27
+    match n {
+        2 => base + 0.084 - 0.32*side + 0.103*std.f32.sin(3.6*x+phase) + 0.032*std.f32.sin(7.0*x+phase)
+        3 => {
+            let peaks = 0.22 + 0.14*std.f32.abs(std.f32.sin(x*6.8+phase)) +
+                0.08*std.f32.abs(std.f32.sin(x*15.0+phase)) + 0.023*std.f32.sin(59.0*x+phase) +
+                0.009*std.f32.cos(143.0*x-phase) + 0.005*std.f32.sin(417.0*x+phase)
+            base + 0.072*(1.0-side) - std.f32.abs(x)*peaks + 0.047*std.f32.sin(x*6.0+phase)
+        }
+        4 => base - 0.20*side + 0.15*std.f32.sin(x*2.8+phase)*x + 0.025*std.f32.cos(9.0*x-phase)
+        _ => base - 0.42*side + 0.15*x*std.f32.sin(x*5.3+phase) + 0.035*std.f32.sin(9.0*x+phase)
+    }
+}
+
+priv const SKY_W:u64 = 1440
+priv const SKY_H:u64 = 960
+priv const EMBLEM:u64 = 384
+
+/// One opaque texture per backdrop. The fine lines follow the contour all the way
+/// around a fold. A little dither keeps the long shallow ramps from banding.
+priv fn horizon(n:u64, dark:bool, l:Light) -> Vec<u8> {
+    let px = Vec.filled(SKY_W*SKY_H*4, 0u8)
+    let (sky, air, glow, ridge, deep) = (dye(l.sky), dye(l.air), dye(l.glow), dye(l.ridge), dye(l.deep))
+    let edges = Vec.filled(8, 0.0f32)
+    for col in 0..SKY_W {
+        let x = 2.0*col.to_f32()/SKY_W.to_f32()-1.0
+        let side = x*x
+        let light = 0.13*std.f32.sin(x*5.0) + 0.27*side
+        for k in 0..8 { edges[k] = crest(n, x, k.to_f32()) }
+        for row in 0..SKY_H {
+            let y = row.to_f32()/SKY_H.to_f32()
+            let ink = sky.mix(air, 1.12 - 3.0*sq(y-0.48) - 0.68*side)
+            let depth = y-edges[0]
+            let sun = sq((x-0.675)*0.75)+sq(y-0.578)
+            if n == 2 {
+                ink = ink.mix(glow, 0.012/(0.017+sun)).mix(dye(0xFFF9D6), (0.009-sun)*3400.0)
+            } else if n == 4 {
+                let ring = std.f32.sqrt(sq(x*0.78)+sq(y-0.378))
+                let line = std.f32.abs(std.f32.sin(31.0*ring + x*2.0))
+                ink = ink.mix(ridge, unit((ring-0.32)*1.8)*(0.3+0.34*unit(1.0-line*15.0)))
+            } else {
+                ink = ink.mix(ridge, 0.46*unit(1.0-std.f32.abs(depth)*3.4)*side)
+            }
+            ink = ink.mix(glow, unit(1.0-std.f32.abs(depth)*6.5)*(0.12+side*0.64))
+            let layer:u64 = 8
+            while layer > 0 {
+                layer -= 1
+                let d = y-edges[layer]
+                if d < 0.0 { continue }
+                let k = layer.to_f32()/7.0
+                let fold = glow.mix(ridge, k*2.2+0.18+light).mix(deep, k*1.35-0.28)
+                ink = fold.mix(deep, d*3.2 + (if dark { 0.16 } else { 0.0 }))
+                let sheen = unit(1.0-d*22.0)
+                if n == 3 { ink = ink.mix(air, 0.36*sheen) }
+                else {
+                    let thread = std.f32.abs(std.f32.sin((d+0.22*d*d)*410.0))
+                    ink = ink.mix(glow, 0.18*sheen+unit(1.0-d*600.0)*0.62+0.14*unit(1.0-thread*2.9))
+                }
+                break
+            }
+            let seed = (col*193+row*317+13)%65521
+            let grain = ((seed*seed*2137)%1021).to_f32()/170.0-2.5
+            ink.put(mut px, (row*SKY_W+col)*4, 1.0, grain)
+        }
+    }
+    move px
+}
+
+/// Signed distance to the WhatsBlood mark. The two edges of the bevel catch
+/// opposite lights, including the inside edge of the drop.
+priv fn emblem(l:Light, dark:bool) -> Vec<u8> {
+    let px = Vec.filled(EMBLEM*EMBLEM*4, 0u8)
+    let (white, deep, glow) = (dye(0xFFFFFF), dye(l.deep), dye(l.glow))
+    for j in 0..EMBLEM {
+        for i in 0..EMBLEM {
+            let x = i.to_f32()*2.0/EMBLEM.to_f32()-1.0
+            let y = j.to_f32()*2.0/EMBLEM.to_f32()-0.91
+            let tail = std.num.max(0.707*(std.f32.abs(x+y)-0.205-0.25*(x-y+1.13)), 0.707*(y-x-1.33))
+            let round = std.f32.sqrt(x*x+y*y)-0.748
+            let outer = std.num.min(round, std.num.max(tail, x-y+0.76))
+            let inner = if y < -0.065 { std.f32.abs(x)*0.822-0.569*(y+0.437) }
+                else { std.f32.sqrt(x*x+sq(y-0.115))-0.314 }
+            let edge = std.num.max(outer, -inner)
+            let light = unit(0.42-0.49*y-0.27*x)
+            let base = deep.mix(dye(l.ridge), 0.32+light).mix(glow, sq(light)*0.83)
+            let bevel = unit(1.0+edge*7.0)
+            let direction = if outer > -inner { light } else { 1.0-light }
+            let ink = base.mix(deep, bevel*(1.0-direction)*0.95)
+            ink = ink.mix(white, sq(bevel)*direction + 0.45*unit(1.0-std.f32.abs(edge+0.026)*64.0))
+            ink = ink.mix(white, 0.28*unit(1.0-std.f32.abs(y+0.40+x*0.42+sq(x)*0.26)*3.0))
+            let shadow = unit(1.0-std.num.max(0.0, edge-0.04*y)*5.2)
+            let a = unit(0.5-edge*192.0)
+            deep.mix(ink,a).put(mut px, (j*EMBLEM+i)*4, a+(1.0-a)*sq(shadow)*(if dark { 0.45 } else { 0.26 }), 0.0)
+        }
+    }
+    move px
+}
+
+pub fn Scenery.clear(mut art:Scenery, mut sh:ui.Window) needs { ui.WindowHost } {
+    if art.index == 0 { return }
+    if !art.sky.is_none() { sh.release_image(art.sky) }
+    if !art.mark.is_none() { sh.release_image(art.mark) }
+    art = Scenery {}
+}
+
+/// The sky is only uploaded for a window whose backdrop has no shader.
+pub fn Scenery.prepare(mut art:Scenery, mut sh:ui.Window, index:u64, dark:bool, shader:Shader) -> bool needs { ui.WindowHost } {
+    if art.index == index && art.dark == dark { return false }
+    art.clear(mut sh)
+    let l = daylight(index, dark)
+    if shader != .Ready { art.sky = sh.upload_image(horizon(index, dark, l), SKY_W, SKY_H) }
+    art.mark = sh.upload_image(emblem(l, dark), EMBLEM, EMBLEM)
+    art.index = index
+    art.dark = dark
+    true
+}

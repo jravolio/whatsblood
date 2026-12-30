@@ -64,6 +64,7 @@ pub fn Inbox.scene(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let bg = v.style(ui.Style { bg: paint(l.panel) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        if s.setup.page != .Sample { s.setup_view(mut v); return }
         if s.menu.name == "picture" {
             picture_view(s, mut v)
             return

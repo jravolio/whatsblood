@@ -11,7 +11,7 @@ This is the interface between `build/WhatsBloodUI` and the launcher, QA harness 
 - One loop body, `Stage.turn`, runs the live window, the snapshots and the probe.
 - Socket requests run on one worker thread, so a slow or missing engine never blocks typing or scrolling.
 - Unsent replies and the open chat outlive the app. `memory.blood` holds the rules and the engine stores the text (`resume`, `compose`, `remember` on the application socket only).
-- The app asks the engine for changes every 150 ms while its window is active and every 500 ms otherwise. An answer with nothing new draws no frame.
+- The sample inbox asks the engine for changes every 150 ms while its window is active and every 500 ms otherwise. An answer with nothing new draws no frame.
 - Dependencies are Blood's own `ui` and `ui.tokens`, pinned in `package.lock`.
 
 ## Build
@@ -35,13 +35,15 @@ Two `blood test` runs cannot share a workspace at the same time: the second is r
 | `WBLOOD_VOICE` | absolute path | The one voice.wav. Unset or unreadable shows voice notes as unavailable. |
 | `WBLOOD_DATA_HOME` | absolute directory | Local settings, archive and private clip copies. Use a throwaway folder for QA. |
 | `WBLOOD_OPEN_CHAT` | chat ID | Opens a secondary window without moving the primary window's resume position. |
-| `WBLOOD_VARIANT` | `1` to `4` | One layout, four finishes: `1` wallpaper (default), `2` no wallpaper, `3` compact, `4` larger type. |
+| `WBLOOD_VARIANT` | `1` to `4` | One layout, four finishes: `1` wallpaper (default), `2` no wallpaper, `3` compact, `4` larger type. In `setup-*` snapshots it picks the landscape instead and also takes `5`. |
 | `WBLOOD_THEME` | `light`, `dark` | Default follows the system in a normal launch and is `light` in snapshot and probe modes. |
 | `WBLOOD_LANGUAGE` | `en`, `pt` | English or Brazilian Portuguese. Default follows the Mac in a normal launch and is `en` in snapshot and probe modes. |
 | `WBLOOD_SNAPSHOT` | absolute `.png` path | Render one frame offscreen, write it at 2x, exit. |
 | `WBLOOD_PROBE` | absolute `.json` path | Run the scripted checks offscreen, write results, exit. |
 | `WBLOOD_SCENE` | see below | Which state a snapshot shows. Default `inbox`. |
 | `WBLOOD_SIZE` | `WIDTHxHEIGHT` in points | Window or snapshot size, from `640x420` to `4000x3000`. Default `1180x760`. |
+| `WBLOOD_SETUP_MS` | unsigned milliseconds | Clock for the landscape in `setup-*` snapshots. Default `0`. The loop lasts 24000 ms, so `0` and `24000` draw the same frame. When set, the snapshot fails if the [landscape shader](landscape_shader.blood) has no GPU pipeline. [Run the motion check](#setup-motion). |
+| `WBLOOD_SETUP_DRAG` | `dx,dy,ms` | Moves the hidden window before a `setup-*` snapshot. `dx` and `dy` are points and may be negative. The move eases over 320 ms. `ms` is the time since it began, including any settling after it. |
 
 If both `WBLOOD_PROBE` and `WBLOOD_SNAPSHOT` are set, the probe wins.
 
@@ -55,6 +57,8 @@ A snapshot marks nothing as read. The probe stands in for a person, so it does.
 
 | `WBLOOD_SCENE` | Shows |
 |---|---|
+| `setup-welcome` | Welcome in Lagoon, Dunes, Summit, Orbit or Blood (`WBLOOD_VARIANT` from 1 to 5). Lagoon without a variant, as on a fresh install |
+| `setup-tour` | The tour of the sample chats, over the closer view of the chosen landscape |
 | `inbox` | Chat 1 open at the newest message |
 | `nav`, `list`, `row`, `muteMenu`, `chat`, `message` | Profile navigation, list filters, conversation actions, mute durations and message actions |
 | `settings`, `moreSettings`, `settingsSearch` | Top, scrolled and filtered settings |
@@ -190,8 +194,30 @@ Timings are in microseconds and end when a frame is handed to the GPU. `arrival_
 
 Settings describes the local sample under Account and About WhatsBlood. Every send appends to this archive only.
 
+## Setup motion
+
+On Apple silicon, run `./scripts/local binaries seed` from the repository root, then `/usr/bin/python3 -B qa/desktop.py setup`. `./scripts/local test` includes it. All frames use synthetic data, and a listening socket confirms that setup never contacts the archive.
+
+The welcome runs in both themes for all five landscapes, at 23800, 23900, 0, 100 and 6000 ms. [cells.m](../qa/cells.m) averages each window into 10-point cells, which hides the fixed grain and 8-bit rounding. The checks compare the sky and ground on both sides, away from the emblem, words and controls:
+
+- The step from 23900 to 0 ms may not exceed the steps on either side of it by more than 25%, plus 0.15 of 255 for rounding. A term that misses a whole turn by a very small amount can still pass.
+- The ground must move between 0 and 6000 ms.
+- Every pair of landscapes must differ in all four regions.
+
+With no variant set, the welcome must match Lagoon. The run also checks that the starter sample contains the chats and voice note the tour mentions. It captures the tour in Lagoon at 1180x760 in English, and both pages at 820x520 in Portuguese, without comparing them.
+
+In Lagoon and Blood it drags the hidden window right, left and along the vertical axis. Halfway through, each drag must differ from the others and from the landscape at rest. Ten seconds after the drag to the right began, the resting frame must be back. The 74 images go to `artifacts/setup/`. Check how a real drag feels in a live window.
+
+CI runs `qa/desktop.py setup-smoke`, which renders Lagoon and Dunes once each. It fails if the Metal shader does not register or both show the same backdrop.
+
+These snapshots skip preference files. Saving the first launch choice and reopening on it need a [live check](#live-first-launch).
+
+### Live first launch
+
+Use a throwaway `WBLOOD_DATA_HOME` and `WBLOOD_SOCKET`. Pick a landscape, language and theme, then quit before opening the inbox. The next launch must show the welcome with those choices. Open the sample chats and relaunch. The inbox must open directly.
+
 ## README captures
 
-On Apple silicon, run `./scripts/local binaries seed` from the repository root, then `/usr/bin/python3 -B qa/desktop.py readme`. This captures the English interface in light and dark, using a separate synthetic archive for each scene. Full windows go to `artifacts/readme/`.
+On Apple silicon, run `./scripts/local binaries seed` from the repository root, then `/usr/bin/python3 -B qa/desktop.py readme`. This captures the English interface in light and dark, starting with `setup-welcome`, using a separate synthetic archive for each scene. The welcome files end in `-at0ms.png` because that scene sets the shader clock. Full windows go to `artifacts/readme/`.
 
 Run `/usr/bin/python3 -B qa/customization.py` for the [Slate comparison](../docs/screenshots/README.md#try-slate). In `artifacts/customization/`, `none-*` shows the original inbox, `example-slate-*` shows Slate and `custom-look-*` shows its settings.

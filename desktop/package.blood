@@ -1,13 +1,13 @@
 Package {
     name: "desktop"
-    version: "0.4.0"
+    version: "0.4.1"
     entry: "desktop.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["wblood_ui_*"]
+        symbols: ["wblood_ui_*", "blood_mac_register_material"]
         macos: Link {
             c_sources: ["native.m", "paper.c", "clips.m", "settings_io.c", "storage.m"]
             c_flags: ["-fobjc-arc"]

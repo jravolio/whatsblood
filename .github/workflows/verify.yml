@@ -42,6 +42,7 @@ jobs:
         run: |
           make check dmg
           /usr/bin/python3 -B qa/once.py
+          /usr/bin/python3 -B qa/desktop.py setup-smoke
           ./packaging/tests/run.sh
       - name: Save the verified Mac download
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -10,6 +10,10 @@ priv fn options() -> Options needs { std.sys.Env } {
     o.home = env("WBLOOD_DATA_HOME")
     if !scene.is_empty() { o.scene = scene }
     o.variant = std.num.clamp(std.num.parse_u64(env("WBLOOD_VARIANT")) ?? 1, 1, 4)
+    o.landscape = std.num.clamp(std.num.parse_u64(env("WBLOOD_VARIANT")) ?? 1, 1, LANDSCAPES)
+    let setup_ms = env("WBLOOD_SETUP_MS")
+    if !setup_ms.is_empty() { o.setup_ms = .Some(std.num.parse_u64(setup_ms) ?? 0) }
+    o.drag = env("WBLOOD_SETUP_DRAG")
     let theme = env("WBLOOD_THEME")
     if theme == "dark" { o.dark = .Some(true) }
     if theme == "light" { o.dark = .Some(false) }

@@ -1,0 +1,321 @@
+/// The first pages. They introduce the sample inbox, and the archive waits until someone opens it.
+namespace desktop
+
+@derive(Copy, Eq)
+pub enum SetupPage { Sample, Welcome, Tour }
+
+/// Whether the moving landscape has its GPU pipeline. `Missing` keeps the uploaded sky.
+@derive(Copy, Eq)
+pub enum Shader { Unknown, Ready, Missing }
+
+/// One trip through the landscape's slow drift.
+pub const LANDSCAPE_LOOP_MS: u64 = 24000
+pub const LANDSCAPE_SLOT: u32 = 1
+/// Lagoon, Dunes, Summit, Orbit and Blood.
+pub const LANDSCAPES: u64 = 5
+/// The drift is slow enough that 30 frames a second look the same as 60.
+pub const LANDSCAPE_FRAME_MS: u64 = 33
+/// The longest gap one frame may advance the drift by, so a stalled turn never lurches.
+priv const LANDSCAPE_STEP_MS: u64 = 100
+
+/// How long the backdrop takes to follow someone to another page.
+pub const TURN_MS: u64 = 640
+
+/// How close the backdrop's camera is on each page, from 0 to 1.
+pub fn SetupPage.near(page: SetupPage) -> f32 { if page == .Tour { 1.0 } else { 0.0 } }
+
+pub struct Setup {
+    page: SetupPage = .Sample
+    sample_started: bool = false
+    landscape: u64 = 1
+    since: u64 = 0
+    reduced: bool = false
+    unsaved: bool = false
+    art: Scenery = Scenery {}
+    shader: Shader = .Unknown
+    /// Where in `LANDSCAPE_LOOP_MS` the backdrop is. Kept across pages and themes.
+    clock: u64 = 0
+    /// When the drift last advanced, or 0 while it is paused.
+    ticked: u64 = 0
+    /// The closeness the backdrop is leaving. The same as the page's own once it has arrived.
+    from: f32 = 0.0
+    /// When it left, or 0 until the next frame.
+    turned: u64 = 0
+    /// The water in the backdrop, moved by the window. At rest until a person moves it.
+    slosh: Slosh = Slosh {}
+    /// Other windows cover this one, or it is in the Dock.
+    hidden: bool = false
+    /// The page was last drawn partway into its entrance, so one more frame has to finish it.
+    entering: bool = false
+}
+
+pub fn Inbox.launch(mut s: Inbox, o: Options) {
+    s.setup.landscape = std.num.clamp(s.prefs.landscape, 1, LANDSCAPES)
+    if o.shows_setup() {
+        s.setup.landscape = std.num.clamp(o.landscape, 1, LANDSCAPES)
+        s.setup.page = if o.scene == "setup-tour" { .Tour } else { .Welcome }
+        s.setup.clock = (o.setup_ms ?? 0) % LANDSCAPE_LOOP_MS
+    } else if o.offscreen() || o.open_chat != 0 || s.prefs.launch == "sample" {
+        s.start()
+    } else {
+        s.setup.page = .Welcome
+    }
+    // The first page has nothing to come from.
+    s.setup.from = s.setup.page.near()
+}
+
+pub fn Inbox.show_setup(mut s: Inbox) {
+    if s.voice.playing { s.voice.playing = false; s.acts.push(.Pause) }
+    s.notices = Notices {}
+    s.setup.sample_started = true
+    s.setup.unsaved = false
+    s.setup.go(.Welcome, s.ms)
+}
+
+pub fn Setup.go(mut p: Setup, page: SetupPage, ms: u64) {
+    // From whatever is on screen, even halfway. The inbox covers the backdrop, so coming back
+    // from it starts where the new page ends up.
+    p.from = if p.covered() { page.near() } else { p.near(ms) }
+    p.turned = 0
+    p.page = page
+    if p.covered() { p.slosh = Slosh {} }
+    p.since = ms
+}
+
+priv fn Inbox.remember_launch(mut s: Inbox, choice: str) {
+    if s.secondary || s.prefs.launch == choice { return }
+    s.prefs.launch = choice.clone()
+    s.acts.push(.Preferences("launch"))
+}
+
+/// `field` was not saved, and `prefs` is already back to what is.
+pub fn Inbox.not_saved(mut s: Inbox, field: str, code: str) {
+    if field == "landscape" { s.setup.landscape = std.num.clamp(s.prefs.landscape, 1, LANDSCAPES) }
+    if s.setup.page != .Sample { s.setup.unsaved = true; return }
+    // A folder that can't be written refuses the lock the same way another window does.
+    s.failure(if field == "launch" && code == "busy" { "storage" } else { code })
+}
+
+/// Leaves the choice of start page alone.
+priv fn Inbox.remember_landscape(mut s: Inbox) {
+    if s.secondary || s.prefs.landscape == s.setup.landscape { return }
+    s.prefs.landscape = s.setup.landscape
+    s.acts.push(.Preferences("landscape"))
+}
+
+pub fn Inbox.setup_action(mut s: Inbox, msg: Msg) {
+    let page = s.setup.page
+    if msg is .Escape { s.setup_action(action("setupBack")); return }
+    let .Menu { name, id, .. } = msg else { return }
+    match name {
+        "tour" => if page == .Welcome { s.setup.go(.Tour, s.ms) }
+        // On the welcome only Escape gets here. It goes back to the chats when there are some.
+        "setupBack" => if page == .Tour { s.setup.go(.Welcome, s.ms) } else if s.setup.sample_started { s.setup_action(action("samples")) }
+        "landscape" => if page == .Welcome && id >= 1 && id <= LANDSCAPES {
+            s.setup.landscape = id
+            s.remember_landscape()
+        }
+        "samples" => {
+            s.setup.go(.Sample, s.ms)
+            s.remember_launch("sample")
+            if s.setup.sample_started { s.back_to_chats() } else { s.start() }
+        }
+        "languagePt" | "languageEn" | "themeLight" | "themeDark" => { s.choose(name, 0, 0) }
+        _ => {}
+    }
+}
+
+pub fn Setup.moving(p: Setup, ms: u64) -> bool {
+    if p.reduced || p.covered() { return false }
+    ms.saturating_sub(p.since) < p.entrance_ms()
+}
+
+/// How long the mark and its stars take to arrive on the welcome.
+pub const EMERGE_MS: u64 = 880
+/// How long each page takes to fade in.
+pub const FADE_MS: u64 = 240
+
+priv fn Setup.entrance_ms(p: Setup) -> u64 { if p.page == .Welcome { EMERGE_MS } else { FADE_MS } }
+
+/// How far something that takes `span` milliseconds has come since the page opened, from 0 to 1.
+pub fn Setup.arrived(p: Setup, ms: u64, span: u64) -> f32 {
+    if p.reduced { 1.0 } else { unit(ms.saturating_sub(p.since).to_f32() / span.to_f32()) }
+}
+
+priv fn Setup.covered(p: Setup) -> bool { p.page == .Sample }
+
+pub fn Setup.near(p: Setup, ms: u64) -> f32 {
+    let to = p.page.near()
+    if p.reduced { return to }
+    if p.turned == 0 { return p.from }
+    let left = 1.0 - unit(ms.saturating_sub(p.turned).to_f32() / TURN_MS.to_f32())
+    p.from + (1.0 - left * left * left) * (to - p.from)
+}
+
+pub fn Setup.turning(p: Setup) -> bool { !p.reduced && !p.covered() && p.from != p.page.near() }
+
+/// Carries the backdrop toward its page. True while that needs frames, the finished one included.
+/// The clock starts here because a click can arrive long after the last turn read the time.
+pub fn Setup.follow(mut p: Setup, ms: u64) -> bool {
+    if !p.turning() { return false }
+    if p.turned == 0 { p.turned = std.num.max(ms, 1) }
+    else if ms.saturating_sub(p.turned) >= TURN_MS { p.from = p.page.near() }
+    true
+}
+
+/// Whether someone can see this move. A covered window or one in the background draws no motion.
+priv fn Setup.watched(p: Setup, active: bool) -> bool { active && !p.hidden }
+
+/// Whether the page needs a frame every turn.
+pub fn Setup.animating(p: Setup, ms: u64, active: bool) -> bool { p.watched(active) && (p.moving(ms) || p.turning()) }
+
+/// Moves the page on. True when that needs a new frame. Unwatched, a change of page goes straight
+/// to its end and an entrance gets one frame once its time is up, so nothing is left half drawn.
+pub fn Setup.animate(mut p: Setup, ms: u64, active: bool) -> bool {
+    let turned = if p.watched(active) { p.follow(ms) } else if p.turning() { p.from = p.page.near(); true } else { false }
+    let entering = p.moving(ms)
+    let entered = p.entering && !entering
+    p.entering = entering
+    turned || entered || p.animating(ms, active)
+}
+
+/// Takes on the Mac's Reduce Motion setting. True when it changed, which needs one frame. Whatever
+/// was moving is over, so turning motion back on starts from what is on screen.
+pub fn Setup.reduce(mut p: Setup, reduced: bool, ms: u64) -> bool {
+    if p.reduced == reduced { return false }
+    p.reduced = reduced
+    p.slosh = Slosh {}
+    p.from = p.page.near()
+    p.turned = 0
+    p.ticked = 0
+    p.entering = false
+    if p.since != 0 { p.since = std.num.max(std.num.min(p.since, ms.saturating_sub(p.entrance_ms())), 1) }
+    true
+}
+
+/// Whether the backdrop moves on its own. It waits while the window is in the background.
+pub fn Setup.drifting(p: Setup, active: bool) -> bool {
+    active && !p.hidden && !p.reduced && p.shader == .Ready && !p.covered()
+}
+
+/// Moves the backdrop on. True when that needs a new frame. Input can wake the loop far more
+/// often than the backdrop needs, so those turns don't draw it again.
+pub fn Setup.drift(mut p: Setup, ms: u64, active: bool) -> bool {
+    if !p.drifting(active) { p.ticked = 0; return false }
+    if p.ticked == 0 { p.ticked = ms; return false }
+    let step = ms.saturating_sub(p.ticked)
+    if step == 0 || step < LANDSCAPE_FRAME_MS && !p.moving(ms) && !p.turning() && p.slosh.still() { return false }
+    p.clock = (p.clock + std.num.min(step, LANDSCAPE_STEP_MS)) % LANDSCAPE_LOOP_MS
+    p.ticked = ms
+    true
+}
+
+pub fn Setup.sloshing(p: Setup, active: bool) -> bool { p.drifting(active) && !p.slosh.still() }
+
+/// Lets the water feel where the window is now. True when that needs a new frame. Only a backdrop
+/// that is moving anyway can slosh, and one that stops keeps its water for when it goes on.
+pub fn Setup.sway(mut p: Setup, ms: u64, active: bool, spot: Option<Spot>) -> bool {
+    if p.reduced || p.covered() || p.shader != .Ready { p.slosh = Slosh {}; return false }
+    if !p.drifting(active) { p.slosh.pause(); return false }
+    let .Some(at) = spot else { p.slosh.pause(); return false }
+    p.slosh.follow(ms, at)
+}
+
+/// How long until the drift needs its next frame. Never 0, so a slow frame can't make the loop spin.
+pub fn Setup.rest(p: Setup, ms: u64) -> u64 {
+    std.num.max(LANDSCAPE_FRAME_MS.saturating_sub(ms.saturating_sub(p.ticked)), 1)
+}
+
+/// How far the backdrop fades behind the pages that have something to read. The shader has the same.
+pub const FADE_LIGHT: f32 = 0.58
+pub const FADE_DARK: f32 = 0.74
+pub fn strength(near: f32, dark: bool) -> f32 { 1.0 - near * (if dark { FADE_DARK } else { FADE_LIGHT }) }
+
+/// The colors carry numbers for `wb_landscape`, so they skip the sRGB conversion. The GPU
+/// gets them as 16-bit floats, which are exact for whole numbers up to 2048. The scene, theme and
+/// whole seconds fit in one of those, and the fraction of a second travels apart. The border width
+/// has to stay above 0 for the border color to be sent at all.
+pub fn Setup.backdrop(p: Setup, ms: u64, dark: bool, w: f32, h: f32) -> ui.PaintRect {
+    let sway = p.slosh.sway()
+    let code = p.landscape + (if dark { 8 } else { 0 }) + 16 * (p.clock / 1000)
+    ui.PaintRect {
+        at: ui.Rect { x: 0.0, y: 0.0, w, h }
+        fill: ui.Color { r: code.to_f32(), g: sway.tilt, b: sway.heave, a: 1.0 }
+        radius: 0.0
+        border_w: 1.0
+        border_color: ui.Color { r: (p.clock % 1000).to_f32() / 1000.0, g: sway.chop, b: p.near(ms), a: 1.0 }
+        material: LANDSCAPE_SLOT
+    }
+}
+
+pub fn Stage.sync_setup(mut g: Stage) needs { ui.WindowHost, Native } {
+    if g.app.setup.page == .Sample {
+        g.app.setup.art.clear(mut g.sh)
+        g.app.setup.ticked = 0
+        g.app.setup.slosh = Slosh {}
+        return
+    }
+    if g.app.setup.shader == .Unknown {
+        let slot = Native.register_material(g.sh.host_handle(), LANDSCAPE_SLOT, landscape_msl(), "wb_landscape")
+        g.app.setup.shader = if slot == LANDSCAPE_SLOT { .Ready } else { .Missing }
+    }
+    if g.app.setup.art.prepare(mut g.sh, g.app.setup.landscape, g.app.look.dark, g.app.setup.shader) { g.dirty = true }
+    if g.app.setup.since == 0 { g.app.setup.since = std.perf.now_ns() / 1_000_000 }
+    g.app.setup.hidden = !g.offscreen && Native.window_seen() == 0
+    let swayed = g.app.setup.sway(g.app.ms, g.app.active, if g.offscreen { .None } else { g.spot() })
+    let drifted = g.app.setup.drift(g.app.ms, g.app.active)
+    let animated = g.app.setup.animate(g.app.ms, g.app.active)
+    if drifted || swayed || animated { g.dirty = true }
+}
+
+/// Where the window is. The backdrop only ever compares it with the last one.
+priv fn Stage.spot(g: Stage) -> Option<Spot> needs { ui.WindowHost } {
+    let .Some((x, y)) = g.sh.panel_origin() else { return .None }
+    .Some(Spot { x, y, w: g.w.slab.v.vw, h: g.w.slab.v.vh })
+}
+
+/// One made-up drag for a setup snapshot: `dx` and `dy` points in `DRAG_MS`, starting and stopping
+/// the way a hand does, seen `at` milliseconds after it began.
+@derive(Copy)
+pub struct Drag { dx: f32 = 0.0, dy: f32 = 0.0, at: u64 = 0 }
+
+pub const DRAG_MS: u64 = 320
+/// The hidden window stays well inside every display.
+priv const DRAG_FAR: i64 = 600
+priv const DRAG_FRAME_MS: u64 = 8
+
+/// How much of a drag is behind it after `ms`.
+pub fn drag_part(ms: u64) -> f32 {
+    let p = unit(ms.to_f32() / DRAG_MS.to_f32())
+    p * p * (3.0 - 2.0 * p)
+}
+
+/// Really moves the hidden window along `d`, on a clock of its own, so the same drag always leaves
+/// the same water. False when the window did not go where it was told.
+pub fn Stage.play_drag(mut g: Stage, d: Drag) -> bool needs { ui.WindowHost, Native } {
+    let start: u64 = 1000
+    g.app.setup.slosh = Slosh {}
+    let ms: u64 = 0
+    loop {
+        let part = drag_part(ms)
+        let (x, y) = (200.0 + part * d.dx, 200.0 + part * d.dy)
+        if !g.sh.set_panel_origin(x, y) { return false }
+        let .Some(spot) = g.spot() else { return false }
+        if spot.x != x || spot.y != y { return false }
+        let _ = g.app.setup.slosh.follow(start + ms, spot)
+        if ms >= d.at { break }
+        ms = std.num.min(ms + DRAG_FRAME_MS, d.at)
+    }
+    g.redraw()
+    true
+}
+
+/// Reads `dx,dy,ms`, whole numbers of which the first two may be negative.
+pub fn parse_drag(text: str) -> Option<Drag> {
+    let parts: Vec<i64> = []
+    // What is not a number falls outside every range below.
+    for part in std.text.split(text, ",") { parts.push(std.text.parse_i64(part) ?? -1000000) }
+    if parts.len() != 3 || parts[2] < 0 || parts[2] > 20000 { return .None }
+    for n in parts[0..2] { if n < -DRAG_FAR || n > DRAG_FAR { return .None } }
+    .Some(Drag { dx: parts[0].to_f32(), dy: parts[1].to_f32(), at: parts[2].to_u64() })
+}

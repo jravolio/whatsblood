@@ -36,6 +36,7 @@ priv fn Inbox.nav_items(s: Inbox) -> Vec<Choice> {
         items.push(item("stars", s.tr("Favoritas", "Starred"), "star"))
     }
     items.push(Choice { key: "settings", icon: "gearshape", text: s.tr("Configurações", "Settings"), group: true })
+    items.push(item("setup", s.tr("Tour de boas-vindas", "Welcome tour"), "sparkles"))
     items
 }
 

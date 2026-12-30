@@ -1,0 +1,136 @@
+/// How the liquid backdrop answers the window it is in. Moving the window drives four damped
+/// springs, the way moving a glass drives the water in it: one tips the surface, one lifts the
+/// middle against the sides and two quick ones, out of step with each other, make it choppy.
+namespace desktop
+
+/// Where the window was at one moment, in points. `y` grows upwards, as on the Mac.
+@derive(Copy)
+pub struct Spot { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+/// One damped spring. It rests at 0.
+@derive(Copy)
+priv struct Spring { at: f32 = 0.0, speed: f32 = 0.0 }
+
+/// What the shader draws, each from -1 to 1. `tilt` is water piled up on the right, `heave` water
+/// raised in the middle and `chop` small irregular waves.
+@derive(Copy)
+pub struct Sway { tilt: f32 = 0.0, heave: f32 = 0.0, chop: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Slosh {
+    /// The last place seen and when, or 0 while there is none to compare with.
+    ms: u64 = 0
+    spot: Spot = Spot {}
+    /// The window's speed in points a second, smoothed because it moves in whole points.
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    tip: Spring = Spring {}
+    lift: Spring = Spring {}
+    quick: Spring = Spring {}
+    quicker: Spring = Spring {}
+}
+
+/// Springs are stepped at most this far at a time.
+priv const STEP_S: f32 = 0.008
+/// Turns closer together than this share one step.
+priv const SLOSH_FRAME_MS: u64 = 4
+/// The backdrop looks at the window at least every 33 ms, so a longer gap means something held the
+/// app up. AppKit can do that for a whole drag of the title bar.
+priv const SLOSH_GAP_MS: u64 = 120
+/// After this long, where the window went says nothing about how it got there.
+priv const SLOSH_LOST_MS: u64 = 5000
+/// Farther than a hand moves a window between two looks: it was placed there.
+priv const SLOSH_JUMP: f32 = 420.0
+/// Points a second. Faster than this pushes no harder.
+priv const SLOSH_FAST: f32 = 2600.0
+priv const SMOOTH_S: f32 = 0.035
+
+/// Moves the spring on by `dt` seconds toward `to`. It swings `turns` times a second, and a larger
+/// `drag` settles it sooner. Speed goes first, which keeps the swing from growing.
+priv fn Spring.step(mut p: Spring, dt: f32, to: f32, turns: f32, drag: f32) {
+    let rate = turns * 6.2831853
+    p.speed += dt * (rate * rate * (to - p.at) - 2.0 * drag * rate * p.speed)
+    p.speed = std.num.clamp(p.speed, -40.0, 40.0)
+    p.at = std.num.clamp(p.at + dt * p.speed, -3.0, 3.0)
+}
+
+priv fn Spring.resting(p: Spring) -> bool { std.f32.abs(p.at) < 0.003 && std.f32.abs(p.speed) < 0.02 }
+
+/// Large swings press against 1 without reaching it.
+priv fn soft(x: f32) -> f32 { x / std.f32.sqrt(1.0 + x * x) }
+
+pub fn Slosh.sway(p: Slosh) -> Sway {
+    Sway { tilt: soft(p.tip.at), heave: soft(p.lift.at), chop: soft(p.quick.at + p.quicker.at) }
+}
+
+pub fn Slosh.still(p: Slosh) -> bool {
+    p.vx == 0.0 && p.vy == 0.0 && p.tip.resting() && p.lift.resting() && p.quick.resting() && p.quicker.resting()
+}
+
+/// Forgets where the window was and leaves the water as it is.
+pub fn Slosh.pause(mut p: Slosh) { p.ms = 0; p.vx = 0.0; p.vy = 0.0 }
+
+/// A change of speed leaves the water behind.
+priv fn Slosh.push(mut p: Slosh, dx: f32, dy: f32) {
+    p.tip.speed -= 0.0046 * dx
+    p.lift.speed -= 0.0056 * dy
+    p.quick.speed -= 0.0032 * dx - 0.0040 * dy
+    p.quicker.speed += 0.0036 * dx + 0.0030 * dy
+}
+
+priv fn Slosh.run(mut p: Slosh, seconds: f32, vx: f32, vy: f32) {
+    let steps = std.num.max(std.f32.ceil(seconds / STEP_S).to_u64(), 1)
+    let dt = seconds / steps.to_f32()
+    let ease = dt / (SMOOTH_S + dt)
+    for _ in 0..steps {
+        let (dx, dy) = (ease * (vx - p.vx), ease * (vy - p.vy))
+        p.vx += dx
+        p.vy += dy
+        p.push(dx, dy)
+        // While the window keeps going the water trails a little behind it.
+        p.tip.step(dt, -0.22 * p.vx / SLOSH_FAST, 0.92, 0.15)
+        p.lift.step(dt, -0.14 * p.vy / SLOSH_FAST, 1.45, 0.16)
+        p.quick.step(dt, 0.0, 2.15, 0.13)
+        p.quicker.step(dt, 0.0, 3.35, 0.12)
+    }
+    if vx == 0.0 && std.f32.abs(p.vx) < 1.0 { p.vx = 0.0 }
+    if vy == 0.0 && std.f32.abs(p.vy) < 1.0 { p.vy = 0.0 }
+}
+
+priv fn brisk(v: f32) -> f32 { std.num.clamp(v, -SLOSH_FAST, SLOSH_FAST) }
+
+/// Takes one look at the window. True when the water moved. The first look, a resize, a window that
+/// was placed somewhere and a long silence only say where it is now.
+pub fn Slosh.follow(mut p: Slosh, ms: u64, spot: Spot) -> bool {
+    let (was, last) = (p.spot, p.ms)
+    let gap = ms.saturating_sub(last)
+    if last != 0 && gap < SLOSH_FRAME_MS { return false }
+    p.spot = spot
+    p.ms = std.num.max(ms, 1)
+    if last == 0 { return false }
+    let (dx, dy) = (spot.x - was.x, spot.y - was.y)
+    let far = std.num.max(std.f32.abs(dx), std.f32.abs(dy))
+    let held = gap > SLOSH_GAP_MS
+    let known = spot.w == was.w && spot.h == was.h && gap <= SLOSH_LOST_MS && far <= 4000.0 && (held || far <= SLOSH_JUMP)
+    if !known { p.vx = 0.0; p.vy = 0.0; dx = 0.0; dy = 0.0 }
+    if p.still() && dx == 0.0 && dy == 0.0 { p.rest(); return false }
+    if held {
+        // The drag is over and nobody saw it. The water gets the stop, as if it had come to rest
+        // from a moderate pace, and moves on by one ordinary frame.
+        p.vx = 0.0
+        p.vy = 0.0
+        p.push(-std.num.clamp(4.0 * dx, -900.0, 900.0), -std.num.clamp(4.0 * dy, -900.0, 900.0))
+        p.run(0.033, 0.0, 0.0)
+        return true
+    }
+    let seconds = gap.to_f32() / 1000.0
+    p.run(seconds, brisk(dx / seconds), brisk(dy / seconds))
+    true
+}
+
+priv fn Slosh.rest(mut p: Slosh) {
+    p.tip = Spring {}
+    p.lift = Spring {}
+    p.quick = Spring {}
+    p.quicker = Spring {}
+}

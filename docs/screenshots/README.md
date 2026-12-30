@@ -4,6 +4,15 @@
 
 These full-window snapshots use the English interface and synthetic data. The voice recording screen shows a simulated recording. No microphone was used.
 
+## Start with the welcome screen
+
+Pick a landscape, then take a tour or open the sample chats. The [first launch guide](../GUIDE.md#first-launch) covers the other choices. [Light](welcome-light.png) · [Dark](welcome-dark.png)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="welcome-dark.png">
+  <img src="welcome-light.png" width="100%" alt="Start with the welcome screen in WhatsBlood on macOS">
+</picture>
+
 ## Review a suggestion
 
 A proposed reply sits above your own text. The CLI can check its status while you decide what to do. [Light](draft-light.png) · [Dark](draft-dark.png)

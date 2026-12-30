@@ -17,9 +17,18 @@ pub struct Options {
     pt: Option<bool> = .None
     w: f32 = 1180.0
     h: f32 = 760.0
+    /// The backdrop's clock, for a setup snapshot that has to show the shader.
+    setup_ms: Option<u64> = .None
+    /// The setup backdrop, which has one more choice than `variant`.
+    landscape: u64 = 1
+    /// A drag of the hidden window to play before a setup snapshot, for `parse_drag`.
+    drag: str = ""
 }
 
 pub fn Options.offscreen(o: Options) -> bool { !o.snapshot.is_empty() || !o.probe.is_empty() }
+
+/// A snapshot of a setup page. The probe never is.
+pub fn Options.shows_setup(o: Options) -> bool { o.offscreen() && o.probe.is_empty() && std.text.starts_with(o.scene, "setup-") }
 
 /// This run keeps unsent replies and the open chat for the next one: a real window, or a snapshot
 /// scene that tests exactly that. Any other snapshot, and the probe, starts and leaves without them.
@@ -133,7 +142,8 @@ pub fn Stage.open(o: Options) -> Option<Stage> needs { ui.WindowHost, Native, Cl
         g.refresh_preferences(true)
     }
     g.app.memory.on = o.keeps()
-    g.app.start()
+    g.app.setup.reduced = offscreen || Native.reduce_motion() == 1
+    g.app.launch(o)
     .Some(move g)
 }
 
@@ -221,15 +231,26 @@ pub fn Stage.turn(mut g: Stage, pipes: Pipes, wait_ms: u64) -> bool needs { ui.W
     if now - g.asked_ns > (if g.app.active { POLL_NS } else { POLL_AWAY_NS }) {
         g.asked_ns = now
         g.app.now = Native.now()
-        g.app.ask_changes()
+        // Before the first entry the archive is left alone. After it, a reopened tour keeps up.
+        if g.app.setup.sample_started { g.app.ask_changes() }
         if !g.offscreen {
             g.refresh_preferences(false)
             if face_stamp(g.home) != g.face_token { g.sync_face() }
+            if g.app.setup.page != .Sample { g.refresh_motion() }
         }
         g.refresh_custom()
         if g.follow_system { g.match_system() }
     }
+    g.sync_setup()
     g.acts()
+    if g.app.setup.page != .Sample {
+        g.draw()
+        g.place()
+        if !g.offscreen && g.badge != 0 { Native.badge(0, 0); g.badge = 0 }
+        if g.app.setup.sample_started { g.app.keep() }
+        g.hand_over(pipes)
+        return true
+    }
     g.refresh_picture()
     g.track_thumbs()
     let notices = std.mem.replace(mut g.app.notices, Notices {})
@@ -279,6 +300,8 @@ pub fn Stage.tend_storage(mut g: Stage, pipes: Pipes) needs { Disk, Clips } {
 /// Nothing new is drawn. False when something is still not saved after `limit_ms`.
 pub fn Stage.finish(mut g: Stage, pipes: Pipes, limit_ms: u64) -> bool needs { ui.WindowHost, Native, Clips } {
     if !g.app.memory.on { return true }
+    // Before the first entry the archive is left alone. A setting picked just before quitting is still saved.
+    if !g.app.setup.sample_started { g.acts(); return true }
     let start = std.perf.now_ns()
     g.app.ms = start / 1_000_000
     // The last keys may not have been read yet.
@@ -339,13 +362,21 @@ priv fn Stage.read_composer(mut g: Stage) needs { Native } {
     else if g.placed != 0 { g.app.set_draft(g.placed, composer_text(g.placed)) }
 }
 
+/// The settings as edited, when `acts` has any to save. Most turns have none, and copy nothing.
+priv fn edits_in(acts: Vec<Act>, prefs: Preferences) -> Option<Preferences> {
+    for a in acts { if a is .Preferences(_) { return .Some(prefs.clone()) } }
+    .None
+}
+
 priv fn Stage.acts(mut g: Stage) needs { ui.WindowHost, Native, Clips } {
     let acts = std.mem.take(mut g.app.acts)
     if !acts.is_empty() { g.dirty = true }
+    // Saving one field reads the rest from disk again, over another change still waiting here.
+    let edited = edits_in(acts, g.app.prefs)
     for a in move acts {
         match move a {
             .Media(name) => if !g.offscreen || name == "playTake" || name == "seekTake" || name == "stopReview" { g.media_action(name) }
-            .Preferences(field) => g.save_preference(field)
+            .Preferences(field) => { if edited is .Some(p) { g.save_preference(field, p) } }
             .CustomLook(name) => g.custom_act(name)
             .AnotherWindow(chat) => {
                 if !g.offscreen && Native.new_window(chat) == 0 { g.app.failure("window") }
@@ -402,6 +433,7 @@ priv fn Stage.acts(mut g: Stage) needs { ui.WindowHost, Native, Clips } {
         }
     }
     // The keyboard always has somewhere to go: a chosen message, the search field or the composer.
+    if g.app.setup.page != .Sample { return }
     let picked = g.app.picked()
     if picked != 0 && picked != g.picked && Native.composer_focused() == 1 { Native.focus_scene() }
     let writer = g.app.editor_for()
@@ -499,6 +531,9 @@ priv fn Inbox.break_shown(mut s: Inbox) needs { Native } {
     }
 }
 
+/// Shows what changed outside a turn.
+pub fn Stage.redraw(mut g: Stage) needs { ui.WindowHost, Native } { g.dirty = true; g.draw() }
+
 /// Lays out until row heights settle, then shows one frame.
 priv fn Stage.draw(mut g: Stage) needs { ui.WindowHost, Native } {
     g.locate_menu()
@@ -551,6 +586,14 @@ priv fn fit_list(w: ui.Scene<Msg>, mut list: ui.VList, id: ui.Id) -> bool {
 }
 
 priv fn Stage.place(mut g: Stage) needs { Native } {
+    if g.app.setup.page != .Sample {
+        if g.placed != 0 {
+            Native.composer_place(0, 0.0, 0.0, 0.0, 0.0, "")
+            g.placed = 0
+            Native.focus_scene()
+        }
+        return
+    }
     let chat = g.app.editor_for()
     let hint = if chat == EDITOR && g.app.menu.name == "file" { g.app.tr("Adicionar legenda", "Add a caption") }
         else if chat == EDITOR { g.app.tr("Editar mensagem", "Edit message") } else { g.app.hint() }
@@ -570,6 +613,10 @@ priv fn Stage.place(mut g: Stage) needs { Native } {
 
 /// How long to wait for input: a frame while something moves, otherwise until the next poll.
 pub fn Stage.pace(g: Stage) -> u64 {
+    if g.app.setup.animating(g.app.ms, g.app.active) || g.app.setup.sloshing(g.app.active) { return 16 }
+    if g.app.setup.drifting(g.app.active) {
+        return if g.dirty || g.w.wants_frame_now() { 16 } else { g.app.setup.rest(std.perf.now_ns() / 1_000_000) }
+    }
     if g.app.voice.playing || g.app.media.recording || g.app.media.take.playing || !g.app.media.take.joining.is_empty() || g.app.storage.waiting(g.app.ms) || g.app.thumbs.waiting > 0 { 33 }
     else if g.dirty || g.w.wants_frame_now() { 0 }
     else if g.app.active { 150 } else { 500 }
@@ -625,20 +672,29 @@ priv fn Stage.refresh_preferences(mut g: Stage, force: bool) needs { Native, ui.
     g.appearance()
 }
 
-priv fn Stage.save_preference(mut g: Stage, field: str) needs { Native, ui.WindowHost } {
+/// Reduce Motion can change in System Settings while setup is open.
+priv fn Stage.refresh_motion(mut g: Stage) needs { Native } {
+    let reduced = Native.reduce_motion() == 1
+    if !g.app.setup.reduce(reduced, g.app.ms) { return }
+    g.w.prefer(if reduced { .Reduced } else { .Full })
+    g.dirty = true
+}
+
+priv fn Stage.save_preference(mut g: Stage, field: str, edited: Preferences) needs { Native, ui.WindowHost } {
     if g.offscreen && !g.prefs_probe { g.appearance(); return }
-    if Native.settings_lock() != 1 { g.refresh_preferences(true); g.app.failure("busy"); return }
+    if Native.settings_lock() != 1 { g.refresh_preferences(true); g.app.not_saved(field, "busy"); return }
     let .Some(latest) = read_preferences() else {
         Native.settings_unlock()
         g.app.prefs = g.saved_prefs.accept(.None)
         g.appearance()
-        g.app.failure("preferences")
+        g.app.not_saved(field, "preferences")
         return
     }
-    latest.update_field(field,g.app.prefs)
+    latest.update_field(field, edited)
     let saved = Native.settings_save(std.json.encode(latest)) == 1
     Native.settings_unlock()
-    if !saved { g.refresh_preferences(true); g.app.failure("storage"); return }
+    if !saved { g.refresh_preferences(true); g.app.not_saved(field, "storage"); return }
+    g.app.setup.unsaved = false
     if field.starts_with("theme") { g.theme_override = "" }
     if field.starts_with("language") { g.language_override = "" }
     g.refresh_preferences(true)

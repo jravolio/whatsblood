@@ -49,6 +49,7 @@ pub fn Inbox.choose(mut s: Inbox, name: str, chat: u64, id: u64) {
     if old == "stars" || old == "media" || old == "mediaHere" || old == "starsHere" || old == "pinsHere" { s.collection = Collection { gen:s.collection.gen+1 } }
     if name.starts_with("react:") { s.react(c, m, revision, name[6..name.len()]); return }
     match name {
+        "setup" => s.show_setup()
         "close" => {}
         "back" => {
             s.menu = prior.previous()

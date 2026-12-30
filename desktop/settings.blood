@@ -3,6 +3,8 @@ namespace desktop
 
 @derive(std.Json)
 pub struct Preferences {
+    launch: str = ""
+    landscape: u64 = 1
     name: str = "Alex"
     about: str = "Um dia de cada vez"
     theme: str = "system"
@@ -24,6 +26,8 @@ pub struct Preferences {
 /// A window only owns the field the person just changed. The other fields may be newer on disk.
 pub fn Preferences.update_field(mut p: Preferences, field: str, current: Preferences) {
     match field {
+        "launch" => p.launch = current.launch.clone()
+        "landscape" => p.landscape = current.landscape
         "name" => p.name = current.name.clone()
         "about" => p.about = current.about.clone()
         "themeAuto" | "themeLight" | "themeDark" => p.theme = current.theme.clone()
