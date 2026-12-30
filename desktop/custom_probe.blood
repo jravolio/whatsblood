@@ -1,0 +1,253 @@
+/// Drives `theme.json` in a real window: the file on disk, the measured layout, the mouse and the
+/// native composer. qa/customization.py runs these scenes against disposable folders.
+namespace desktop
+
+priv fn header_id() -> ui.Id { ui.key("root").child("cols").child("main").child("header") }
+priv fn row_id(i: u64) -> ui.Id { chats_id().index(i).child("row") }
+
+priv fn Stage.box_of(g: Stage, id: ui.Id) -> ui.Rect { g.w.rect_of(id) ?? ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+
+priv fn near_to(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.6 }
+
+priv fn said(r: ui.Rect) -> str { "${r.x},${r.y} ${r.w}x${r.h}" }
+
+/// The measured window, for comparing one moment with another.
+priv fn Stage.frame_words(g: Stage) -> str {
+    let writer = if g.w.surface(COMPOSER_SLOT) is .Some(p) { said(p.rect) } else { "none" }
+    "${said(g.box_of(side_id()))} | ${said(g.box_of(header_id()))} | ${said(g.box_of(row_id(1)))} | ${said(g.box_of(log_id()))} | $writer"
+}
+
+/// Saves the file the way an editor does, then lets the window find it by itself.
+priv fn Stage.save_look(mut g: Stage, pipes: Pipes, text: str, name: str) -> bool needs { ui.WindowHost, Native, Clips, std.sys.Fs } {
+    let path = "${g.home}/theme.json"
+    let written = try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
+    if !written { return false }
+    let start = std.perf.now_ns()
+    while std.perf.now_ns() - start < 3_000_000_000 {
+        let _ = g.turn(pipes, 5)
+        let settled = if name.is_empty() { !(g.app.custom.fault is .None) } else { g.app.custom.fault is .None && g.app.custom.name == name }
+        if settled { return g.settle(pipes, WAIT_MS) }
+    }
+    false
+}
+
+priv fn Stage.fault_now(g: Stage) -> str { if g.app.custom.fault is .Some(f) { g.app.fault_words(f) } else { "" } }
+
+priv fn compact_look() -> str {
+    "{\"name\":\"Compact\",\"layout\":{\"sidebar_width\":260,\"header_height\":44,\"row_height\":36,\"avatar_size\":24,\"row_preview\":false,\"row_margin\":4,\"bubble_tails\":false},\"text\":{\"message_size\":12,\"message_line\":20,\"name_size\":12}}"
+}
+
+priv fn right_look() -> str {
+    "{\"name\":\"Right\",\"layout\":{\"sidebar_side\":\"right\",\"sidebar_width\":360,\"header_height\":64,\"conversation_width\":620},\"text\":{\"message_size\":18,\"message_line\":28,\"font\":\"Avenir Next\",\"message_font\":\"Charter\"}}"
+}
+
+/// Everything that opens from a corner stays inside the window and over the right column.
+priv fn Stage.menu_box(mut g: Stage, pipes: Pipes, name: str) -> ui.Rect needs { ui.WindowHost, Native, Clips } {
+    g.app.act(.Menu { name: name.clone(), chat: g.app.open, id: 0 })
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    let r = g.box_of(ui.key("root").child("pop").child("menu"))
+    g.app.act(action("close"))
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    r
+}
+
+pub fn custom_scene(mut p: Probe, mut g: Stage, pipes: Pipes, scene: str) needs { ui.WindowHost, Native, Clips, std.sys.Fs, std.os.Libc } {
+    match scene {
+        "look-refused" => {
+            // Started with a file that must not be read.
+            p.check("unsafe_file_is_refused", "native", g.app.custom.here && g.fault_now().contains("ordinary file"), g.fault_now())
+            p.check("startup_error_names_the_original_look", "state", !g.app.custom.applied, g.app.look_in_use())
+            p.check("refused_file_leaves_the_original_look", "scene", near_to(g.box_of(side_id()).w, 320.0) && near_to(g.box_of(header_id()).h, 56.0), g.frame_words())
+        }
+        "look-outside" => {
+            // The other program waits for this file, so its edit always lands on a running window.
+            let waiting = g.app.custom.name.is_empty() && near_to(g.box_of(side_id()).w, 320.0)
+            let told = try { std.sys.Fs.write_atomic("${g.home}/ready", std.bytes.of_str("ready"))?; true } catch { std.sys.IoError { .. } => false }
+            p.check("edit_has_not_happened_yet", "native", waiting && told, g.frame_words())
+            let start = std.perf.now_ns()
+            while g.app.custom.name != "Outside" && std.perf.now_ns() - start < 6_000_000_000 { let _ = g.turn(pipes, 10) }
+            let _ = g.settle(pipes, WAIT_MS)
+            p.check("another_program_edits_the_file", "native", near_to(g.box_of(side_id()).w, 400.0), g.frame_words())
+        }
+        "look-kept" => {
+            p.check("look_is_there_on_the_next_launch", "scene", g.app.custom.name == "Compact" && near_to(g.box_of(side_id()).w, 280.0), g.frame_words())
+        }
+        "look-create" => {
+            let made = g.preference_page(pipes, "appearance") && g.seek_row(pipes, "appearance", "customLook") && g.seek_row(pipes, "customLook", "lookFile")
+            p.check("first_file_is_created", "native", made && g.app.custom.here && g.app.custom.fault is .None, g.fault_now())
+        }
+        "look-cards" => {
+            g.card_scene(pipes, "cards")
+            let _ = g.settle(pipes, WAIT_MS)
+            let active = g.app.custom.applied && g.app.look.on_chip == 0xFFFFFF
+            let both = if g.app.thread_at(g.app.open) is .Some(i) {
+                let rows = g.app.threads[i].rows
+                rows.len() >= 2 && rows[rows.len()-2].poll is .Some(_) && rows[rows.len()-1].event is .Some(_)
+            } else { false }
+            p.check("poll_and_event_with_white_filter_text", "scene", active && both && !g.app.menu.up(), g.fault_now())
+            p.look_over(g, "cards")
+        }
+        "look-lint" => {
+            // One example at a time: contrast, overlaps and cut-off words in the states a person sees most.
+            p.check("example_is_worn", "native", g.app.custom.here && g.app.custom.fault is .None, g.fault_now())
+            p.look_over(g, "inbox")
+            Native.probe_type("ok")
+            let _ = g.settle(pipes, WAIT_MS)
+            p.look_over(g, "writing")
+            g.app.act(.Open(2))
+            let _ = g.settle(pipes, WAIT_MS)
+            p.look_over(g, "group")
+            g.app.act(.FindAnywhere)
+            let _ = g.settle(pipes, WAIT_MS)
+            g.w.input(mut g.app, ui.Input.Commit { text: "café aurora" })
+            let _ = g.settle(pipes, WAIT_MS)
+            p.look_over(g, "search")
+            g.app.act(.Escape)
+            for name in ["settings", "appearance", "customLook"] { g.app.act(action(name)) }
+            g.dirty = true
+            let _ = g.settle(pipes, WAIT_MS)
+            p.look_over(g, "settings")
+        }
+        _ => live_look(mut p, mut g, pipes)
+    }
+}
+
+priv fn live_look(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, std.sys.Fs, std.os.Libc } {
+    let words = "Uma ideia pela metade"
+    Native.focus_composer(g.app.open)
+    Native.probe_type(words)
+    let _ = g.settle(pipes, WAIT_MS)
+    let first = g.frame_words()
+    let row = g.box_of(row_id(1))
+    let line = Native.composer_height(g.app.open, 400.0)
+    p.check("starts_with_the_original_look", "scene", !g.app.custom.here && near_to(g.box_of(side_id()).w, 320.0) && near_to(row.h, g.app.look.row - 1.0), first)
+
+    // Only the explicit action in Settings applies the starter.
+    let opened = g.preference_page(pipes, "appearance") && g.seek_row(pipes, "appearance", "customLook")
+    let made = opened && g.seek_row(pipes, "customLook", "lookFile")
+    let _ = g.wait(pipes, 3000, { s => s.custom.here })
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("settings_creates_the_first_file", "native", made && g.app.custom.here && g.app.custom.fault is .None, g.app.menu.name)
+    p.look_over(g, "custom_page")
+    g.close_panel(pipes)
+    p.check("first_file_applies_slate", "scene", g.app.custom.name == "Slate" && g.app.look.body_pt == 15.0 && g.app.look.row_gist && g.box_of(row_id(1)).h < row.h, g.frame_words())
+
+    // Density.
+    let took = g.save_look(pipes, compact_look(), "Compact")
+    let (side, head, small) = (g.box_of(side_id()), g.box_of(header_id()), g.box_of(row_id(1)))
+    p.check("saving_changes_the_window_at_once", "native", took && near_to(side.w, 260.0) && near_to(head.h, 44.0) && near_to(small.h, 35.0) && near_to(head.x, 260.0), g.frame_words())
+    p.check("message_text_changes_in_the_composer_too", "native", Native.composer_height(g.app.open, 400.0) != line, "${Native.composer_height(g.app.open, 400.0)} from $line")
+    p.check("writing_survives_a_new_look", "native", composer_text(g.app.open) == words && Native.composer_focused() == 1, composer_text(g.app.open))
+    let before = g.app.open
+    let hit = g.click(row_id(3))
+    let _ = g.settle(pipes, WAIT_MS)
+    let want = g.app.chats[g.app.order()[3]].id
+    p.check("rows_open_the_chat_under_the_pointer", "scene", hit && g.app.open == want && want != before, "${g.app.open}")
+    let at = g.box_of(row_id(5))
+    let press = ui.InputEvent { x: at.x + 40.0, y: at.y + at.h / 2.0, rect: g.box_of(side_id()), mods: ui.Mods {}, kind: .Down { button: .Right, clicks: 1 }, time_ns: std.perf.now_ns() }
+    if g.app.on_list(press) is .Send(msg) { g.app.act(msg) }
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("right_click_names_the_same_row", "scene", g.app.menu.name == "row" && g.app.menu.chat == g.app.chats[g.app.order()[5]].id, "${g.app.menu.name} ${g.app.menu.chat}")
+    g.app.act(action("close"))
+    g.go(pipes, before)
+    p.look_over(g, "compact")
+
+    g.app.act(.FindHere)
+    let _ = g.settle(pipes, WAIT_MS)
+    let days = g.click(days_button_id())
+    let _ = g.settle(pipes, WAIT_MS)
+    // The second week always has seven days in the current month.
+    let edge = side.x
+    let fit = days && g.app.find.day.open
+    for k in 0..7 {
+        let day = g.box_of(calendar_id().index(1).index(k).child("day"))
+        fit = fit && day.w > 0.0 && day.x >= edge - 0.5 && day.x + day.w <= side.x + side.w
+        edge = day.x + day.w
+    }
+    p.check("seven_days_fit_the_narrowest_list", "scene", fit, "$edge of ${said(side)}")
+    g.app.act(.Escape)
+    g.app.act(.Escape)
+    let _ = g.settle(pipes, WAIT_MS)
+
+    // Mistakes.
+    let good = g.frame_words()
+    let broke = g.save_look(pipes, "{ \"name\": \"Compact\", \"layout\": { \"sidebar_width\": 300, } }", "")
+    p.check("broken_json_keeps_the_last_good_look", "native", broke && g.frame_words() == good, g.fault_now())
+    p.check("reload_error_keeps_the_applied_look", "state", g.app.custom.applied, g.app.look_in_use())
+    for bad in ["{\"layout\":{\"sidebar_width\":99999}}", "{\"layout\":{\"sidebar\":300}}", "{\"text\":{\"message_font\":\"No Such Font 9\"}}", "{\"light\":{\"text\":\"#FFFFFF\"},\"dark\":{\"text\":\"#000000\"}}"] {
+        g.app.custom.fault = .None
+        let refused = g.save_look(pipes, bad, "")
+        p.check("bad_value_keeps_the_last_good_look", "native", refused && g.frame_words() == good, g.fault_now())
+    }
+    let page = g.preference_page(pipes, "appearance") && g.seek_row(pipes, "appearance", "customLook")
+    p.check("settings_says_what_is_wrong", "scene", page && g.box_of(page_id("customLook").child("fault")).h > 30.0, g.fault_now())
+    p.look_over(g, "fault")
+    g.close_panel(pipes)
+
+    // The list on the other side, a narrow conversation and other fonts.
+    let turned = g.save_look(pipes, right_look(), "Right")
+    side = g.box_of(side_id())
+    head = g.box_of(header_id())
+    let wide = g.app.side_w()
+    p.check("list_moves_to_the_right", "scene", turned && near_to(side.x + side.w, g.app.w) && near_to(side.w, wide) && near_to(head.x, 0.0) && near_to(head.w, g.app.w - wide) && near_to(head.h, 64.0), g.frame_words())
+    if g.w.surface(COMPOSER_SLOT) is .Some(slot) {
+        p.check("composer_follows_the_conversation", "native", slot.rect.x > 0.0 && slot.rect.x + slot.rect.w < head.w && Native.composer_height(g.app.open, 400.0) >= 28.0, said(slot.rect))
+    } else { p.check("composer_follows_the_conversation", "native", false, "no composer") }
+    p.check("writing_survives_a_new_font", "native", composer_text(g.app.open) == words, composer_text(g.app.open))
+    for name in ["nav", "list"] {
+        let r = g.menu_box(pipes, name)
+        p.check("${name}_menu_opens_over_the_list", "scene", r.w > 0.0 && r.x >= side.x - 1.0 && r.x + r.w <= g.app.w && r.y >= 0.0 && r.y + r.h <= g.app.h, said(r))
+    }
+    for name in ["chat", "attach", "emoji"] {
+        let r = g.menu_box(pipes, name)
+        p.check("${name}_menu_opens_over_the_conversation", "scene", r.w > 0.0 && r.x >= 0.0 && r.x + r.w <= head.w + 1.0 && r.y >= 0.0 && r.y + r.h <= g.app.h, said(r))
+    }
+    g.app.act(.Menu { name: "chat", chat: g.app.open, id: 0 })
+    g.app.act(action("muteMenu"))
+    g.dirty = true
+    let _ = g.settle(pipes, WAIT_MS)
+    let sub = g.box_of(ui.key("root").child("pop").child("menu"))
+    p.check("chat_submenu_stays_over_the_conversation", "scene", g.app.menu.submenu() && sub.w > 0.0 && sub.x >= 0.0 && sub.x + sub.w <= head.w, said(sub))
+    g.app.act(action("close"))
+    let _ = g.settle(pipes, WAIT_MS)
+    p.look_over(g, "right")
+    g.app.act(.FindAnywhere)
+    let _ = g.settle(pipes, WAIT_MS)
+    let finder = g.box_of(ui.key("root").child("cols").child("finder"))
+    p.check("search_takes_the_place_of_the_list", "scene", near_to(finder.x, side.x) && near_to(finder.w, side.w), said(finder))
+    g.app.act(.Escape)
+    let _ = g.settle(pipes, WAIT_MS)
+
+    g.empty_composer(pipes)
+    let _ = p.ask(WireRequest { op: "incoming", chat: 6, sender: "Nora", body: "Which side?" })
+    let came = g.wait(pipes, WAIT_MS, { s => s.notices.shown == 1 })
+    let _ = g.settle(pipes, WAIT_MS)
+    let banner = g.box_of(notice_id(6))
+    p.check("banner_tracks_the_conversation", "scene", came && banner.w > 0.0 && banner.y >= head.h && near_to(banner.x + banner.w, head.w - 16.0), said(banner))
+    let _ = g.click(notice_id(6).child("close"))
+    let bar = reply_id().child("composer")
+    let hit_mic = g.click(bar.child("mic"))
+    let _ = g.settle(pipes, WAIT_MS)
+    let trash = g.box_of(bar.child("trash"))
+    let recorder = g.box_of(bar.child("recording"))
+    p.check("recorder_follows_the_message_margin", "scene", hit_mic && near_to(trash.x, g.app.margin()) && recorder.w > 0.0 && recorder.x + recorder.w <= head.w, said(trash))
+    let _ = g.click(bar.child("trash"))
+    let _ = g.settle(pipes, WAIT_MS)
+
+    // Nothing is drawn or read again while the file stays the same.
+    g.run_for(pipes, 300)
+    let drawn = g.frames
+    g.run_for(pipes, 900)
+    p.check("an_unchanged_file_draws_nothing", "state", g.frames == drawn, "${g.frames - drawn} frames")
+
+    // Back again, by mouse.
+    let reset = g.preference_page(pipes, "appearance") && g.seek_row(pipes, "appearance", "customLook") && g.seek_row(pipes, "customLook", "lookReset")
+    let _ = g.settle(pipes, WAIT_MS)
+    p.check("reset_puts_the_file_aside", "native", reset && !g.app.custom.here && !g.app.custom.applied && g.app.custom.kept > 0, "${g.app.custom.kept}")
+    g.close_panel(pipes)
+    side = g.box_of(side_id())
+    p.check("reset_brings_the_original_look_back", "scene", near_to(side.x, 0.0) && near_to(side.w, 320.0) && near_to(g.box_of(header_id()).h, 56.0) && near_to(g.box_of(row_id(1)).h, row.h) && !g.app.look.own_body, g.frame_words())
+}

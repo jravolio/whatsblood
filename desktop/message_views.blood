@@ -173,7 +173,7 @@ pub fn Fio.quote_of(s: Fio, m: WireMessage) -> Quote {
     Quote { who: if m.mine { s.label(.You) } else { m.sender.clone() }, text, symbol, ink: quote_ink(s.look, m.sender, m.mine, false), source: m.id }
 }
 
-priv fn quote_name(l: Look) -> ui.Font { typed(l.body_pt - 1.0, l.body_line, ui.FACE_SEMIBOLD) }
+priv fn quote_name(l: Look) -> ui.Font { l.prose(l.body_pt - 1.0, l.body_line, ui.FACE_SEMIBOLD) }
 
 /// `text` on at most `most` lines no wider than `room`, broken at spaces. The last ends in an
 /// ellipsis when there is more.

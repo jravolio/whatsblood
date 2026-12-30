@@ -2,11 +2,17 @@
 # Nothing else under sdk/, examples/ or docs/ ships. Add a line to include a file.
 cli/README.md
 docs/AGENT.md
+docs/CUSTOMIZATION.md
 docs/PLUGINS.md
 examples/plugins/away-note/main.py
 examples/plugins/away-note/plugin.json
 examples/plugins/catch-up/main.py
 examples/plugins/catch-up/plugin.json
+examples/themes/compact-inbox.json
+examples/themes/night-harbor.json
+examples/themes/original.json
+examples/themes/reading-room.json
+examples/themes/slate.json
 sdk/host.py
 sdk/manifest.py
 sdk/python/wblood_plugin.py

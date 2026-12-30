@@ -94,6 +94,7 @@ test: check system processes bundle
 	$(PYTHON) qa/desktop.py verify
 	$(PYTHON) qa/coexist.py
 	$(PYTHON) qa/preferences.py
+	$(PYTHON) qa/customization.py
 	$(PYTHON) qa/thumbnails.py
 	$(PYTHON) qa/recorded.py
 	$(PYTHON) qa/pictures.py

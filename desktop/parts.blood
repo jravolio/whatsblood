@@ -22,7 +22,18 @@ pub fn loose(pt: f32, face: u8) -> ui.Font { ui.Font.sized(pt, face) }
 pub fn small(face: u8) -> ui.Font { typed(11.5, 16.0, face) }
 pub fn plain(face: u8) -> ui.Font { typed(13.0, 18.0, face) }
 
-pub fn body_font(l: Look) -> ui.Font { typed(l.body_pt, l.body_line, ui.FACE_REGULAR) }
+/// Where the fonts of a person's own look are registered: four weights for the window, then four for
+/// messages. A weight is its place in the system's own list.
+pub const OWN_FACE: u8 = ui.FACE_USER
+pub const OWN_BODY: u8 = ui.FACE_USER + 4
+
+/// Titles, names and previews. Settings and menus stay in the system font.
+pub fn Look.type(l: Look, pt: f32, line: f32, face: u8) -> ui.Font { typed(pt, line, if l.own_face { OWN_FACE + face } else { face }) }
+
+/// Words someone wrote.
+pub fn Look.prose(l: Look, pt: f32, line: f32, face: u8) -> ui.Font { typed(pt, line, if l.own_body { OWN_BODY + face } else { face }) }
+
+pub fn body_font(l: Look) -> ui.Font { l.prose(l.body_pt, l.body_line, ui.FACE_REGULAR) }
 
 pub fn say(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, rgb: u32) {
     let st = v.style(ui.Style { font, color: paint(rgb) })
@@ -158,6 +169,24 @@ pub fn count_badge(mut v: ui.View<Msg>, l: Look, key: str, n: u64) {
 
 pub const TAIL: f32 = 7.0
 priv const TAIL_H: f32 = 12.0
+
+/// The hairline of shadow that sets white paper off a pale wall. The dark one needs none.
+pub fn lift(l: Look) -> ui.Style { if l.dark { ui.Style {} } else { ui.Style { shadow_blur: 1.5, shadow_dy: 0.5, shadow_alpha: 0.12 } } }
+
+@derive(Copy)
+pub struct Bubble { bg: u32, mine: bool, pointed: bool }
+
+pub fn Bubble.style(b: Bubble, l: Look) -> ui.Style {
+    let far = l.round
+    let hook = if b.pointed { 0.0 } else { far }
+    let radii = if b.mine { ui.CornerRadii.new(far, far, hook, far) } else { ui.CornerRadii.new(far, far, far, hook) }
+    ui.Style { bg: paint(b.bg), radii: .Some(radii), ..lift(l) }
+}
+
+/// The tail, or the room it would take, so a run keeps one edge.
+pub fn Bubble.hang(b: Bubble, mut v: ui.View<Msg>) {
+    if b.pointed { tail(mut v, b.bg, b.mine) } else { v.spacer("tail", .Fixed { pt: TAIL }, .Fixed { pt: 1.0 }) }
+}
 
 priv fn tail_at(x: f32, y: f32, mine: bool) -> ui.canvas.Pt { ui.canvas.Pt.new(if mine { x } else { TAIL - x }, y) }
 

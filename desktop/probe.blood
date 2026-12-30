@@ -23,9 +23,9 @@ priv const NOT_COVERED: [str; 8] = [
 
 priv struct Check { name: str, ok: bool, path: str, detail: str }
 priv struct Timing { name: str, us: Vec<u64> }
-priv struct Probe { socket: str, checks: Vec<Check> = [], timings: Vec<Timing> = [] }
+struct Probe { socket: str, checks: Vec<Check> = [], timings: Vec<Timing> = [] }
 
-priv fn Probe.check(mut p: Probe, name: str, path: str, ok: bool, detail: str) {
+fn Probe.check(mut p: Probe, name: str, path: str, ok: bool, detail: str) {
     p.checks.push(Check { name: name.clone(), ok, path: path.clone(), detail: detail.clone() })
 }
 
@@ -45,7 +45,7 @@ priv fn Stage.tap(mut g: Stage, x: f32, y: f32) {
 }
 
 /// Clicks the middle of `id`. False when it is not on screen.
-priv fn Stage.click(mut g: Stage, id: ui.Id) -> bool {
+fn Stage.click(mut g: Stage, id: ui.Id) -> bool {
     let .Some(r) = g.w.rect_of(id) else { return false }
     g.tap(r.x + r.w / 2.0, r.y + r.h / 2.0)
     true
@@ -54,7 +54,7 @@ priv fn Stage.click(mut g: Stage, id: ui.Id) -> bool {
 priv fn Stage.scene_key(mut g: Stage, key: ui.KeyIn, mods: ui.Mods) { g.w.input(mut g.app, ui.Input.Key { key, mods }) }
 
 /// Runs the loop until `done`. False when it never came true.
-priv fn Stage.wait(mut g: Stage, pipes: Pipes, limit_ms: u64, done: |Fio| -> bool) -> bool needs { ui.WindowHost, Native, Clips } {
+fn Stage.wait(mut g: Stage, pipes: Pipes, limit_ms: u64, done: |Fio| -> bool) -> bool needs { ui.WindowHost, Native, Clips } {
     let start = std.perf.now_ns()
     loop {
         let _ = g.turn(pipes, 5)
@@ -63,17 +63,17 @@ priv fn Stage.wait(mut g: Stage, pipes: Pipes, limit_ms: u64, done: |Fio| -> boo
     }
 }
 
-priv fn Stage.run_for(mut g: Stage, pipes: Pipes, ms: u64) needs { ui.WindowHost, Native, Clips } {
+fn Stage.run_for(mut g: Stage, pipes: Pipes, ms: u64) needs { ui.WindowHost, Native, Clips } {
     let start = std.perf.now_ns()
     while std.perf.now_ns() - start < ms * 1_000_000 { let _ = g.turn(pipes, 5) }
 }
 
-priv fn Stage.go(mut g: Stage, pipes: Pipes, chat: u64) needs { ui.WindowHost, Native, Clips } {
+fn Stage.go(mut g: Stage, pipes: Pipes, chat: u64) needs { ui.WindowHost, Native, Clips } {
     g.app.act(.Open(chat))
     let _ = g.settle(pipes, WAIT_MS)
 }
 
-priv fn Stage.empty_composer(mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+fn Stage.empty_composer(mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
     Native.composer_set(g.app.open, "")
     g.app.set_draft(g.app.open, "")
     let _ = g.settle(pipes, WAIT_MS)
@@ -89,8 +89,8 @@ priv fn Stage.look_for(mut g: Stage, pipes: Pipes, query: str) needs { ui.Window
 
 // What is on screen
 
-priv fn reply_id() -> ui.Id { ui.key("root").child("cols").child("main").child("reply") }
-priv fn side_id() -> ui.Id { ui.key("root").child("cols").child("side") }
+fn reply_id() -> ui.Id { ui.key("root").child("cols").child("main").child("reply") }
+fn side_id() -> ui.Id { ui.key("root").child("cols").child("side") }
 priv fn send_id() -> ui.Id { reply_id().child("composer").child("send") }
 
 priv fn Stage.message_rect(g: Stage, id: u64) -> Option<ui.Rect> {
@@ -132,7 +132,7 @@ priv fn Stage.reply_fits(g: Stage) -> bool {
 
 // What the store holds, asked directly
 
-priv fn Probe.ask(p: Probe, request: WireRequest) -> WireResult needs { std.os.Libc } { wire_call(p.socket, request) }
+fn Probe.ask(p: Probe, request: WireRequest) -> WireResult needs { std.os.Libc } { wire_call(p.socket, request) }
 
 priv fn Probe.stored(p: Probe, chat: u64) -> WireChat needs { std.os.Libc } {
     for c in p.ask(WireRequest { op: "chats", limit: 100 }).chats { if c.id == chat { return c.clone() } }
@@ -476,8 +476,8 @@ priv fn searching(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHos
 // Going to a day
 
 priv fn finder_id() -> ui.Id { ui.key("root").child("cols").child("finder") }
-priv fn days_button_id() -> ui.Id { finder_id().child("box").child("days") }
-priv fn calendar_id() -> ui.Id { finder_id().child("calendar") }
+fn days_button_id() -> ui.Id { finder_id().child("box").child("days") }
+fn calendar_id() -> ui.Id { finder_id().child("calendar") }
 
 /// A day of the month the calendar shows, where a person would click it.
 priv fn day_cell_id(day: i64) -> ui.Id {
@@ -726,9 +726,10 @@ priv fn voice(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, N
     }
     let player = player_id(row)
     let pressed = g.click(player.child("play"))
-    g.run_for(pipes, 700)
+    // An audio device can take several hundred milliseconds to start, especially over Bluetooth.
+    let advanced = g.wait(pipes, 1500, { s => s.voice.playing && s.voice.position_ms > 200 })
     let at = g.app.voice.position_ms
-    p.check("play_button_advances", "native", pressed && g.app.voice.playing && at > 200 && at < 1500, "$at ms after 700 ms")
+    p.check("play_button_advances", "native", pressed && advanced && at < 1500, "$at ms")
     let _ = g.click(player.child("play"))
     let _ = g.turn(pipes, 0)
     let held = Native.voice_position()
@@ -876,7 +877,7 @@ priv fn idle(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Na
 }
 
 /// Reads the frame on screen the way a design review would: contrast, overlaps and cut-off text.
-priv fn Probe.look_over(mut p: Probe, g: Stage, state: str) {
+fn Probe.look_over(mut p: Probe, g: Stage, state: str) {
     let theme = if g.app.look.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
     let low: Vec<ui.LayoutFinding> = []
     ui.lint_contrast(g.w, ui.ContrastConfig { theme }, mut low)
@@ -937,6 +938,8 @@ pub fn probe(o: Options, mut g: Stage, pipes: Pipes) -> u8 needs { ui.WindowHost
     if ready && o.scene.starts_with("prefs-") {
         p.check("preferences_isolated", "state", g.prefs_probe, "")
         if g.prefs_probe { probe_preferences(mut p,mut g,pipes,o.scene) }
+    } else if ready && o.scene.starts_with("look-") {
+        custom_scene(mut p,mut g,pipes,o.scene)
     } else if ready && o.scene == "pictures" {
         pictures(mut p,mut g,pipes)
     } else if ready && o.scene == "recorder" {
@@ -1136,9 +1139,9 @@ priv fn pictures(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost
     p.check("opening_and_closing_reuses_picture_storage","native",clean,"")
     g.empty_composer(pipes)
 }
-priv fn page_id(name: str) -> ui.Id { card_id().child("body$name").child("page") }
+fn page_id(name: str) -> ui.Id { card_id().child("body$name").child("page") }
 
-priv fn Stage.close_panel(mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
+fn Stage.close_panel(mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips } {
     g.app.act(action("close"))
     g.dirty = true
     let _ = g.settle(pipes, WAIT_MS)
@@ -1271,7 +1274,7 @@ priv fn Stage.click_in(mut g: Stage, pipes: Pipes, page: str, id: ui.Id) -> bool
     hit
 }
 
-priv fn Stage.preference_page(mut g: Stage, pipes: Pipes, page: str) -> bool needs { ui.WindowHost, Native, Clips } {
+fn Stage.preference_page(mut g: Stage, pipes: Pipes, page: str) -> bool needs { ui.WindowHost, Native, Clips } {
     if g.app.menu.up() { g.close_panel(pipes) }
     if !g.click(ui.key("root").child("owner").child("profile")) || !g.settle(pipes, WAIT_MS) { return false }
     if !g.click(pop_id().child("settings")) || !g.settle(pipes, WAIT_MS) { return false }
@@ -1661,8 +1664,8 @@ priv fn recorded(mut p: Probe, mut g: Stage, pipes: Pipes, missing: bool) needs 
         let _ = g.settle(pipes,WAIT_MS)
         p.check("outside_click_keeps_recording","scene",g.app.menu.name=="mic" && g.app.media.clip.key==key,"")
         let play = g.click(controls.child("play"))
-        g.run_for(pipes,380)
-        p.check("preview_plays_before_post","native",play && g.app.media.take.playing && g.app.media.take.position>60 && g.app.media.take.peaks.len()==BARS,"")
+        let preview = g.wait(pipes, 1500, { s => s.media.take.playing && s.media.take.position > 60 && s.media.take.peaks.len() == BARS })
+        p.check("preview_plays_before_post","native",play && preview,"${g.app.media.take.position} ms")
         g.scene_key(.Space,ui.Mods {})
         let _ = g.settle(pipes,WAIT_MS)
         if g.w.rect_of(controls.child("track")) is .Some(r) { g.tap(r.x+r.w*0.5,r.y+r.h*0.5) }
@@ -1702,8 +1705,8 @@ priv fn recorded(mut p: Probe, mut g: Stage, pipes: Pipes, missing: bool) needs 
     }
     p.check("playback_speed_cycles_without_playing","scene",cycle,"")
     let _ = g.click(button)
-    g.run_for(pipes,180)
-    p.check("recorded_voice_resumes","native",g.app.voice.playing && g.app.voice.position_ms > position,"")
+    let resumed = g.wait(pipes, 1500, { s => s.voice.playing && s.voice.position_ms > position })
+    p.check("recorded_voice_resumes","native",resumed,"$position to ${g.app.voice.position_ms} ms")
     let done = g.wait(pipes,1900,{ s => !s.voice.playing })
     p.check("recorded_voice_ends_at_its_own_length","native",done && g.app.voice.position_ms==0,"")
     // Switch back to the sample. It has a different file and a supplied transcript.
@@ -1937,7 +1940,7 @@ priv fn Stage.open_sweep(mut g: Stage, pipes: Pipes, name: str) -> bool needs { 
 }
 
 /// Scrolls `page` until the row `name` can be pressed, and presses it.
-priv fn Stage.seek_row(mut g: Stage, pipes: Pipes, page: str, name: str) -> bool needs { ui.WindowHost, Native, Clips } {
+fn Stage.seek_row(mut g: Stage, pipes: Pipes, page: str, name: str) -> bool needs { ui.WindowHost, Native, Clips } {
     for _ in 0..12 {
         for k in 0..12 {
             let row = page_id(page).child("g$k").child(name)

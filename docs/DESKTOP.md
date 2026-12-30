@@ -1,6 +1,6 @@
 # Desktop
 
-The window always has two panes. The 320-point list on the left also hosts search. The conversation, optional agent suggestion and composer share the right pane. The profile button floats over the bottom of the list and opens navigation above it. The default uses 69-point rows, 48-point portraits, 13-point message text and an original repeating pattern. Plain, Compact and Larger Text use the same structure and actions.
+The window always has two panes. By default the 320-point chat list and search are on the left. The conversation, optional agent suggestion and composer share the other pane. The profile button floats over the bottom of the list and opens navigation above it. The default uses 69-point rows, 48-point portraits, 13-point message text and an original repeating pattern. Plain, Compact and Larger Text use the same structure and actions. A [custom look](CUSTOMIZATION.md) can move the list to the right, change its width and adjust the type, colors and spacing.
 
 The visual reference is WhatsApp for Mac in Brazilian Portuguese. WhatsBlood uses generated fictional portraits, macOS symbols and its own drawings. The ticks on outgoing bubbles are illustrative. No delivery acknowledgement, online status or remote call is available. The window uses the system appearance and language on first launch. A saved choice wins on subsequent launches. Environment overrides last for the current launch.
 
@@ -20,7 +20,8 @@ The visual reference is WhatsApp for Mac in Brazilian Portuguese. WhatsBlood use
 | [recording.blood](../desktop/recording.blood), [paste.blood](../desktop/paste.blood) | Gesture state, review, resuming a recording and accepting one user-initiated paste or drop |
 | [thumbs.blood](../desktop/thumbs.blood), [thumb_queue.h](../desktop/thumb_queue.h) | Visible attachment requests, cache lifetime and background decoder queue |
 | [storage.blood](../desktop/storage.blood), [storage.m](../desktop/storage.m) | Read-only storage views, metadata scan and joining visible messages to private files |
-| [settings_io.c](../desktop/settings_io.c) | Locked preference updates and safe file replacement |
+| [settings_io.c](../desktop/settings_io.c) | Locked preference updates, theme file creation and numbered backups |
+| [custom_look.blood](../desktop/custom_look.blood), [first_look.blood](../desktop/first_look.blood) | Validates both appearances, applies the layout and provides the optional [Slate starter](../examples/themes/slate.json) |
 | [cards.blood](../desktop/cards.blood) | Forms, bubbles and detail sheets for polls and events |
 | [calendar.blood](../desktop/calendar.blood) | Going to a day from a search of one chat: the calendar, its keys and what each answer means |
 | [look.blood](../desktop/look.blood), [labels.blood](../desktop/labels.blood) | Colors, density, localized labels, accessible names and error messages |

@@ -556,6 +556,12 @@ pub fn Fio.card_text(s: Fio, m: WireMessage) -> str {
 
 // In the conversation
 
+fn Fio.card_action_ink(s: Fio, mine: bool) -> u32 {
+    if !mine { return s.look.accent }
+    // Built-in themes keep their original green. A file can set filter text to white.
+    if s.custom.applied { s.look.on_mine } else { s.look.on_chip }
+}
+
 /// A card in its bubble: what it is, its words, the answer so far and the way in. The time takes
 /// `stamp_w`, and a quote above it is already `least` wide.
 pub fn card_words(s: Fio, mut v: ui.View<Msg>, m: WireMessage, least: f32, stamp_w: f32) {
@@ -591,7 +597,7 @@ pub fn card_words(s: Fio, mut v: ui.View<Msg>, m: WireMessage, least: f32, stamp
         }
         let edge = v.style(ui.Style { bg: wash(l.ink, 0.1) })
         v.col("edge", ui.Box { pad: ui.Insets { top: 4.0 } }) { mut v => v.rect("r", ui.Box { h: .Fixed { pt: 1.0 }, style: edge }) }
-        let ink = if m.mine { l.on_chip } else { l.accent }
+        let ink = s.card_action_ink(m.mine)
         let st = v.style(ui.Style { hover_bg: wash(l.ink, 0.06), pressed_bg: wash(l.ink, 0.12), radius: 6.0 })
         let open = if poll { s.tr("Ver enquete", "View poll") } else { s.tr("Ver evento", "View event") }
         v.row("open", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }) { mut v => say(mut v, "t", open, plain(ui.FACE_SEMIBOLD), ink) }

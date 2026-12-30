@@ -42,6 +42,7 @@ priv fn Fio.options_for(s: Fio) -> Vec<Choice> {
         ]
         "appearance" => [
             item("chatTheme", s.tr("Tema padrão das conversas", "Default chat theme"), "paintbrush")
+            item("customLook", s.tr("Visual personalizado", "Custom look"), "slider.horizontal.3")
             Choice { group:true, ..item("animations",s.tr("Animações","Animations"),"play.circle") }
         ]
         "animations" => [
@@ -99,6 +100,7 @@ pub fn panel_page(s: Fio, mut v: ui.View<Msg>) {
     if s.menu.sweeping() { sweep_page(s, mut v); return }
     if storage_view(s, s.storage, mut v) { return }
     if s.menu.styling() { style_page(s, mut v); return }
+    if s.menu.name == "customLook" { custom_page(s, mut v); return }
     if s.menu.collection() { collection_page(s, mut v); return }
     if s.menu.name == "editMessage" { edit_message(s, mut v); return }
     if s.menu.name == "notifications" { notice_page(s, s.prefs.alerts, mut v); return }
