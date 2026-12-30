@@ -1,5 +1,5 @@
 /// What people do to single messages: react, edit, pin, reply. Shares its helpers with `manage_tests.blood`.
-namespace fiod
+namespace engine
 
 /// The app's answer to `line`, naming this archive, at `now`.
 fn own_at(s: Store, line: str, now: u64) -> str needs { SqliteSys, std.sys.Stdio } {
@@ -18,7 +18,7 @@ fn events(s: Store) -> u64 needs { SqliteSys, std.sys.Stdio } fails { std.json.B
 
 test "a reaction is one emoji, and nothing that could say something" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -34,7 +34,7 @@ test "a reaction is one emoji, and nothing that could say something" {
 
 test "a reaction shows on its message everywhere and moves nothing else" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -67,7 +67,7 @@ test "a reaction shows on its message everywhere and moves nothing else" {
 
 test "an edit replaces the words everywhere for fifteen minutes" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -75,23 +75,23 @@ test "an edit replaces the words everywhere for fifteen minutes" {
         assert ask(s, .Agent, propose) == r#"{"ok":true,"id":1}"#
         assert ask(s, .App, r#"{"op":"approve","id":1,"revision":1}"#) == r#"{"ok":true,"id":8,"revision":2}"#
         assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":2,"agent":"Research","body":"next"}"#) == r#"{"ok":true,"id":2}"#
-        let edit = r#"{"op":"manage","action":"edit","chat":1,"revision":2,"id":8,"body":"marigold plan www.fio.example"}"#
-        assert own_at(s, edit.replace("marigold plan www.fio.example", " "), 5000) == refused("bad_body")
+        let edit = r#"{"op":"manage","action":"edit","chat":1,"revision":2,"id":8,"body":"marigold plan www.wblood.example"}"#
+        assert own_at(s, edit.replace("marigold plan www.wblood.example", " "), 5000) == refused("bad_body")
         assert own_at(s, edit.replace("\"revision\":2", "\"revision\":1"), 5000) == refused("stale")
         assert own_at(s, edit, 5901) == refused("edit_expired")
-        assert own_at(s, edit.replace("marigold plan www.fio.example", "quicksilver plan"), 5000) == at(2)
+        assert own_at(s, edit.replace("marigold plan www.wblood.example", "quicksilver plan"), 5000) == at(2)
         assert events(s)? == 3
         assert own_at(s, edit, 5900) == at(3)
         let (event, _) = last_event(s)?
         assert event == "1 read 4503599627370497 3"
         for surface in [Surface.App, Surface.Agent] {
-            assert row(s, surface, 1, 8).contains(r#""body":"marigold plan www.fio.example","kind":"text","ts":5000,"mine":true"#)
+            assert row(s, surface, 1, 8).contains(r#""body":"marigold plan www.wblood.example","kind":"text","ts":5000,"mine":true"#)
             assert row(s, surface, 1, 8).contains(r#""edited_at":5900"#)
             assert ask(s, surface, r#"{"op":"search","query":"quicksilver"}"#) == EMPTY
             assert ids(ask(s, surface, r#"{"op":"search","query":"marigold"}"#), "messages")? == [8]
         }
         assert ids(ask(s, .App, r#"{"op":"media","chat":1}"#), "messages")? == [8, 6]
-        assert ask(s, .App, r#"{"op":"chats"}"#).contains(r#""preview":"marigold plan www.fio.example""#)
+        assert ask(s, .App, r#"{"op":"chats"}"#).contains(r#""preview":"marigold plan www.wblood.example""#)
         assert ask(s, .App, r#"{"op":"approve","id":2,"revision":3}"#) == refused("stale")
         // The old words are not left behind in the proposal they came from.
         assert ask(s, .Agent, r#"{"op":"proposal","agent":"Research","key":"k"}"#) == r#"{"ok":true,"id":1,"chat":1,"agent":"Research","body":"","revision":1,"state":"accepted"}"#
@@ -102,7 +102,7 @@ test "an edit replaces the words everywhere for fifteen minutes" {
 
 test "only the user's own plain text can be edited" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -120,7 +120,7 @@ test "only the user's own plain text can be edited" {
 
 test "pins run out, stop at three and list newest first" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -160,7 +160,7 @@ test "pins run out, stop at three and list newest first" {
 
 test "a reply quotes what its original says now, and nothing once it is gone" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -207,7 +207,7 @@ test "a reply quotes what its original says now, and nothing once it is gone" {
 
 test "a quote is one short line that ends on a whole character" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -230,7 +230,7 @@ test "a quote is one short line that ends on a whole character" {
 
 test "a hidden or blocked chat keeps its messages' marks to itself" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -270,7 +270,7 @@ test "a hidden or blocked chat keeps its messages' marks to itself" {
 
 test "agents read the lists, and learn of a file but never its name for the app" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -298,7 +298,7 @@ test "agents read the lists, and learn of a file but never its name for the app"
 
 test "a new name is the chat's name everywhere" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -323,7 +323,7 @@ test "a new name is the chat's name everywhere" {
 
 test "a mark or edit that fails half way leaves the message as it was" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?

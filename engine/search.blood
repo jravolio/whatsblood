@@ -1,5 +1,5 @@
 /// Turns what a person typed into an FTS5 expression that can only ever mean literal words.
-namespace fiod
+namespace engine
 
 /// Whether FTS5's tokenizer could find a token in `text`. Non-ASCII text may hold none (an emoji);
 /// FTS5 drops such a phrase from an implicit AND, so it needs no table of its own here.
@@ -51,7 +51,7 @@ pub fn fts_expression(query: str) -> std.bytes.Bytes {
 
 /// The plain ASCII letter under each accented Latin one, `.` where there is none: U+00C0 to U+024F,
 /// then U+1E00 to U+1EFF. Canonical decompositions, plus the barred and dotless letters that have
-/// none. `tests/test_fiod.py` checks every entry against Python's Unicode data.
+/// none. `tests/test_engine.py` checks every entry against Python's Unicode data.
 const LATIN: str = "aaaaaa.ceeeeiiii.nooooo.ouuuuy..aaaaaa.ceeeeiiii.nooooo.ouuuuy.yaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiii..jjkk.llllll..llnnnnnn...oooooo..rrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzz.................................oo.............uu............................aaiioouuuuuuuuuu.aaaa....ggkkoooo..j...gg..nnaa....aaaaeeeeiiiioooorrrruuuusstt..hh......aaeeooooooooyy............................"
 const LATIN_ADDITIONAL: str = "aabbbbbbccddddddddddeeeeeeeeeeffgghhhhhhhhhhiiiikkkkkkllllllllmmmmmmnnnnnnnnoooooooopppprrrrrrrrssssssssssttttttttuuuuuuuuuuvvvvwwwwwwwwwwxxxxyyzzzzzzhtwy......aaaaaaaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeiiiioooooooooooooooooooooooouuuuuuuuuuuuuuyyyyyyyy......"
 

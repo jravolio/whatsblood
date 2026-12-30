@@ -168,7 +168,7 @@ pub fn Thumbs.purge(mut t: Thumbs) {
 
 /// The attachments that need a picture now: the staged one first, then those in the rows the open
 /// chat lays out. Voice notes have none.
-pub fn Fio.wanted_thumbs(s: Fio) -> Vec<str> {
+pub fn Inbox.wanted_thumbs(s: Inbox) -> Vec<str> {
     let out: Vec<str> = []
     if s.menu.name == "file" && !s.media.clip.key.is_empty() && s.media.clip.ms == 0 { out.push(s.media.clip.key.clone()) }
     let .Some(i) = s.thread_at(s.open) else { return out }
@@ -182,7 +182,7 @@ pub fn Fio.wanted_thumbs(s: Fio) -> Vec<str> {
 }
 
 /// Whether `m` is a file rather than words or a voice note.
-pub fn Fio.shows_file(s: Fio, m: WireMessage) -> bool { !m.attachment.is_empty() && m.kind != "voice" && !m.is_card() }
+pub fn Inbox.shows_file(s: Inbox, m: WireMessage) -> bool { !m.attachment.is_empty() && m.kind != "voice" && !m.is_card() }
 
 /// What the label of a file says it is, from the mark `clips.m` put before its name.
 pub fn file_glyph(body: str) -> u64 {
@@ -201,7 +201,7 @@ pub fn file_name(body: str) -> str {
 }
 
 /// Words about a file without a picture: what it is, or that it isn't here.
-pub fn Fio.file_facts(s: Fio, body: str, t: Option<view Thumb>) -> str {
+pub fn Inbox.file_facts(s: Inbox, body: str, t: Option<view Thumb>) -> str {
     if t is .Some(row) {
         if row.state == ThumbState.Missing { return s.media_problem("missing") }
         if row.kind == THUMB_PDF && row.pages > 0 {

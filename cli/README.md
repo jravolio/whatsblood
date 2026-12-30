@@ -1,6 +1,6 @@
 # wblood
 
-`wblood` lets agents read synthetic WhatsBlood chats and propose replies without using the screen. It talks only to the engine's agent socket, `$FIO_SOCKET.agent`. It cannot send, approve or dismiss anything, or mark chats read.
+`wblood` lets agents read synthetic WhatsBlood chats and propose replies without using the screen. It talks only to the engine's agent socket, `$WBLOOD_SOCKET.agent`. It cannot send, approve or dismiss anything, or mark chats read.
 
 With Homebrew, run `wblood` and `wblood-headless` from any directory. In the examples below, replace `./wblood` with `wblood` and `./scripts/headless` with `wblood-headless`.
 
@@ -8,7 +8,7 @@ From the project root or either unpacked kit, run `./wblood --once status` for o
 
 ## Linux
 
-For a source checkout, run `./scripts/local engine cli seed` in the project root. The unpacked CLI kit is ready to run. On Linux x86_64, `./wblood --once status` works with the app closed. The launcher copies the synthetic seed once into `~/.fio-offline/fio.sqlite`. For an isolated session, set both `FIO_DATA_HOME` and `FIO_SOCKET` to private absolute paths. Use the same environment for each client. The socket path must fit in 95 UTF-8 bytes. The default is `/tmp/fio-demo-<uid>/ipc`. The CLI selects its `.agent` endpoint.
+For a source checkout, run `./scripts/local engine cli seed` in the project root. The unpacked CLI kit is ready to run. On Linux x86_64, `./wblood --once status` works with the app closed. The launcher copies the synthetic seed once into `~/.whatsblood-offline/whatsblood.sqlite`. For an isolated session, set both `WBLOOD_DATA_HOME` and `WBLOOD_SOCKET` to private absolute paths. Use the same environment for each client. The socket path must fit in 95 UTF-8 bytes. The default is `/tmp/wblood-demo-<uid>/ipc`. The CLI selects its `.agent` endpoint.
 
 `./scripts/headless` stays in the foreground. Wait for `ready`, then run `./wblood` from any number of terminals under that login. This avoids starting a launcher per request. Stop with Control-C. The supervisor can restart a failed engine up to three times in a minute. Recheck `store` and use the original proposal key after a lost reply. The launcher never replays a command.
 
@@ -22,19 +22,19 @@ Run `./scripts/local portable` from the source root for the full set of portable
 ../scripts/blood check
 ../scripts/blood lint
 ../scripts/blood test
-../scripts/blood build fio_cli.main -o ../build/fio
+../scripts/blood build wblood_cli.main -o ../build/wblood
 python3 tests/process_test.py
 python3 ../qa/test_search_dates.py
 python3 ../qa/test_voice.py
 ```
 
-`process_test.py` runs the built binary against a temporary fake engine under `/tmp`. Set `FIO_BIN` to test another binary. `CommandTest`, `FailureTest` and `WatchTest` can run at the same time: pass one name to each process. `test_search_dates.py` and `test_voice.py` run `build/fio` against the real `build/fiod` on a temporary archive. `test_voice.py` makes most of its own and also uses a copy of `build/seed.sqlite`.
+`process_test.py` runs the built binary against a temporary fake engine under `/tmp`. Set `WBLOOD_BIN` to test another binary. `CommandTest`, `FailureTest` and `WatchTest` can run at the same time: pass one name to each process. `test_search_dates.py` and `test_voice.py` run `build/wblood` against the real `build/wblood-engine` on a temporary archive. `test_voice.py` makes most of its own and also uses a copy of `build/seed.sqlite`.
 
 ## Set up
 
 The examples below use `./wblood` in the source root or the unpacked kit. Keep the Mac app or a headless session running for these commands. For a single request with no session, insert `--once` after `./wblood`. A watcher requires a running session.
 
-If you started the engine with a custom `--socket`, export that same absolute path as `FIO_SOCKET` first. The path can be at most 95 bytes.
+If you started the engine with a custom `--socket`, export that same absolute path as `WBLOOD_SOCKET` first. The path can be at most 95 bytes.
 
 ```sh
 ./wblood status
@@ -62,10 +62,10 @@ With `--all`, `has_more` is true only if the archive has more than 500 chats. Wh
 
 ```sh
 ./wblood search 'café aurora' --limit 5
-./wblood messages --chat 2 --around 81618
+./wblood messages --chat 2 --around 81262
 ```
 
-`search` matches message text, voice transcripts, and the names and captions of files, not the names of people or chats. The original sample includes message 81618 in chat 2. The second command returns that message with up to 5 on each side. Use `--limit` for up to 25 on each side.
+`search` matches message text, voice transcripts, and the names and captions of files, not the names of people or chats. The original sample includes message 81262 in chat 2. The second command returns that message with up to 5 on each side. Use `--limit` for up to 25 on each side.
 
 `--around` fails with `not_found` if the message is deleted, missing or in another chat. Search results have no `revision`, so read the chat before you draft.
 
@@ -172,7 +172,7 @@ Without `--key`, only repeat after `engine_unavailable`, which means the request
 ### Follow changes
 
 ```sh
-./wblood watch --checkpoint "$HOME/.fio-research.seq" --timeout 60
+./wblood watch --checkpoint "$HOME/.wblood-research.seq" --timeout 60
 ```
 
 Each change is one line, such as `{"seq":1,"chat":1,"kind":"draft","target":8,"revision":1}`. Changes never include message text, so read the chat to see what happened.
@@ -264,7 +264,7 @@ Results are the engine's JSON, unchanged, on stdout. An error leaves one line on
 | 2 | Bad input, nothing was changed | `bad_args`, `bad_body`, `bad_socket`, `bad_checkpoint`, `checkpoint_busy`, `bad_voice`, `wrong_chat` |
 | 3 | The engine is unreachable or broken | `engine_unavailable`, `timeout`, `bad_response`, `output_failed` |
 
-`checkpoint_ahead` means `--after` or the checkpoint is past the engine's latest change, though the store is the same. The store may have been restored from an older copy. Check `seq` in `fio status`.
+`checkpoint_ahead` means `--after` or the checkpoint is past the engine's latest change, though the store is the same. The store may have been restored from an older copy. Check `seq` in `wblood status`.
 
 `./wblood changes` doesn't compare stores, but each reply includes `store`. If you keep your own `--after` value, keep the `store` with it and compare them.
 

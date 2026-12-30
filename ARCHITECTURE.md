@@ -6,7 +6,7 @@ WhatsBlood uses one local SQLite archive. The Mac app and the command line each 
 | --- | --- | --- |
 | Native Mac app | Renders the inbox, edits replies and reviews proposals | [Desktop guide](docs/DESKTOP.md) · [Main loop](desktop/stage.blood) |
 | `wblood` | Reads the agent interface and prints JSON | [Commands](cli/args.blood) · [Watch checkpoints](cli/watch.blood) |
-| `fiod` | Checks the listener role and serializes writes to the archive | [Listeners](engine/server.blood) · [Dispatch](engine/dispatch.blood) · [Store](engine/store.blood) |
+| `wblood-engine` | Checks the listener role and serializes writes to the archive | [Listeners](engine/server.blood) · [Dispatch](engine/dispatch.blood) · [Store](engine/store.blood) |
 | Sample data | Creates the same 100,000 messages from synthetic conversations | [Generator](fixtures/README.md) |
 
 ## A reply from search to review
@@ -34,4 +34,4 @@ The [Mac launcher](packaging/README.md) and [Linux launcher](scripts/linux_sessi
 
 The agent listener has no send, approval or editor access. These restrictions apply to that interface. The owner of the operating system account can access the other socket and the unencrypted files. Use only trusted processes and synthetic data.
 
-Paths, the bundle identifier and the `FIO_*` environment variables retain their original names for compatibility with Fio. The `fio` command forwards to `wblood`. See [data locations and deletion](docs/GUIDE.md#what-stays-on-disk).
+See [data locations and deletion](docs/GUIDE.md#what-stays-on-disk).

@@ -60,7 +60,7 @@ For short jobs, use `./wblood --once changes --after 0` and retain the returned 
 Use the response cursor even if the event list is empty. The engine can advance past private events. A `read` event can also signal changed chat metadata. Refresh the visible conversation before drawing conclusions about its read status.
 
 ```sh
-./wblood watch --checkpoint "$HOME/.fio-travel.seq" --timeout 60
+./wblood watch --checkpoint "$HOME/.wblood-travel.seq" --timeout 60
 ```
 
 A bare `./wblood` command uses only a running engine and fails if disconnected. A one-shot command reuses a running session or briefly starts one. A watch needs a persistent session. If the person has chosen to run one without a window, the command in the unpacked kit is `./WhatsBlood.app/Contents/MacOS/WhatsBlood --headless`. Stop it with Control-C.

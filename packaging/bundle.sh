@@ -14,7 +14,7 @@ app="$build/WhatsBlood.app"
 identifier=$(plutil -extract CFBundleIdentifier raw "$here/Info.plist")
 minimum=$(plutil -extract LSMinimumSystemVersion raw "$here/Info.plist")
 
-for name in FioUI fiod fio seed.sqlite voice.wav; do
+for name in WhatsBloodUI wblood-engine wblood seed.sqlite voice.wav; do
     [ -f "$build/$name" ] && [ ! -L "$build/$name" ] || fail "missing build/$name"
 done
 
@@ -24,7 +24,7 @@ for name in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
 done
 
 # The app must run on a Mac with nothing else installed.
-for name in FioUI fiod fio; do
+for name in WhatsBloodUI wblood-engine wblood; do
     lipo "$build/$name" -verify_arch arm64 2>/dev/null || fail "$name is not an arm64 executable"
     foreign=$(otool -L "$build/$name" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)
     [ -z "$foreign" ] || fail "$name depends on files outside macOS: $foreign"
@@ -42,7 +42,8 @@ tables=$(sqlite3 "$seed_uri" "SELECT count(*) FROM sqlite_schema WHERE name IN (
 [ "$tables" = 5 ] || fail "seed.sqlite does not match docs/CONTRACT.md"
 # An engine writes a permanent identity on first open. Shipping one would make every copy of the
 # app claim to be the same archive.
-[ "$(sqlite3 "$seed_uri" "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'fiod*'")" = 0 ] ||
+[ "$(sqlite3 "$seed_uri" "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT IN ('chats','messages','drafts','events')
+    AND name NOT GLOB 'message_fts*' AND name NOT GLOB 'sqlite_*'")" = 0 ] ||
     fail "seed.sqlite has been opened by an engine. Rebuild it from fixtures/."
 [ "$(sqlite3 "$seed_uri" 'SELECT count(*) FROM messages')" = 100000 ] || fail "seed.sqlite must hold 100000 messages"
 [ "$(sqlite3 "$seed_uri" 'SELECT (SELECT count(*) FROM events) + (SELECT count(*) FROM drafts)')" = 0 ] ||
@@ -50,7 +51,7 @@ tables=$(sqlite3 "$seed_uri" "SELECT count(*) FROM sqlite_schema WHERE name IN (
 [ "$(head -c 4 "$build/voice.wav")" = RIFF ] || fail "voice.wav is not a WAV file"
 
 if [ -e "$app" ] || [ -L "$app" ]; then
-    [ ! -L "$app" ] && [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)" = "$identifier" ] ||
+    [ ! -L "$app" ] && [ "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist" 2>/dev/null)" = WhatsBlood ] ||
         fail "build/WhatsBlood.app exists and was not made by this script"
     ! pgrep -f -- "^$(printf %s "$app/Contents/" | sed 's/[][\.*^$+?(){}|]/\\&/g')" >/dev/null || fail "quit WhatsBlood before rebuilding it"
 fi
@@ -66,12 +67,12 @@ for program in launcher supervisor; do
         -framework CoreFoundation -Wl,-dead_strip_dylibs -o "$stage/$program"
 done
 install -m 755 "$stage/launcher" "$contents/MacOS/WhatsBlood"
-install -m 755 "$build/FioUI" "$contents/MacOS/FioUI"
-install -m 755 "$stage/supervisor" "$contents/Helpers/fio-supervisor"
-install -m 755 "$build/fiod" "$contents/Helpers/fiod"
-install -m 755 "$build/fio" "$contents/Helpers/fio"
+install -m 755 "$build/WhatsBloodUI" "$contents/MacOS/WhatsBloodUI"
+install -m 755 "$stage/supervisor" "$contents/Helpers/wblood-supervisor"
+install -m 755 "$build/wblood-engine" "$contents/Helpers/wblood-engine"
+install -m 755 "$build/wblood" "$contents/Helpers/wblood"
 install -m 644 "$build/seed.sqlite" "$build/voice.wav" "$contents/Resources/"
-install -m 644 "$here/icon/Fio.icns" "$here/icon/FioDark.icns" "$here/icon/Assets.car" "$contents/Resources/"
+install -m 644 "$here/icon/WhatsBlood.icns" "$here/icon/WhatsBloodDark.icns" "$here/icon/Assets.car" "$contents/Resources/"
 install -m 644 "$here/art/Contacts.png" "$contents/Resources/"
 install -m 644 "$notices/LICENSE" "$notices/THIRD-PARTY-NOTICES.md" "$notices/UNICODE-LICENSE.txt" "$contents/Resources/Notices/"
 install -m 644 "$root/LICENSE" "$contents/Resources/Notices/WhatsBlood-LICENSE.txt"
@@ -84,11 +85,11 @@ sign() {
     local output
     output=$(codesign --force --sign - --timestamp=none --options runtime "$@" 2>&1) || fail "signing failed: $output"
 }
-sign --identifier "$identifier.engine" "$contents/Helpers/fiod"
-sign --identifier "$identifier.cli" "$contents/Helpers/fio"
-sign --identifier "$identifier.supervisor" "$contents/Helpers/fio-supervisor"
-# The launcher becomes FioUI with exec, so the running app must keep the bundle's identity.
-sign --entitlements "$here/AudioInput.plist" --identifier "$identifier" "$contents/MacOS/FioUI"
+sign --identifier "$identifier.engine" "$contents/Helpers/wblood-engine"
+sign --identifier "$identifier.cli" "$contents/Helpers/wblood"
+sign --identifier "$identifier.supervisor" "$contents/Helpers/wblood-supervisor"
+# The launcher becomes WhatsBloodUI with exec, so the running app must keep the bundle's identity.
+sign --entitlements "$here/AudioInput.plist" --identifier "$identifier" "$contents/MacOS/WhatsBloodUI"
 sign --entitlements "$here/AudioInput.plist" "$stage/WhatsBlood.app"
 codesign --verify --strict --deep "$stage/WhatsBlood.app" || fail "the signature does not verify"
 [[ "$(codesign -dv "$stage/WhatsBlood.app" 2>&1)" == *"Signature=adhoc"* ]] || fail "expected an ad hoc signature"

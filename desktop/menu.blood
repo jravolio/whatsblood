@@ -18,7 +18,7 @@ pub fn item(key: str, text: str, icon: str) -> Choice {
     Choice { key: key.clone(), text: text.clone(), icon: icon.clone() }
 }
 
-priv fn Fio.nav_items(s: Fio) -> Vec<Choice> {
+priv fn Inbox.nav_items(s: Inbox) -> Vec<Choice> {
     let count: u64 = 0
     for c in s.chats { if !c.archived && !c.restricted && (c.unread > 0 || c.manual) { count += 1 } }
     let items = [
@@ -39,7 +39,7 @@ priv fn Fio.nav_items(s: Fio) -> Vec<Choice> {
     items
 }
 
-priv fn Fio.filter_items(s: Fio) -> Vec<Choice> {
+priv fn Inbox.filter_items(s: Inbox) -> Vec<Choice> {
     [
         Choice { key: "all", text: s.tr("Todas", "All"), check: s.filter == InboxFilter.All }
         Choice { key: "unreadFilter", text: s.tr("Não lidas", "Unread"), check: s.filter == InboxFilter.Unread }
@@ -52,7 +52,7 @@ priv fn Fio.filter_items(s: Fio) -> Vec<Choice> {
     ]
 }
 
-priv fn Fio.row_items(s: Fio) -> Vec<Choice> {
+priv fn Inbox.row_items(s: Inbox) -> Vec<Choice> {
     let .Some(c) = s.chat(s.menu.chat) else { return [] }
     if c.locked { return [item("unlock", s.tr("Destrancar conversa", "Unlock chat"), "")] }
     if c.restricted { return [item("contact", s.tr("Dados do contato", "Contact info"), "")] }
@@ -87,14 +87,14 @@ priv fn Fio.row_items(s: Fio) -> Vec<Choice> {
     items
 }
 
-pub fn Fio.message(s: Fio, chat: u64, id: u64) -> Option<view WireMessage> {
+pub fn Inbox.message(s: Inbox, chat: u64, id: u64) -> Option<view WireMessage> {
     let .Some(i) = s.thread_at(chat) else { return .None }
     let .Some(j) = s.threads[i].row_of(id) else { return .None }
     s.threads[i].rows.get_view(j)
 }
 
 /// What can be done with one message. Everything that would change it waits for an unblocked chat.
-pub fn Fio.message_items(s: Fio) -> Vec<Choice> {
+pub fn Inbox.message_items(s: Inbox) -> Vec<Choice> {
     let .Some(m) = s.message(s.menu.chat, s.menu.id) else { return [] }
     let open = s.answerable(m)
     let items: Vec<Choice> = []
@@ -116,9 +116,9 @@ pub fn Fio.message_items(s: Fio) -> Vec<Choice> {
 }
 
 /// The menu a list of durations came from.
-priv fn Fio.parent_items(s: Fio) -> Vec<Choice> { if s.menu.parent() == "message" { s.message_items() } else { s.row_items() } }
+priv fn Inbox.parent_items(s: Inbox) -> Vec<Choice> { if s.menu.parent() == "message" { s.message_items() } else { s.row_items() } }
 
-pub fn Fio.choices(s: Fio) -> Vec<Choice> {
+pub fn Inbox.choices(s: Inbox) -> Vec<Choice> {
     match s.menu.name {
         "nav" => s.nav_items()
         "list" => s.filter_items()
@@ -181,7 +181,7 @@ pub fn Stage.locate_menu(mut g: Stage) {
     }
 }
 
-pub fn popover(s: Fio, mut v: ui.View<Msg>) {
+pub fn popover(s: Inbox, mut v: ui.View<Msg>) {
     if s.menu.name == "emoji" { emoji_picker(s, mut v); return }
     if s.menu.name == "reacted" { reaction_card(s, mut v); return }
     if s.menu.name == "react" {
@@ -196,12 +196,12 @@ pub fn popover(s: Fio, mut v: ui.View<Msg>) {
 }
 
 /// The room the reactions take over a message's menu.
-pub fn Fio.over_menu(s: Fio, kind: str) -> f32 {
+pub fn Inbox.over_menu(s: Inbox, kind: str) -> f32 {
     if kind != "message" { return 0.0 }
     if s.message(s.menu.chat, s.menu.id) is .Some(m) && s.answerable(m) { s.react_h() + 6.0 } else { 0.0 }
 }
 
-priv fn menu_card(s: Fio, mut v: ui.View<Msg>, items: Vec<Choice>, kind: str, key: str) {
+priv fn menu_card(s: Inbox, mut v: ui.View<Msg>, items: Vec<Choice>, kind: str, key: str) {
     let l = s.look
     let nav = kind == "nav"
     let pitch: f32 = if nav { 32.0 } else { 24.0 }
@@ -259,7 +259,7 @@ priv fn menu_card(s: Fio, mut v: ui.View<Msg>, items: Vec<Choice>, kind: str, ke
     }
 }
 
-priv fn choose_row(s: Fio, mut v: ui.View<Msg>, opt: Choice, nav: bool, width: f32, height: f32) {
+priv fn choose_row(s: Inbox, mut v: ui.View<Msg>, opt: Choice, nav: bool, width: f32, height: f32) {
     let l = s.look
     let more = opt.key == "more"
     let selected = nav && opt.check || s.menu.submenu() && opt.key == s.menu.name
@@ -287,7 +287,7 @@ priv fn choose_row(s: Fio, mut v: ui.View<Msg>, opt: Choice, nav: bool, width: f
     v.describe_click_label(opt.text)
 }
 
-priv fn emoji_picker(s: Fio, mut v: ui.View<Msg>) {
+priv fn emoji_picker(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let h: f32 = 152.0
     let icons = emojis()

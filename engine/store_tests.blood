@@ -1,4 +1,4 @@
-namespace fiod
+namespace engine
 
 /// The contract's schema and a small archive: chat 1 readable, 2 a group with unread, 3 restricted,
 /// 4 with a gap and nothing in it.
@@ -55,7 +55,7 @@ fn number(response: str, key: str) -> u64 fails { std.json.Bad } { std.json.Curs
 
 test "status counts every row, hidden ones included" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         assert ask(s, .Agent, r#"{"op":"status"}"#) == r#"{"ok":true,"messages":7,"chats":4,"seq":0,"synthetic":true,"store":"ARCHIVE"}"#
@@ -65,7 +65,7 @@ test "status counts every row, hidden ones included" {
 
 test "editor revisions survive clears and are separate from chat revisions" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         assert ask(s, .App, r#"{"op":"resume"}"#) == r#"{"ok":true,"store":"ARCHIVE","chat":0,"composers":[]}"#
@@ -95,7 +95,7 @@ fn replies(s: Store) -> str needs { SqliteSys, std.sys.Stdio } {
 
 test "a send marks the saved reply it used up, and nothing else does" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -141,7 +141,7 @@ test "a send marks the saved reply it used up, and nothing else does" {
 
         // An archive from before there were marks.
         let raw = Sqlite.open(path, 50)?
-        raw.run("DROP TABLE fiod_sent_editors")?
+        raw.run("DROP TABLE wblood_sent_editors")?
         raw.close()
         let s = Store.open(path)?
         assert replies(s) == r#"[{"chat":1,"body":"","revision":7},{"chat":2,"body":"other","revision":1}]"#
@@ -151,13 +151,13 @@ test "a send marks the saved reply it used up, and nothing else does" {
 
 test "a send and its mark are saved together or not at all" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
         assert own(s, r#"{"op":"compose","chat":1,"body":"one"}"#) == at(1)
         let raw = Sqlite.open(path, 50)?
-        raw.run("CREATE TRIGGER no_mark BEFORE INSERT ON fiod_sent_editors BEGIN SELECT RAISE(ABORT, 'test'); END")?
+        raw.run("CREATE TRIGGER no_mark BEFORE INSERT ON wblood_sent_editors BEGIN SELECT RAISE(ABORT, 'test'); END")?
         let send = r#"{"op":"send","chat":1,"revision":1,"editor_revision":1,"body":"one"}"#
         assert own(s, send) == refused("storage")
         assert replies(s) == r#"[{"chat":1,"body":"one","revision":1}]"#
@@ -172,7 +172,7 @@ test "a send and its mark are saved together or not at all" {
 
 test "a hidden chat hides the mark of its last send" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -197,7 +197,7 @@ test "a hidden chat hides the mark of its last send" {
 
 test "chats come newest first and a restricted one shows no content" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         let got = ask(s, .Agent, r#"{"op":"chats"}"#)
@@ -212,7 +212,7 @@ test "chats come newest first and a restricted one shows no content" {
 
 test "messages page backwards, oldest first, without deleted rows" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         assert ask(s, .Agent, r#"{"op":"messages","chat":1,"limit":2}"#) == r#"{"ok":true,"messages":[{"id":4,"chat":1,"sender":"You","body":"Yes, aurora at nine","kind":"text","ts":1003,"mine":true,"duration":0,"title":"Marina Costa","sent_at":"1970-01-01T00:16:43Z"},{"id":6,"chat":1,"sender":"Marina Costa","body":"","kind":"voice","ts":1005,"mine":false,"duration":12,"title":"Marina Costa","sent_at":"1970-01-01T00:16:45Z"}],"revision":1,"has_more":true,"has_gap":false}"#
@@ -230,7 +230,7 @@ test "messages page backwards, oldest first, without deleted rows" {
 
 test "search folds accents, joins words and hides what is hidden" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         assert ids(ask(s, .Agent, r#"{"op":"search","query":"CAFE"}"#), "messages")? == [2, 1]
@@ -257,7 +257,7 @@ test "search folds accents, joins words and hides what is hidden" {
 
 test "search never runs what a query says" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         for query in ["cafe OR quietlock", "body:cafe NOT x", "NEAR(cafe aurora)", "cafe*", "^cafe", "-cafe", "(cafe", "cafe)", "'; DROP TABLE messages;--", "{body}: cafe", "a AND", "\\\"", "\\\"\\\"\\\"", "a\\u0000b", "* \\\"* "] {
@@ -272,7 +272,7 @@ test "search never runs what a query says" {
 
 test "send moves the chat one revision, stales proposals and records one event" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         assert ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"Research","body":"Shall we?"}"#) == r#"{"ok":true,"id":1}"#
@@ -292,7 +292,7 @@ test "send moves the chat one revision, stales proposals and records one event" 
 
 test "approve sends the exact proposal once and stales its siblings" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         let _ = ask(s, .Agent, r#"{"op":"draft","chat":2,"revision":1,"agent":"A","body":"  first ☕ "}"#)
@@ -313,7 +313,7 @@ test "approve sends the exact proposal once and stales its siblings" {
 
 test "dismiss settles one proposal without moving the chat" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         let _ = ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"A","body":"x"}"#)
@@ -329,7 +329,7 @@ test "dismiss settles one proposal without moving the chat" {
 
 test "incoming adds unread, read clears it once" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         assert ask(s, .App, r#"{"op":"incoming","chat":2,"sender":"Rui","body":"hi"}"#) == r#"{"ok":true,"id":8,"revision":2}"#
@@ -345,7 +345,7 @@ test "incoming adds unread, read clears it once" {
 
 test "restricted and unknown chats refuse every write and leave no trace" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         for op in [r#""op":"send","revision":1,"body":"x""#, r#""op":"incoming","sender":"A","body":"x""#, r#""op":"draft","agent":"A","revision":1,"body":"x""#, r#""op":"read""#, r#""op":"drafts""#] {
@@ -359,7 +359,7 @@ test "restricted and unknown chats refuse every write and leave no trace" {
 
 test "agents can look and propose, and nothing else" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         let _ = ask(s, .Agent, r#"{"op":"draft","chat":1,"revision":1,"agent":"A","body":"x"}"#)
@@ -375,7 +375,7 @@ test "agents can look and propose, and nothing else" {
 
 test "bodies and names are bounded and must say something" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         let long = std.text.repeat("é", 2000)
@@ -394,7 +394,7 @@ test "bodies and names are bounded and must say something" {
 
 test "malformed requests are refused before anything runs" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         for line in ["", "null", "[]", "{", r#"{"op":"status"} x"#, r#"{"op":"messages","chat":null}"#, r#"{"op":"messages","chat":-1}"#, r#"{"op":"messages","chat":1.5}"#, r#"{"op":"messages","chat":"1"}"#, r#"{"op":"read","chat":1,"chat":2}"#] {
@@ -409,7 +409,7 @@ test "malformed requests are refused before anything runs" {
 
 test "a held write lock answers busy and changes nothing" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         let other = Sqlite.open(dir.join("tiny.sqlite")?, 0)?
@@ -425,7 +425,7 @@ test "a held write lock answers busy and changes nothing" {
 
 test "a write that fails half way leaves nothing behind" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         let other = Sqlite.open(dir.join("tiny.sqlite")?, 0)?
@@ -442,12 +442,33 @@ test "a write that fails half way leaves nothing behind" {
 
 test "an archive with another schema does not open" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("empty.sqlite")?
         std.sys.Fs.write(path, [])?
         let code = try { let s = Store.open(path)?; s.close(); 0 } catch { SqlError { code } => code, std.Malformed { .. } => -1 }
         assert code == 1
+    }
+}
+
+test "an archive another engine prepared is refused and left alone" {
+    provide { SqliteSys, std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("other.sqlite")?
+        std.sys.Fs.write(path, [])?
+        let raw = Sqlite.open(path, 50)?
+        for sql in SCHEMA { raw.run(sql)? }
+        raw.run("CREATE TABLE other_chats(chat INTEGER PRIMARY KEY, locked INTEGER NOT NULL)")?
+        raw.run("INSERT INTO other_chats VALUES(1,1)")?
+        raw.close()
+        let code = try { let s = Store.open(path)?; s.close(); 0 } catch { SqlError { code } => code, std.Malformed { .. } => -1 }
+        assert code == SQLITE_NOTADB
+        let raw = Sqlite.open(path, 50)?
+        let added = raw.prepare("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'wblood*'")?
+        assert added.step()? && added.int(0) == 0
+        added.reset()
+        raw.close()
     }
 }
 
@@ -461,7 +482,7 @@ fn poke(path: str, sql: str) needs { SqliteSys } fails { SqlError, std.Malformed
 
 test "an archive keeps its id, and an uninitialized copy gets another" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let (first, second) = (dir.join("a.sqlite")?, dir.join("b.sqlite")?)
         let a = tiny(first)?
@@ -483,7 +504,7 @@ test "an archive keeps its id, and an uninitialized copy gets another" {
 
 test "a keyed proposal is made once, whatever became of it" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -512,7 +533,7 @@ test "a keyed proposal is made once, whatever became of it" {
 
 test "a key is checked after access, and a refused proposal does not use it up" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -532,7 +553,7 @@ test "a key is checked after access, and a refused proposal does not use it up" 
 
 test "a keyed proposal and its key are saved together or not at all" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -549,7 +570,7 @@ test "a keyed proposal and its key are saved together or not at all" {
 
 test "messages page forward from an exclusive id, oldest first" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let s = tiny(dir.join("tiny.sqlite")?)?
         let first = ask(s, .Agent, r#"{"op":"messages","chat":1,"after":1,"limit":1}"#)
@@ -574,7 +595,7 @@ test "messages page forward from an exclusive id, oldest first" {
 
 test "chats count proposals still waiting, without saying whose" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -600,7 +621,7 @@ test "chats count proposals still waiting, without saying whose" {
 
 test "chats filter by title before the limit, and keep every namesake" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -633,7 +654,7 @@ test "chats filter by title before the limit, and keep every namesake" {
 
 test "hits say where and when they were sent" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -648,7 +669,7 @@ test "hits say where and when they were sent" {
 
 test "around shows an anchor between its neighbours" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -676,7 +697,7 @@ test "around shows an anchor between its neighbours" {
 
 test "around defaults to 5 neighbours a side and stops at 25" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -693,7 +714,7 @@ test "around defaults to 5 neighbours a side and stops at 25" {
 
 test "a keyed proposal can be read back in every state, on either port" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?

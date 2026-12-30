@@ -43,7 +43,7 @@ def verify(kit):
     before = contents(kit)
 
     with isolated(launch=False) as app:
-        archive = Path(app.env['FIO_DATA_HOME']) / 'fio.sqlite'
+        archive = Path(app.env['WBLOOD_DATA_HOME']) / 'whatsblood.sqlite'
         away = app.home / 'Outra pasta é'
         away.mkdir()
 

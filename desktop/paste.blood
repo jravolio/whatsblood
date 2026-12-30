@@ -14,7 +14,7 @@ pub fn offer_of(kind: u64) -> Offer {
 
 /// Opens the attachment preview for `chat` once the copy is made, as the attachment menu does. False
 /// when nothing should be copied: after saying why, or silently when the composer was not showing.
-pub fn Fio.open_offer(mut s: Fio, chat: u64, offer: Offer) -> bool {
+pub fn Inbox.open_offer(mut s: Inbox, chat: u64, offer: Offer) -> bool {
     if offer == Offer.Nothing || chat == 0 || chat == EDITOR || s.help { return false }
     let title = s.tr("Anexo", "Attachment")
     if s.menu.name == "file" {
@@ -55,7 +55,7 @@ pub fn Fio.open_offer(mut s: Fio, chat: u64, offer: Offer) -> bool {
 }
 
 /// The name a pasted picture gets, before its format's extension.
-pub fn Fio.pasted_name(s: Fio) -> str { s.tr("Imagem colada", "Pasted image") }
+pub fn Inbox.pasted_name(s: Inbox) -> str { s.tr("Imagem colada", "Pasted image") }
 
 /// Takes what the last paste or drop offered and lets go of its private pasteboard. Called right
 /// after the composer reports it, on the main thread.

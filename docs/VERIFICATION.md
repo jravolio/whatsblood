@@ -38,9 +38,9 @@ The Ubuntu 24.04 build passed the portable suite with the Blood verdict cache di
 | Linux launcher | 14 tests passed from source and again from the extracted kit. |
 | Native helpers | Endpoint ownership, preference file I/O and the thumbnail queue passed. |
 
-[Three readers](../qa/archive.py) compared ten fields on every available message with SQLite over 1,022 pages. They checked **99,360 messages in 63 chats**. Of the other 640 rows, 481 were deleted and 159 were in the restricted chat. Unread counts and the change sequence stayed the same. The direct client took 1.74 seconds. Reusing a running engine through `./wblood --once` took 10.63 seconds for the same work.
+[Three readers](../qa/archive.py) compared ten fields on every available message with SQLite over 1,022 pages. They checked **99,360 messages in 63 chats**. Of the other 640 rows, 481 were deleted and 159 were in the restricted chat. Unread counts and the change sequence stayed the same. The direct client took 1.74 seconds. Reusing a running engine through `./wblood --once` took 10.63 seconds for the same work. The sample has since been regenerated. The same check now covers 99,323 messages over 1,023 pages. The other 677 rows are 518 deleted and 159 restricted.
 
-[Eight competing attempts](../qa/once.py) using three distinct keys created three proposals. After a forced stop, the [headless test](../qa/headless.py) recovered the same archive, applied an approval once and refused the duplicate. The new `wblood` command and the earlier `fio` command opened the same store. The [README example](../README.md#try-the-cli) also ran against the extracted package in a directory with spaces and non-ASCII characters. Three watchers used separate checkpoints and saw a new event without its draft body.
+[Eight competing attempts](../qa/once.py) using three distinct keys created three proposals. After a forced stop, the [headless test](../qa/headless.py) recovered the same archive, applied an approval once and refused the duplicate. The [README example](../README.md#try-the-cli) also ran against the extracted package in a directory with spaces and non-ASCII characters. Three watchers used separate checkpoints and saw a new event without its draft body.
 
 In a separate [benchmark](../qa/bench.py), each of three clients ran 128 searches against a warm engine. Across 384 samples, median latency was 1.394 ms and the 95th percentile was 3.959 ms. The highest engine resident memory sample was 18,656 KiB. The timing includes starting the compiled CLI. It excludes the window and a cold engine startup. These measurements describe this machine and the sample data.
 
@@ -97,13 +97,13 @@ On December 28, before the rename, an isolated Linux test setup compiled the pro
 
 Everything below records the previous Mac build. Its timings and signatures apply only to that build.
 
-The offline Mac app and the agent CLI shared a synthetic archive while the editor stayed active. The tests used temporary databases and sockets. The real WhatsApp app was a visual reference only. Fio has no WhatsApp sign-in or network transport.
+The offline Mac app and the agent CLI shared a synthetic archive while the editor stayed active. The tests used temporary databases and sockets. The real WhatsApp app was a visual reference only. WhatsBlood has no WhatsApp sign-in or network transport.
 
 ### What the agents could read
 
-Three concurrent clients used the signed package through `./fio --once`. [The archive check](../qa/archive.py) requested all 1,022 pages and compared ten fields per message to an independent read-only SQLite cursor. All 99,360 visible messages in 63 conversations matched in 8.19 seconds. The remaining 640 rows were 481 deleted messages and 159 other messages in the locked conversation. Read counts, previews, drafts and the event sequence stayed unchanged. The longest conversation had 22,494 readable messages.
+Three concurrent clients used the signed package through one-shot commands. [The archive check](../qa/archive.py) requested all 1,022 pages and compared ten fields per message to an independent read-only SQLite cursor. All 99,360 visible messages in 63 conversations matched in 8.19 seconds. The remaining 640 rows were 481 deleted messages and 159 other messages in the locked conversation. Read counts, previews, drafts and the event sequence stayed unchanged. The longest conversation had 22,494 readable messages.
 
-The [integration suite](../qa/test_system.py) also reads the long group in both directions. [Search tests](../qa/test_agent_flows.py) compare 33 queries to an independent set of expected results. One conversation deliberately has a history gap. The fixture marks one chat as permanently restricted. Its metadata is visible and its history returns `restricted`. A chat locked by the person using Fio disappears from agent queries. Message search covers the transcript supplied with the sample audio.
+The [integration suite](../qa/test_system.py) also reads the long group in both directions. [Search tests](../qa/test_agent_flows.py) compare 33 queries to an independent set of expected results. One conversation deliberately has a history gap. The fixture marks one chat as permanently restricted. Its metadata is visible and its history returns `restricted`. A chat locked by the person using WhatsBlood disappears from agent queries. Message search covers the transcript supplied with the sample audio.
 
 ### Independent agent trial
 
@@ -141,8 +141,8 @@ Three CLI workers completed 804 packaged searches (268, 268, 268 per worker). Of
 
 | Operation | Samples | Median | 95th percentile | Slowest |
 |---|---:|---:|---:|---:|
-| Packaged `./fio --once search` | 804 | 22.86 ms | 26.59 ms | 37.43 ms |
-| Direct `build/fio search` | 1,480 | 5.26 ms | 9.37 ms | 107.83 ms |
+| Packaged one-shot search | 804 | 22.86 ms | 26.59 ms | 37.43 ms |
+| Direct CLI search | 1,480 | 5.26 ms | 9.37 ms | 107.83 ms |
 | Typing a character | 60 | 3.16 ms | 3.92 ms | 4.14 ms |
 | Scrolling a frame | 120 | 6.29 ms | 8.75 ms | 10.94 ms |
 | Switching back to a chat | 40 | 4.08 ms | 4.67 ms | 6.47 ms |
@@ -155,7 +155,7 @@ Window rows use the packaged run. With fewer than 20 samples the 95th percentile
 
 The sampled engine RSS peaked at 19.6 MiB. The UI reached 149.7 MiB maximum RSS and a 266.7 MiB peak memory footprint. The extra headless launcher and supervisor sampled at 7.7 and 1.2 MiB RSS, respectively. During the three-second idle sample the renderer submitted zero new frames. The UI used about 2.2 ms of CPU per second.
 
-One separate cold `--once status` on a fresh archive took 430.3 ms. A later one-shot search with the app closed took 35.6 ms. After a forced engine exit, headless service returned in 210 ms. Across 15 samples and an activation observer there were no visible Fio windows, Fio activations or switches to Fio in the foreground. The extracted kit's light and dark inbox PNGs matched the original render byte for byte.
+One separate cold `--once status` on a fresh archive took 430.3 ms. A later one-shot search with the app closed took 35.6 ms. After a forced engine exit, headless service returned in 210 ms. Across 15 samples and an activation observer there were no visible WhatsBlood windows, WhatsBlood activations or switches to WhatsBlood in the foreground. The extracted kit's light and dark inbox PNGs matched the original render byte for byte.
 
 ### Reading the numbers
 
@@ -175,10 +175,10 @@ BLOOD_NO_VERDICT_CACHE=1 ./scripts/local test
 ./scripts/local gallery scenes
 ./scripts/local bench
 ./scripts/local dist
-(cd build && shasum -a 256 -c Fio-macOS-arm64.zip.sha256)
+(cd build && shasum -a 256 -c WhatsBlood-macOS-arm64.zip.sha256)
 ```
 
-The optional upgrade check accepts the path to the previous copy of `Fio.app` as its only argument. Run `/usr/bin/python3 -B qa/upgrade.py /path/to/older/Fio.app` after building the new version. It uses disposable data.
+The optional upgrade check accepts the path to a previous `WhatsBlood.app` with the same bundle identifier as its only argument. Run `/usr/bin/python3 -B qa/upgrade.py /path/to/older/WhatsBlood.app` after building the new version. It uses disposable data and a disposable home folder. The published 0.3.0 downloads and earlier use another identifier and data folder, so the check refuses them without opening them.
 
 The local `artifacts/` directory holds JSON reports, full-viewport PNGs and test logs. The build directory contains the app and portable kit. The kit is extracted to a new path and tested again before being placed there.
 

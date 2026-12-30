@@ -2,7 +2,7 @@
 # Runs the packaging tests. Each class has its own fixture, so the classes run side by side.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
-logs=$(mktemp -d "${TMPDIR:-/tmp}/fio-tests.XXXXXX")
+logs=$(mktemp -d "${TMPDIR:-/tmp}/wblood-tests.XXXXXX")
 trap 'rm -rf -- "$logs"' EXIT
 classes=$(sed -n 's/^class \([A-Za-z]*\)(Case):$/\1/p' test_packaging.py)
 for class in $classes; do

@@ -277,7 +277,7 @@ static void draw_all(Ink c) {
     for (int i=medium;i<n;i++) place(c,all[i],0,1,2);
 }
 
-uint64_t fio_ui_paper_tile(uint8_t *pixels, size_t len) {
+uint64_t wblood_ui_paper_tile(uint8_t *pixels, size_t len) {
     enum { edge = REPEAT*2 };
     if (!pixels || len != edge * edge * 4) return 0;
     uint8_t *a = calloc(edge*edge,1);

@@ -64,13 +64,13 @@ pub struct Memory {
     /// An event may have changed a stored reply, so they are to be read again.
     look: bool = false
     looked_ms: u64 = 0
-    /// Chats with messages erased since they were loaded. See `Fio.recheck_erased`.
+    /// Chats with messages erased since they were loaded. See `Inbox.recheck_erased`.
     erased: Vec<u64> = []
     /// Chats whose loaded messages are to be compared with the archive.
     touched: Vec<u64> = []
 }
 
-pub fn Fio.draft_at(s: Fio, chat: u64) -> Option<u64> {
+pub fn Inbox.draft_at(s: Inbox, chat: u64) -> Option<u64> {
     for i in 0..s.drafts.len() { if s.drafts[i].chat == chat { return .Some(i) } }
     .None
 }
@@ -83,7 +83,7 @@ pub fn Draft.edit(mut d: Draft, move text: str, ms: u64) {
     d.rests = false
 }
 
-pub fn Fio.ask_resume(mut s: Fio) {
+pub fn Inbox.ask_resume(mut s: Inbox) {
     if !s.memory.on || s.memory.asking || s.ms < s.memory.retry_ms { return }
     s.memory.asking = true
     s.memory.look = false
@@ -92,7 +92,7 @@ pub fn Fio.ask_resume(mut s: Fio) {
 }
 
 /// Reads the stored replies as they are from now on. An answer already on its way may be too old.
-pub fn Fio.look_again(mut s: Fio) {
+pub fn Inbox.look_again(mut s: Inbox) {
     if !s.memory.asking { s.ask_resume(); return }
     s.memory.look = true
     s.memory.looked_ms = 0
@@ -100,12 +100,12 @@ pub fn Fio.look_again(mut s: Fio) {
 
 /// Something happened in `chat` that may have used up the reply stored there, such as another window
 /// sending it. Only worth a look if this window shows one, and a burst of events shares one look.
-pub fn Fio.doubt_saved(mut s: Fio, chat: u64) {
+pub fn Inbox.doubt_saved(mut s: Inbox, chat: u64) {
     if s.draft_at(chat) is .Some(i) && !s.drafts[i].kept.is_empty() { s.memory.look = true }
 }
 
 /// The person has moved to `chat`.
-pub fn Fio.note_open(mut s: Fio, chat: u64) {
+pub fn Inbox.note_open(mut s: Inbox, chat: u64) {
     if s.secondary { return }
     if s.chat(chat) is .Some(c) { if c.restricted { return } }
     s.memory.want = chat
@@ -114,7 +114,7 @@ pub fn Fio.note_open(mut s: Fio, chat: u64) {
 
 /// Opens the chat from last time, or the newest. Saved replies come first, so nothing can be typed
 /// over one that is still on its way.
-pub fn Fio.open_first(mut s: Fio) {
+pub fn Inbox.open_first(mut s: Inbox) {
     if s.open != 0 || s.chats.is_empty() || s.memory.asking && s.memory.store.is_empty() { return }
     let first: u64 = 0
     for c in s.chats {
@@ -126,7 +126,7 @@ pub fn Fio.open_first(mut s: Fio) {
     if first != 0 { s.show(first) }
 }
 
-pub fn Fio.take_resume(mut s: Fio, move r: WireResult) {
+pub fn Inbox.take_resume(mut s: Inbox, move r: WireResult) {
     s.memory.asking = false
     let first = s.memory.store.is_empty()
     if !r.ok || r.store.is_empty() || !first && r.store != s.memory.store {
@@ -171,7 +171,7 @@ pub fn Fio.take_resume(mut s: Fio, move r: WireResult) {
 /// go once it is empty: they were sent or cleared in another one. For other words they only go if a
 /// send used them up, or a later version of them: `sent` is the newest revision one did. Anything
 /// typed here since stays.
-priv fn Fio.follow_stored(mut s: Fio, i: u64, text: str, revision: u64, sent: u64) {
+priv fn Inbox.follow_stored(mut s: Inbox, i: u64, text: str, revision: u64, sent: u64) {
     if revision <= s.drafts[i].revision || s.drafts[i].out || !(s.drafts[i].state is .Fine) || s.drafts[i].text != s.drafts[i].kept { return }
     let chat = s.drafts[i].chat
     if s.thread_at(chat) is .Some(t) { if s.threads[t].sending is .Some(_) { return } }
@@ -199,7 +199,7 @@ priv fn Draft.meet(mut d: Draft, text: str, revision: u64, first: bool) -> bool 
 }
 
 /// Saves what is due. Runs every turn.
-pub fn Fio.keep(mut s: Fio) {
+pub fn Inbox.keep(mut s: Inbox) {
     if !s.memory.on || !(s.link is .Online) { return }
     if s.memory.store.is_empty() { s.ask_resume(); return }
     // While the log is still being read there may be more to look for.
@@ -224,7 +224,7 @@ pub fn Fio.keep(mut s: Fio) {
 }
 
 /// The reply differs from the stored one, and this is a good moment to save it.
-priv fn Fio.due(s: Fio, i: u64) -> bool {
+priv fn Inbox.due(s: Inbox, i: u64) -> bool {
     let chat = s.drafts[i].chat
     if s.drafts[i].text == s.drafts[i].kept || s.drafts[i].rests || s.drafts[i].text.len() > KEEP_MAX { return false }
     if s.chat(chat) is .Some(c) { if c.restricted { return false } }
@@ -234,7 +234,7 @@ priv fn Fio.due(s: Fio, i: u64) -> bool {
         || s.ms >= s.drafts[i].edited_ms + PAUSE_MS || s.ms >= s.drafts[i].since_ms + LONGEST_MS
 }
 
-priv fn Fio.save(mut s: Fio, i: u64) {
+priv fn Inbox.save(mut s: Inbox, i: u64) {
     let (chat, revision, body) = (s.drafts[i].chat, s.drafts[i].revision, s.drafts[i].text.clone())
     s.drafts[i].out = true
     s.drafts[i].saving = body.clone()
@@ -242,7 +242,7 @@ priv fn Fio.save(mut s: Fio, i: u64) {
     s.ask(.Compose { chat }, WireRequest { op: "compose", store: s.memory.store.clone(), chat, revision, body: move body })
 }
 
-pub fn Fio.take_composed(mut s: Fio, chat: u64, r: WireResult) {
+pub fn Inbox.take_composed(mut s: Inbox, chat: u64, r: WireResult) {
     let .Some(i) = s.draft_at(chat) else { return }
     s.drafts[i].out = false
     s.drafts[i].since_ms = s.ms
@@ -264,7 +264,7 @@ pub fn Fio.take_composed(mut s: Fio, chat: u64, r: WireResult) {
 
 /// Sends a message that was held. The engine clears the saved reply in the same write, but only at the
 /// revision named, so this first waits for whatever is out that could change it.
-pub fn Fio.release(mut s: Fio, i: u64) {
+pub fn Inbox.release(mut s: Inbox, i: u64) {
     let (body, revision, reply_to) = if s.threads[i].sending is .Some(p) {
         if !p.held { return }
         (p.body.clone(), p.revision, p.reply_to)
@@ -295,7 +295,7 @@ pub fn Fio.release(mut s: Fio, i: u64) {
 }
 
 /// What a send's answer says about the saved reply. An engine that cleared nothing leaves that to a save.
-pub fn Fio.take_cleared(mut s: Fio, chat: u64, r: WireResult) {
+pub fn Inbox.take_cleared(mut s: Inbox, chat: u64, r: WireResult) {
     let .Some(i) = s.draft_at(chat) else { return }
     if r.ok && r.editor_revision > 0 {
         s.drafts[i].kept = ""
@@ -308,13 +308,13 @@ pub fn Fio.take_cleared(mut s: Fio, chat: u64, r: WireResult) {
     if uncertain(r) && s.drafts[i].revision > 0 && !(s.drafts[i].state is .Taken) { s.drafts[i].state = .Unsure }
 }
 
-pub fn Fio.take_remembered(mut s: Fio, r: WireResult) {
+pub fn Inbox.take_remembered(mut s: Inbox, r: WireResult) {
     if r.ok { s.memory.chat = s.memory.telling } else if r.error != "offline" { s.memory.retry_ms = s.ms + RETRY_MS }
     s.memory.telling = 0
 }
 
 /// The window is closing: everything is due now, and gets one more try.
-pub fn Fio.leave(mut s: Fio) {
+pub fn Inbox.leave(mut s: Inbox) {
     s.memory.leaving = true
     s.memory.retry_ms = 0
     for i in 0..s.drafts.len() {
@@ -326,7 +326,7 @@ pub fn Fio.leave(mut s: Fio) {
 }
 
 /// Every reply on screen is stored, and no send is open.
-pub fn Fio.all_kept(s: Fio) -> bool {
+pub fn Inbox.all_kept(s: Inbox) -> bool {
     for d in s.drafts {
         let empty = d.text.is_empty() && d.state is .Taken
         if d.out || d.text != d.kept && !empty || d.state is .Unsure { return false }
@@ -336,7 +336,7 @@ pub fn Fio.all_kept(s: Fio) -> bool {
 }
 
 /// What to say when the open chat's reply would be lost by quitting now. Empty when it would not.
-pub fn Fio.trouble(s: Fio) -> str {
+pub fn Inbox.trouble(s: Inbox) -> str {
     if !s.memory.on { return "" }
     let .Some(i) = s.draft_at(s.open) else { return "" }
     let d = s.drafts[i].clone()

@@ -1,7 +1,7 @@
 // A single background decoder serves the active chat. Each queued request owns
 // its private store directory descriptor. The UI never needs a file path here.
-#ifndef FIO_THUMB_QUEUE_H
-#define FIO_THUMB_QUEUE_H
+#ifndef WBLOOD_THUMB_QUEUE_H
+#define WBLOOD_THUMB_QUEUE_H
 
 #include <pthread.h>
 #include <stdbool.h>
@@ -85,7 +85,7 @@ static void thumb_finish(ThumbDone done) {
 
 // The oldest finished thumbnail, with [status, kind, width, height, ms, pages].
 // UINT64_MAX means nothing was taken. A result with no pixels returns zero.
-uint64_t fio_ui_thumb_take(uint8_t *key, size_t key_cap, uint64_t *info, size_t info_cap, uint8_t *rgba, size_t rgba_cap) {
+uint64_t wblood_ui_thumb_take(uint8_t *key, size_t key_cap, uint64_t *info, size_t info_cap, uint8_t *rgba, size_t rgba_cap) {
     if (key_cap < THUMB_KEY || info_cap < 6) return UINT64_MAX;
     pthread_mutex_lock(&thumb_lock);
     if (!ready_count) {
@@ -107,7 +107,7 @@ uint64_t fio_ui_thumb_take(uint8_t *key, size_t key_cap, uint64_t *info, size_t 
     return fits ? bytes : 0;
 }
 
-uint64_t fio_ui_thumb_ready(void) {
+uint64_t wblood_ui_thumb_ready(void) {
     pthread_mutex_lock(&thumb_lock);
     uint64_t n = ready_count;
     pthread_mutex_unlock(&thumb_lock);
@@ -115,7 +115,7 @@ uint64_t fio_ui_thumb_ready(void) {
 }
 
 // The worker owns the active descriptor. It drops its result when the epoch changes.
-void fio_ui_thumb_forget(void) {
+void wblood_ui_thumb_forget(void) {
     pthread_mutex_lock(&thumb_lock);
     thumb_epoch++;
     for (unsigned i = 0; i < waiting_count; i++) if (pending[i].store >= 0) close(pending[i].store);

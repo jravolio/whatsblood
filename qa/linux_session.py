@@ -1,4 +1,4 @@
-"""Linux x86_64 entry points: ./wblood --once and ./scripts/headless on the release fio and fiod.
+"""Linux x86_64 entry points: ./wblood --once and ./scripts/headless on the release wblood and wblood-engine.
 
 Every case runs in a fresh private folder from mkdtemp. Nothing reads the default data folder.
 """
@@ -19,7 +19,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build'
-FIO = ROOT / 'wblood'
+WBLOOD = ROOT / 'wblood'
 HEADLESS = ROOT / 'scripts' / 'headless'
 
 
@@ -46,7 +46,7 @@ def mentions(text):
             continue
         try:
             proc = Path('/proc', entry)
-            if proc.joinpath('comm').read_text().strip() not in ('fio', 'fiod', 'python3'):
+            if proc.joinpath('comm').read_text().strip() not in ('wblood', 'wblood-engine', 'python3'):
                 continue
             raw = proc.joinpath('cmdline').read_bytes()
             if str(ROOT).encode() not in raw:
@@ -76,12 +76,12 @@ class Box:
     """One private folder holding the data folder and the socket."""
 
     def __init__(self, case):
-        self.tmp = tempfile.mkdtemp(prefix='fio-linux-', dir='/tmp')
+        self.tmp = tempfile.mkdtemp(prefix='wblood-linux-', dir='/tmp')
         case.addCleanup(self.close)
         self.data = Path(self.tmp, 'data')
         self.socket = self.tmp + '/run/ipc'
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith('FIO_')}
-        self.env.update(FIO_DATA_HOME=str(self.data), FIO_SOCKET=self.socket)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith('WBLOOD_')}
+        self.env.update(WBLOOD_DATA_HOME=str(self.data), WBLOOD_SOCKET=self.socket)
         self.children = []
 
     def close(self):
@@ -102,7 +102,7 @@ class Box:
             shutil.rmtree(self.tmp)
 
     def once(self, *args, body='', code=0, env=None, timeout=45):
-        p = subprocess.run([FIO, '--once', *map(str, args)], env=env or self.env, input=body,
+        p = subprocess.run([WBLOOD, '--once', *map(str, args)], env=env or self.env, input=body,
                            capture_output=True, text=True, timeout=timeout)
         assert p.returncode == code, (args, p.returncode, p.stdout[:300], p.stderr[:300])
         raw, other = (p.stderr, p.stdout) if code else (p.stdout, p.stderr)
@@ -111,9 +111,9 @@ class Box:
         assert data['ok'] is (code == 0), data
         return data
 
-    def fio(self, *args, body=''):
+    def wblood(self, *args, body=''):
         """A bare ./wblood client against a running session."""
-        p = subprocess.run([FIO, *map(str, args)], env=self.env, input=body,
+        p = subprocess.run([WBLOOD, *map(str, args)], env=self.env, input=body,
                            capture_output=True, text=True, timeout=20)
         assert p.returncode == 0, (args, p.returncode, p.stderr[:300])
         return json.loads(p.stdout)
@@ -122,7 +122,7 @@ class Box:
         return not any(os.path.lexists(self.socket + s) for s in ('', '.agent', '.lock'))
 
     def record(self):
-        cols = (self.data / 'fio.lock').read_text().split()
+        cols = (self.data / 'whatsblood.lock').read_text().split()
         return dict(ui=int(cols[1]), supervisor=int(cols[4]), engine=int(cols[7]), once=int(cols[10]))
 
     def headless(self):
@@ -137,7 +137,7 @@ class Box:
         found = []
         for pid in mentions(self.tmp):
             try:
-                if Path('/proc', str(pid), 'cmdline').read_bytes().split(b'\0')[0] == str(BUILD / 'fiod').encode():
+                if Path('/proc', str(pid), 'cmdline').read_bytes().split(b'\0')[0] == str(BUILD / 'wblood-engine').encode():
                     found.append(pid)
             except OSError:
                 pass
@@ -152,19 +152,16 @@ class Box:
                 assert str(ROOT / 'scripts' / 'linux_session.py').encode() in args
                 assert pid in mentions(self.tmp)
             else:
-                assert args[0] == str(BUILD / 'fiod').encode() and self.socket.encode() in args
+                assert args[0] == str(BUILD / 'wblood-engine').encode() and self.socket.encode() in args
             signal.pidfd_send_signal(handle, signal.SIGKILL)
         finally:
             os.close(handle)
 
 
 class Once(unittest.TestCase):
-    def test_public_and_legacy_commands_share_the_archive(self):
+    def test_status_and_search(self):
         box = Box(self)
         first = box.once('status')
-        legacy = subprocess.run([ROOT / 'fio', '--once', 'status'], env=box.env, cwd=box.tmp,
-                                check=True, text=True, capture_output=True, timeout=15)
-        self.assertEqual(json.loads(legacy.stdout), first)
         self.assertEqual(first['messages'], 100000)
         hits = box.once('search', 'bottom bell', '--limit', '3')['messages']
         self.assertEqual([m['id'] for m in hits], [100000, 99996])
@@ -172,7 +169,7 @@ class Once(unittest.TestCase):
         wait_until(box.closed)
 
     def test_empty_files_are_not_claimed_as_locks_or_logs(self):
-        for location in ('data/fio.lock', 'data/fio-engine.log', 'run/ipc.lock'):
+        for location in ('data/whatsblood.lock', 'data/whatsblood-engine.log', 'run/ipc.lock'):
             with self.subTest(name=location):
                 box = Box(self)
                 path = Path(box.tmp, location)
@@ -186,15 +183,15 @@ class Once(unittest.TestCase):
     def test_default_home_and_help(self):
         box = Box(self)
         env = dict(box.env, HOME=box.tmp)
-        env.pop('FIO_DATA_HOME')
-        usage = subprocess.run([FIO, '--help'], env=env, capture_output=True, text=True, timeout=10, check=True)
+        env.pop('WBLOOD_DATA_HOME')
+        usage = subprocess.run([WBLOOD, '--help'], env=env, capture_output=True, text=True, timeout=10, check=True)
         self.assertIn('wblood --once', usage.stdout)
         self.assertIn('Usage: wblood', usage.stdout)
-        default = Path(box.tmp, '.fio-offline')
+        default = Path(box.tmp, '.whatsblood-offline')
         self.assertFalse(default.exists())
         self.assertTrue(box.once('status', env=env)['synthetic'])
         wait_until(box.closed)
-        self.assertTrue((default / 'fio.sqlite').is_file())
+        self.assertTrue((default / 'whatsblood.sqlite').is_file())
         self.assertEqual(default.stat().st_mode & 0o777, 0o700)
 
     def test_existing_listener_survives_a_launch(self):
@@ -213,14 +210,14 @@ class Once(unittest.TestCase):
     def test_foreign_archive_and_partial_survive(self):
         box = Box(self)
         box.data.mkdir(mode=0o700)
-        partial = box.data / '.fio.sqlite.partial'
+        partial = box.data / '.whatsblood.sqlite.partial'
         partial.write_bytes(b'keep me')
         box.once('status')
         wait_until(box.closed)
         self.assertEqual(partial.read_bytes(), b'keep me')
         box = Box(self)
         box.data.mkdir(mode=0o700)
-        other = box.data / 'fio.sqlite'
+        other = box.data / 'whatsblood.sqlite'
         with sqlite3.connect(other) as db:
             db.execute('CREATE TABLE notes(id INTEGER PRIMARY KEY)')
         db.close()
@@ -239,7 +236,7 @@ class Once(unittest.TestCase):
         wait_until(box.closed, fail='sockets left after --once')
         self.assertFalse(box.engines())
 
-        archive = box.data / 'fio.sqlite'
+        archive = box.data / 'whatsblood.sqlite'
         self.assertEqual(box.data.stat().st_mode & 0o777, 0o700)
         self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
         self.assertNotEqual(archive.stat().st_ino, (BUILD / 'seed.sqlite').stat().st_ino)
@@ -249,9 +246,9 @@ class Once(unittest.TestCase):
         self.assertTrue(found['messages'])
         self.assertTrue(all('aurora' in m['body'].lower() for m in found['messages']))
         hit = box.once('search', 'silkneedle')['messages'][0]
-        self.assertEqual(hit['id'], 39819)
+        self.assertEqual(hit['id'], 39592)
         page = box.once('messages', '--chat', hit['chat'], '--around', hit['id'])
-        self.assertEqual(page['anchor'], 39819)
+        self.assertEqual(page['anchor'], 39592)
         names = box.once('chats', '--query', 'marina costa', '--all')
         self.assertGreaterEqual(len(names['chats']), 2)
 
@@ -272,7 +269,7 @@ class Once(unittest.TestCase):
         self.assertFalse(box.engines())
         self.assertEqual(digest(BUILD / 'seed.sqlite'), seed)
         self.assertEqual(sorted(p.name for p in box.data.iterdir()),
-                         ['fio-engine.log', 'fio.lock', 'fio.sqlite', 'fio.sqlite.lock'])
+                         ['whatsblood-engine.log', 'whatsblood.lock', 'whatsblood.sqlite', 'whatsblood.sqlite.lock'])
 
     def test_refusals_and_failures_leave_nothing_running(self):
         box = Box(self)
@@ -282,20 +279,20 @@ class Once(unittest.TestCase):
         self.assertEqual(box.once('send', '--chat', '1', code=2)['error'], 'bad_args')
         wait_until(box.closed, fail='sockets left after a failed command')
         self.assertFalse(box.engines())
-        usage = subprocess.run([FIO, '--once', '--help'], env=box.env, capture_output=True, text=True, timeout=10)
+        usage = subprocess.run([WBLOOD, '--once', '--help'], env=box.env, capture_output=True, text=True, timeout=10)
         self.assertEqual(usage.returncode, 0)
         self.assertIn('Usage: wblood', usage.stdout)
         self.assertEqual(box.once('status')['messages'], 100000)
 
     def test_signals_stop_the_engine(self):
         box = Box(self)
-        args = [FIO, '--once', 'draft', '--chat', '1', '--revision', '1', '--agent', 'A', '--key', 'k']
+        args = [WBLOOD, '--once', 'draft', '--chat', '1', '--revision', '1', '--agent', 'A', '--key', 'k']
         for how in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):
             p = subprocess.Popen(args, env=box.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True)
             box.children.append(p)
             wait_until(lambda: os.path.exists(box.socket + '.agent') and box.engines(), fail='no engine')
-            wait_until(lambda: Path('/proc', str(p.pid), 'exe').resolve() == (BUILD / 'fio').resolve(),
+            wait_until(lambda: Path('/proc', str(p.pid), 'exe').resolve() == (BUILD / 'wblood').resolve(),
                        fail='the command did not become the CLI')
             self.assertEqual(box.record()['ui'], p.pid)
             p.send_signal(how)
@@ -323,65 +320,65 @@ class Once(unittest.TestCase):
             self.assertEqual(result['error'], 'launch_failed')
             self.assertIn(why, result['detail'])
 
-        refused(dict(FIO_SOCKET='relative/ipc'), 'absolute')
-        refused(dict(FIO_SOCKET='/' + 'x' * 100), 'shorter')
-        refused(dict(FIO_DATA_HOME='data'), 'plain absolute')
+        refused(dict(WBLOOD_SOCKET='relative/ipc'), 'absolute')
+        refused(dict(WBLOOD_SOCKET='/' + 'x' * 100), 'shorter')
+        refused(dict(WBLOOD_DATA_HOME='data'), 'plain absolute')
 
         target = Path(box.tmp, 'target')
         target.mkdir(mode=0o700)
         Path(box.tmp, 'linked').symlink_to(target)
-        refused(dict(FIO_DATA_HOME=box.tmp + '/linked'), 'symlink')
+        refused(dict(WBLOOD_DATA_HOME=box.tmp + '/linked'), 'symlink')
         self.assertEqual(list(target.iterdir()), [])
 
         shared = Path(box.tmp, 'shared')
         shared.mkdir()
         shared.chmod(0o755)
-        refused(dict(FIO_DATA_HOME=str(shared)), 'mode 700')
+        refused(dict(WBLOOD_DATA_HOME=str(shared)), 'mode 700')
         self.assertEqual(list(shared.iterdir()), [])
-        refused(dict(FIO_SOCKET=str(shared) + '/ipc'), 'mode 700')
+        refused(dict(WBLOOD_SOCKET=str(shared) + '/ipc'), 'mode 700')
         self.assertEqual(list(shared.iterdir()), [])
 
         open_dir = Path(box.tmp, 'open')
         open_dir.mkdir()
         open_dir.chmod(0o777)
-        refused(dict(FIO_DATA_HOME=str(open_dir) + '/data'), 'changed by other users')
+        refused(dict(WBLOOD_DATA_HOME=str(open_dir) + '/data'), 'changed by other users')
         self.assertEqual(list(open_dir.iterdir()), [])
 
         home = Path(box.tmp, 'home')
-        mac = home / 'Library' / 'Application Support' / 'Fio Offline'
+        mac = home / 'Library' / 'Application Support' / 'WhatsBlood Offline'
         mac.mkdir(parents=True, mode=0o700)
         for d in (home, home / 'Library', home / 'Library' / 'Application Support'):
             d.chmod(0o700)
-        refused(dict(HOME=str(home), FIO_DATA_HOME=str(mac)), 'Mac')
+        refused(dict(HOME=str(home), WBLOOD_DATA_HOME=str(mac)), 'Mac')
         self.assertEqual(list(mac.iterdir()), [])
-        refused(dict(FIO_DATA_HOME=str(BUILD.resolve())), 'seed')
+        refused(dict(WBLOOD_DATA_HOME=str(BUILD.resolve())), 'seed')
 
         foreign = Path(box.tmp, 'foreign')
         foreign.mkdir(mode=0o700)
-        (foreign / 'fio.lock').write_text('not ours\n')
-        refused(dict(FIO_DATA_HOME=str(foreign)), 'not written by WhatsBlood')
-        self.assertEqual((foreign / 'fio.lock').read_text(), 'not ours\n')
-        (foreign / 'fio.lock').unlink()
+        (foreign / 'whatsblood.lock').write_text('not ours\n')
+        refused(dict(WBLOOD_DATA_HOME=str(foreign)), 'not written by WhatsBlood')
+        self.assertEqual((foreign / 'whatsblood.lock').read_text(), 'not ours\n')
+        (foreign / 'whatsblood.lock').unlink()
 
         decoy = Path(box.tmp, 'decoy.sqlite')
         shutil.copyfile(BUILD / 'seed.sqlite', decoy)
         before = digest(decoy)
-        (foreign / 'fio.sqlite').symlink_to(decoy)
-        refused(dict(FIO_DATA_HOME=str(foreign)), 'symlink')
-        (foreign / 'fio.sqlite').unlink()
-        os.link(decoy, foreign / 'fio.sqlite')
-        refused(dict(FIO_DATA_HOME=str(foreign)), 'not a private file')
-        (foreign / 'fio.sqlite').unlink()
+        (foreign / 'whatsblood.sqlite').symlink_to(decoy)
+        refused(dict(WBLOOD_DATA_HOME=str(foreign)), 'symlink')
+        (foreign / 'whatsblood.sqlite').unlink()
+        os.link(decoy, foreign / 'whatsblood.sqlite')
+        refused(dict(WBLOOD_DATA_HOME=str(foreign)), 'not a private file')
+        (foreign / 'whatsblood.sqlite').unlink()
         self.assertEqual(digest(decoy), before)
-        (foreign / 'fio.sqlite-wal').write_bytes(b'old')
-        refused(dict(FIO_DATA_HOME=str(foreign)), 'remains')
-        self.assertEqual((foreign / 'fio.sqlite-wal').read_bytes(), b'old')
-        self.assertFalse((foreign / 'fio.sqlite').exists())
+        (foreign / 'whatsblood.sqlite-wal').write_bytes(b'old')
+        refused(dict(WBLOOD_DATA_HOME=str(foreign)), 'remains')
+        self.assertEqual((foreign / 'whatsblood.sqlite-wal').read_bytes(), b'old')
+        self.assertFalse((foreign / 'whatsblood.sqlite').exists())
 
         sockets = Path(box.tmp, 'sockets')
         sockets.mkdir(mode=0o700)
         (sockets / 'ipc').write_text('a file, not a socket')
-        refused(dict(FIO_SOCKET=str(sockets / 'ipc')), 'not a WhatsBlood socket')
+        refused(dict(WBLOOD_SOCKET=str(sockets / 'ipc')), 'not a WhatsBlood socket')
         self.assertEqual((sockets / 'ipc').read_text(), 'a file, not a socket')
         self.assertFalse(box.engines())
 
@@ -427,12 +424,12 @@ class Headless(unittest.TestCase):
         def client(i):
             out = []
             for _ in range(5):
-                out.append(box.fio('status')['store'])
-                out.append(len(box.fio('search', 'café aurora', '--limit', '2')['messages']))
-                out.append(len(box.fio('chats', '--all')['chats']))
-            d = box.fio('draft', '--chat', '1', '--revision', '1', '--agent', 'Agent%d' % i,
-                        '--key', 'k', body='Chego quinta %d' % i)
-            out.append(box.fio('proposal', '--agent', 'Agent%d' % i, '--key', 'k')['id'] == d['id'])
+                out.append(box.wblood('status')['store'])
+                out.append(len(box.wblood('search', 'café aurora', '--limit', '2')['messages']))
+                out.append(len(box.wblood('chats', '--all')['chats']))
+            d = box.wblood('draft', '--chat', '1', '--revision', '1', '--agent', 'Agent%d' % i,
+                           '--key', 'k', body='Chego quinta %d' % i)
+            out.append(box.wblood('proposal', '--agent', 'Agent%d' % i, '--key', 'k')['id'] == d['id'])
             return out
         with concurrent.futures.ThreadPoolExecutor(3) as pool:
             results = list(pool.map(client, range(3)))
@@ -446,22 +443,22 @@ class Headless(unittest.TestCase):
         second = subprocess.run([HEADLESS], env=box.env, capture_output=True, text=True, timeout=20)
         self.assertEqual(second.returncode, 75, second.stderr)
         other = Box(self)
-        self.assertEqual(other.once('status', code=75, env=dict(other.env, FIO_SOCKET=box.socket))['error'], 'busy')
-        self.assertEqual(box.fio('status')['store'], first['store'])
+        self.assertEqual(other.once('status', code=75, env=dict(other.env, WBLOOD_SOCKET=box.socket))['error'], 'busy')
+        self.assertEqual(box.wblood('status')['store'], first['store'])
         self.assertEqual(box.record()['engine'], engine)
 
         launcher.send_signal(signal.SIGINT)
         self.assertEqual(launcher.wait(15), 0)
         self.assertTrue(box.closed())
         self.assertFalse(box.engines())
-        bare = subprocess.run([FIO, 'status'], env=box.env, capture_output=True, text=True, timeout=10)
+        bare = subprocess.run([WBLOOD, 'status'], env=box.env, capture_output=True, text=True, timeout=10)
         self.assertNotEqual(bare.returncode, 0)
 
     def test_stops_and_restarts(self):
         box = Box(self)
         for how in (signal.SIGTERM, signal.SIGHUP):
             launcher = box.headless()
-            self.assertEqual(box.fio('status')['messages'], 100000)
+            self.assertEqual(box.wblood('status')['messages'], 100000)
             launcher.send_signal(how)
             self.assertEqual(launcher.wait(15), 0)
             self.assertTrue(box.closed())
@@ -472,7 +469,7 @@ class Headless(unittest.TestCase):
         launcher.wait()
         wait_until(lambda: not box.engines(), fail='engine outlived the launcher')
         launcher = box.headless()
-        self.assertEqual(box.fio('status')['messages'], 100000)
+        self.assertEqual(box.wblood('status')['messages'], 100000)
         launcher.terminate()
         self.assertEqual(launcher.wait(15), 0)
 

@@ -236,14 +236,14 @@ class Integration(unittest.TestCase):
         self.assertEqual(a.req('send', **dict(send, store='a different archive'))['error'], 'store_changed')
         # Force the final part of the write to fail, even after the message insert.
         with contextlib.closing(sqlite3.connect(a.db)) as db:
-            db.execute("CREATE TRIGGER reject_clear BEFORE UPDATE ON fiod_composers "
+            db.execute("CREATE TRIGGER reject_clear BEFORE UPDATE ON wblood_composers "
                        "WHEN NEW.body='' BEGIN SELECT RAISE(ABORT,'test'); END")
             db.commit()
             self.assertEqual(a.req('send', **send)['error'], 'storage')
             self.assertEqual(a.cli('status')['messages'], 100000)
             self.assertEqual(a.cli('status')['seq'], 0)
             self.assertEqual(a.req('resume')['composers'], [dict(chat=1, revision=1, body=prior)])
-            self.assertEqual(a.sql('SELECT * FROM fiod_sent_editors'), [])
+            self.assertEqual(a.sql('SELECT * FROM wblood_sent_editors'), [])
             db.execute('DROP TRIGGER reject_clear')
             db.commit()
         sent = a.req('send', **send)
@@ -286,7 +286,7 @@ class Integration(unittest.TestCase):
         made = a.cli('draft', '--chat', 1, '--revision', 1, '--agent', 'Compass', stdin=words)
         self.assertTrue(a.req('approve', id=made['id'], revision=1)['ok'])
         self.assertEqual(reply(), dict(chat=1, revision=1, body=words))
-        self.assertEqual(a.sql('SELECT * FROM fiod_sent_editors'), [])
+        self.assertEqual(a.sql('SELECT * FROM wblood_sent_editors'), [])
         # Another window changes the reply, sends it and types on. Only numbers are kept.
         save('Chego às 20h', 1)
         self.assertEqual(a.req('send', chat=1, store=store, revision=2, editor_revision=2,
@@ -294,8 +294,8 @@ class Integration(unittest.TestCase):
         save('Levo o vinho', 3)
         after = dict(chat=1, revision=4, body='Levo o vinho', sent_revision=2)
         self.assertEqual(reply(), after)
-        self.assertEqual(a.sql('SELECT chat, revision FROM fiod_sent_editors'), [(1, 2)])
-        self.assertEqual([c[1] for c in a.sql('PRAGMA table_info(fiod_sent_editors)')], ['chat', 'revision'])
+        self.assertEqual(a.sql('SELECT chat, revision FROM wblood_sent_editors'), [(1, 2)])
+        self.assertEqual([c[1] for c in a.sql('PRAGMA table_info(wblood_sent_editors)')], ['chat', 'revision'])
         a.close()
         a.start()
         self.assertEqual(reply(), after)
@@ -396,7 +396,7 @@ class Integration(unittest.TestCase):
         a = self.app
         a.req('incoming',chat=2,sender='Inês',body='Friday')
         checkpoint = a.home / 'qa.seq'
-        output = subprocess.run([BUILD/'fio','watch','--checkpoint',checkpoint,'--timeout','1'],
+        output = subprocess.run([BUILD/'wblood','watch','--checkpoint',checkpoint,'--timeout','1'],
                                 capture_output=True,env=a.env,text=True,timeout=4,check=True)
         self.assertEqual(json.loads(output.stdout)['seq'], 1)
         saved = json.loads(checkpoint.read_text())
@@ -433,7 +433,7 @@ class Integration(unittest.TestCase):
         a = self.app
         for i in range(3):
             self.assertTrue(a.req('incoming', chat=1, sender='Marina', body='Follow-up %d'%i)['ok'])
-        watch = subprocess.Popen([BUILD / 'fio','watch','--after','2'],
+        watch = subprocess.Popen([BUILD / 'wblood','watch','--after','2'],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=a.env, bufsize=0)
         self.addCleanup(stop,watch)
         with selectors.DefaultSelector() as select:
@@ -453,7 +453,7 @@ class Integration(unittest.TestCase):
         paths = [a.home / f'worker-{i}.seq' for i in range(3)]
 
         def follow(path, first, last):
-            result = subprocess.run([BUILD/'fio', 'watch', '--checkpoint', path,
+            result = subprocess.run([BUILD/'wblood', 'watch', '--checkpoint', path,
                                      '--timeout', '1', '--limit', '1'],
                                     env=a.env, capture_output=True, text=True, check=True, timeout=6)
             events = [json.loads(line) for line in result.stdout.splitlines()]

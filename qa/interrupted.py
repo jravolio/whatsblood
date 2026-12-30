@@ -13,8 +13,8 @@ from resume import screen, WINE, EVENING, NEXT
 
 def launch(app, scene, ipc):
     dest = app.home / (scene+'.png')
-    env = dict(app.env, FIO_SOCKET=str(ipc), FIO_LANGUAGE='pt', FIO_SIZE='1180x760',
-               FIO_SNAPSHOT=str(dest), FIO_SCENE='resume-'+scene)
+    env = dict(app.env, WBLOOD_SOCKET=str(ipc), WBLOOD_LANGUAGE='pt', WBLOOD_SIZE='1180x760',
+               WBLOOD_SNAPSHOT=str(dest), WBLOOD_SCENE='resume-'+scene)
     return subprocess.Popen([bundle_executable(), '--attach'], env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 

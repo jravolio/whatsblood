@@ -8,7 +8,7 @@ priv fn voice_of(chat: u64, revision: u64) -> WireResult {
 priv fn same_archive(events: Vec<WireEvent>) -> WireResult { WireResult { ok: true, store: STORE, events: events.clone() } }
 
 /// Asked for from chat 2's own menu, or for all chats from the settings.
-priv fn wanting(everywhere: bool) -> Fio {
+priv fn wanting(everywhere: bool) -> Inbox {
     let s = if everywhere { in_settings() } else { home(stored(1, [])) }
     s.seq = 40
     if everywhere { s.act(action("voiceFileAll")) } else {
@@ -18,19 +18,19 @@ priv fn wanting(everywhere: bool) -> Fio {
     s
 }
 
-priv fn measure(mut s: Fio, move r: WireResult) {
+priv fn measure(mut s: Inbox, move r: WireResult) {
     let gen = s.voice_file.gen
     s.jobs.clear()
     done(mut s, .VoiceFile { gen }, move r)
 }
 
-priv fn confirm_archive(mut s: Fio, move r: WireResult) {
+priv fn confirm_archive(mut s: Inbox, move r: WireResult) {
     let gen = s.voice_file.gen
     done(mut s, .VoiceFileCheck { gen }, move r)
 }
 
 /// The names of the files offered, whatever their format.
-priv fn on_offer(s: Fio) -> Vec<str> {
+priv fn on_offer(s: Inbox) -> Vec<str> {
     let out: Vec<str> = []
     for a in s.acts {
         if a is .ExportVoice { name, .. } { out.push(name.clone()) }
@@ -142,7 +142,7 @@ test "a chat that is locked or removed meanwhile takes both files with it" {
 }
 
 test "without a known archive nothing is measured" {
-    let s = Fio.new(look_of(1, false))
+    let s = Inbox.new(look_of(1, false))
     s.act(action("voiceFileAll"))
     assert asked(s, "voice") == 0 && s.menu.name == "info"
 }

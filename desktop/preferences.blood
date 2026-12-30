@@ -20,7 +20,7 @@ pub fn decode_preferences(data: [u8]) -> Option<Preferences> {
     .Some(move p)
 }
 
-pub fn Fio.option_value(s: Fio, key: str) -> str {
+pub fn Inbox.option_value(s: Inbox, key: str) -> str {
     if s.menu.name=="profile" {
         if key=="name" { return s.prefs.name.clone() }
         if key=="about" { return s.prefs.about.clone() }
@@ -50,7 +50,7 @@ pub fn Fio.option_value(s: Fio, key: str) -> str {
     ""
 }
 
-priv fn Fio.keywords(s: Fio, key: str) -> str {
+priv fn Inbox.keywords(s: Inbox, key: str) -> str {
     match key {
         "chats" => s.tr("Salvar em Downloads | Baixar | Verificar ortografia | Arquivar todas as conversas | Limpar todas as conversas | Apagar todas as conversas | Rascunhos",
             "Save to Downloads | Check spelling | Archive all chats | Clear all chats | Delete all chats | Drafts")
@@ -69,7 +69,7 @@ priv fn Fio.keywords(s: Fio, key: str) -> str {
     }
 }
 
-pub fn Fio.settings_matches(s: Fio, text: str) -> Vec<Choice> {
+pub fn Inbox.settings_matches(s: Inbox, text: str) -> Vec<Choice> {
     let query = fold(text.trim())
     let rows = s.settings_items()
     if query.is_empty() { return rows }

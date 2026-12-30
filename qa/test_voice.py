@@ -680,7 +680,7 @@ class OwnFile(Archive):
             thread.start()
             for args in ((), ('--from', str(path)), ('--from', str(bound))):
                 p = subprocess.run([*self.app.client, 'voice', '--chat', '1', *args, '--markdown'], cwd=self.app.home,
-                                   env=dict(self.app.env, FIO_SOCKET=proxy), timeout=7, capture_output=True)
+                                   env=dict(self.app.env, WBLOOD_SOCKET=proxy), timeout=7, capture_output=True)
                 self.assertEqual((p.returncode, p.stderr), (0, b''))
                 self.assertNotIn(b'decoy', p.stdout)
                 self.assertEqual(b'onlyana' in p.stdout, bool(args))

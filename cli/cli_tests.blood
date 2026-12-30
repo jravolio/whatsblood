@@ -1,4 +1,4 @@
-namespace fio_cli
+namespace wblood_cli
 
 priv fn parse(args: Vec<str>) -> Command fails { cli.Usage, Failure } {
     let command = cli.parse<Command>(args)?
@@ -165,7 +165,7 @@ test "queries are at most 512 bytes" {
 }
 
 test "the agent socket is beside the base path" {
-    assert agent_socket("/tmp/fio/s")? == "/tmp/fio/s.agent"
+    assert agent_socket("/tmp/wblood/s")? == "/tmp/wblood/s.agent"
 }
 
 test "draft bodies lose only final newlines" {

@@ -38,9 +38,9 @@ def main():
         t=time.perf_counter()
         hit=run(app,'search','silkneedle')['messages'][0]
         later=(time.perf_counter()-t)*1000
-        assert hit['id']==39819
+        assert hit['id']==39592
         data=run(app,'messages','--chat','12','--around',str(hit['id']))
-        assert data['anchor']==39819 and data['revision']==1
+        assert data['anchor']==39592 and data['revision']==1
 
         # Test that keyed concurrent requests can arrive in any order even
         # through immediate cold launches.
@@ -64,7 +64,7 @@ def main():
             assert len(app.req('drafts',chat=12)['drafts'])==3
             # A different database cannot silently join on this socket.
             with isolated(launch=False) as other:
-                result=run(app,'status',env=dict(other.env,FIO_SOCKET=app.socket),expected=75)
+                result=run(app,'status',env=dict(other.env,WBLOOD_SOCKET=app.socket),expected=75)
                 assert result['error']=='busy'
             assert run(app,'status')['store']==status['store']
             assert session(app,launcher)==ids

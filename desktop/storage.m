@@ -1,4 +1,4 @@
-// Measures what Fio keeps in its data folder, for the storage pages: the archive, and the store that
+// Measures what WhatsBlood keeps in its data folder, for the storage pages: the archive, and the store that
 // clips.m writes. It reads names and sizes, never contents, never follows a link, and changes nothing.
 // The folder is read beside the main thread. Everything else here belongs to the main thread.
 #if !__has_feature(objc_arc)
@@ -22,22 +22,22 @@ enum { DISK_PHOTO = 1, DISK_VIDEO, DISK_AUDIO, DISK_DOCUMENT };
 static const off_t kLargestClip = 256 << 20; // As clips.m has it. It opens nothing larger.
 typedef struct { char key[DISK_KEY]; uint64_t kind, bytes; } DiskFile;
 
-@interface FioDisk : NSObject {
+@interface WBDisk : NSObject {
 @public
     BOOL failed;
     uint64_t archive, store;
     NSMutableData *files; // Of DiskFile, by key.
 }
 @end
-@implementation FioDisk
+@implementation WBDisk
 @end
 
 static _Atomic uint64_t g_disk_turn; // Goes up with every request, which stops the one in progress.
 static os_unfair_lock g_disk_lock = OS_UNFAIR_LOCK_INIT; // For what follows, which the worker shares.
 static NSString *g_disk_next; // Only the newest request waits for the one worker.
 static BOOL g_disk_working;
-static FioDisk *g_disk_found;
-static FioDisk *g_disk_taken; // Main thread only, until its files are read.
+static WBDisk *g_disk_found;
+static WBDisk *g_disk_taken; // Main thread only, until its files are read.
 
 // Whether it is a plain file of this person's, never a link of either kind.
 static BOOL disk_file(int folder, const char *name, off_t *size) {
@@ -75,7 +75,7 @@ static uint64_t disk_kind(NSString *ext, NSMutableDictionary<NSString *, NSNumbe
     return kind.unsignedLongLongValue;
 }
 
-static BOOL measure_store(int folder, FioDisk *disk, uint64_t turn) {
+static BOOL measure_store(int folder, WBDisk *disk, uint64_t turn) {
     int fd = openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     DIR *list = fd < 0 ? NULL : fdopendir(fd);
     if (!list) { if (fd >= 0) close(fd); return NO; }
@@ -104,12 +104,12 @@ static BOOL measure_store(int folder, FioDisk *disk, uint64_t turn) {
     return YES;
 }
 
-static FioDisk *measure_disk(NSString *home, uint64_t turn) {
-    FioDisk *disk = [FioDisk new];
+static WBDisk *measure_disk(NSString *home, uint64_t turn) {
+    WBDisk *disk = [WBDisk new];
     disk->files = [NSMutableData data];
     int folder = disk_folder(AT_FDCWD, home.fileSystemRepresentation, 022), store = -1;
     off_t size;
-    if (folder >= 0) for (NSString *name in @[ @"fio.sqlite", @"fio.sqlite-wal", @"fio.sqlite-shm" ])
+    if (folder >= 0) for (NSString *name in @[ @"whatsblood.sqlite", @"whatsblood.sqlite-wal", @"whatsblood.sqlite-shm" ])
         if (disk_file(folder, name.UTF8String, &size)) disk->archive += (uint64_t)size;
     if (folder >= 0) store = disk_folder(folder, "clips", 077);
     // An archive without files has no folder for them.
@@ -128,7 +128,7 @@ static void measure_disks(void) {
         g_disk_working = home != nil;
         os_unfair_lock_unlock(&g_disk_lock);
         if (!home) return;
-        FioDisk *disk = measure_disk(home, turn);
+        WBDisk *disk = measure_disk(home, turn);
         os_unfair_lock_lock(&g_disk_lock);
         if (turn == g_disk_turn) g_disk_found = disk;
         os_unfair_lock_unlock(&g_disk_lock);
@@ -137,19 +137,19 @@ static void measure_disks(void) {
 
 // Has the archive folder `home` measured, in place of any request before it. Empty is the default folder,
 // except in a snapshot or a probe, which has to name its own.
-void fio_ui_storage_scan(const uint8_t *home, size_t len) {
+void wblood_ui_storage_scan(const uint8_t *home, size_t len) {
     @autoreleasepool {
-        const char *snapshot = getenv("FIO_SNAPSHOT"), *probe = getenv("FIO_PROBE");
+        const char *snapshot = getenv("WBLOOD_SNAPSHOT"), *probe = getenv("WBLOOD_PROBE");
         BOOL hidden = (snapshot && *snapshot) || (probe && *probe);
         NSString *path = len && memchr(home, 0, len) ? nil : [[NSString alloc] initWithBytes:home length:len encoding:NSUTF8StringEncoding];
-        if (path && !path.length && !hidden) path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Fio Offline"];
+        if (path && !path.length && !hidden) path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/WhatsBlood Offline"];
         if (![path hasPrefix:@"/"]) path = nil;
         os_unfair_lock_lock(&g_disk_lock);
         g_disk_turn++;
         g_disk_next = path;
         g_disk_found = nil;
         if (!path) {
-            g_disk_found = [FioDisk new];
+            g_disk_found = [WBDisk new];
             g_disk_found->failed = YES;
         }
         BOOL start = path && !g_disk_working;
@@ -161,11 +161,11 @@ void fio_ui_storage_scan(const uint8_t *home, size_t len) {
 }
 
 // Hands over the newest result once: 0 there is none yet, 1 measured, 2 not possible. `out` gets the bytes
-// of the archive, those of the store, and how many files fio_ui_storage_files has.
-uint64_t fio_ui_storage_found(uint64_t *out, size_t cap) {
+// of the archive, those of the store, and how many files wblood_ui_storage_files has.
+uint64_t wblood_ui_storage_found(uint64_t *out, size_t cap) {
     if (cap < 3) return 0;
     os_unfair_lock_lock(&g_disk_lock);
-    FioDisk *disk = g_disk_found;
+    WBDisk *disk = g_disk_found;
     g_disk_found = nil;
     os_unfair_lock_unlock(&g_disk_lock);
     if (!disk) return 0;
@@ -177,7 +177,7 @@ uint64_t fio_ui_storage_found(uint64_t *out, size_t cap) {
 }
 
 // The files a message can hold: 32 bytes of key for each, and its kind and size.
-uint64_t fio_ui_storage_files(uint8_t *keys, size_t keys_cap, uint64_t *facts, size_t facts_cap) {
+uint64_t wblood_ui_storage_files(uint8_t *keys, size_t keys_cap, uint64_t *facts, size_t facts_cap) {
     const DiskFile *all = g_disk_taken ? g_disk_taken->files.bytes : NULL;
     size_t count = g_disk_taken ? g_disk_taken->files.length / sizeof *all : 0;
     if (keys_cap < count * DISK_KEY || facts_cap < count * 2) return 0;

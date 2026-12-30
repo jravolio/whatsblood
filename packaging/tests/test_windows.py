@@ -15,7 +15,7 @@ def setUpModule():
     base.setUpModule()
     try:
         done = run('/usr/bin/clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-mmacosx-version-min=15.0',
-                   base.PACKAGING / 'tests/mock_window.m', '-framework', 'Foundation', '-o', base.BASE / 'build/FioUI')
+                   base.PACKAGING / 'tests/mock_window.m', '-framework', 'Foundation', '-o', base.BASE / 'build/WhatsBloodUI')
         assert done.returncode == 0, done.stderr
         done = base.bundle(base.BASE)
         assert done.returncode == 0, done.stderr
@@ -33,7 +33,7 @@ class Windows(base.Case):
         # Later windows are not our children, and NSTask drops /private from their path. The path
         # exists only inside this run's own folder.
         app = str(self.app).replace('/private/', '^(/private)?/', 1)
-        for pid in run('/usr/bin/pgrep', '-f', app + '/Contents/MacOS/FioUI').stdout.split():
+        for pid in run('/usr/bin/pgrep', '-f', app + '/Contents/MacOS/WhatsBloodUI').stdout.split():
             os.kill(int(pid), signal.SIGKILL)
         super().tearDown()
 
@@ -76,7 +76,7 @@ class Windows(base.Case):
         engine, second = self.engine(), self.window(first, 1)
         for report in (first.report, second):
             self.assertEqual((report['pipe'], report['offline'], report['fds'], report['socket'], report['bundle']),
-                             (True, True, 0, str(self.sock), 'local.fio.offline'))
+                             (True, True, 0, str(self.sock), 'local.whatsblood.offline'))
         self.assertRegex(self.events()[0], r' fds=2$', 'the engine holds only its two locks')
         self.close(first)
         self.stays(engine)
@@ -117,7 +117,7 @@ class Windows(base.Case):
 
     def test_first_window_gone_the_moment_it_opens_another(self):
         for _ in range(8):
-            first = self.start(FIO_MOCK_HANDOVER='1')
+            first = self.start(WBLOOD_MOCK_HANDOVER='1')
             self.assertEqual(first.wait(timeout=10), 0)
             second = self.report(first, 1)
             before = self.kinds()

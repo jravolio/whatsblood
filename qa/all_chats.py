@@ -62,9 +62,9 @@ def run(spec):
         prepare(app)
         before, seen, server = private(app), [], None
         out = app.home / 'probe.json'
-        env = dict(app.env, FIO_PROBE=str(out), FIO_VARIANT=variant, FIO_THEME=theme, FIO_SIZE=size, FIO_LANGUAGE=lang, FIO_SCENE=scene)
-        if scene == 'sweepLost': env['FIO_SOCKET'], server = relay(app, seen)
-        p = subprocess.run([harness.BUILD / 'FioUI'], env=env, text=True, capture_output=True, timeout=110)
+        env = dict(app.env, WBLOOD_PROBE=str(out), WBLOOD_VARIANT=variant, WBLOOD_THEME=theme, WBLOOD_SIZE=size, WBLOOD_LANGUAGE=lang, WBLOOD_SCENE=scene)
+        if scene == 'sweepLost': env['WBLOOD_SOCKET'], server = relay(app, seen)
+        p = subprocess.run([harness.BUILD / 'WhatsBloodUI'], env=env, text=True, capture_output=True, timeout=110)
         if server: server.close()
         if not out.is_file(): return False, f'{spec}: no report, exit {p.returncode} {p.stderr[-400:]}'
         checks = json.loads(out.read_text())['checks']

@@ -16,10 +16,10 @@ setup:
 	mkdir -p build
 
 engine: setup
-	cd engine && $(BLOOD) build --release -o ../build/fiod
+	cd engine && $(BLOOD) build --release -o ../build/wblood-engine
 
 cli: setup
-	cd cli && $(BLOOD) build --release -o ../build/fio
+	cd cli && $(BLOOD) build --release -o ../build/wblood
 
 # A frozen fetch can verify the lock only after the local cache has its receipts.
 desktop-deps: setup
@@ -27,7 +27,7 @@ desktop-deps: setup
 
 desktop: desktop-deps
 	@test "$$(uname -sm)" = "Darwin arm64" || { echo "The window needs an Apple silicon Mac. Use ./scripts/local portable for headless checks." >&2; exit 1; }
-	cd desktop && $(BLOOD) build --release -o ../build/FioUI
+	cd desktop && $(BLOOD) build --release -o ../build/WhatsBloodUI
 
 binaries: engine cli desktop
 
@@ -66,7 +66,7 @@ core-processes: engine cli seed
 	$(CC) -O2 -Wall -Wextra -Werror -pthread qa/thumb_queue.c -o build/thumb-queue
 	./build/thumb-queue
 	$(PYTHON) fixtures/test_seed.py
-	$(PYTHON) engine/tests/test_fiod.py
+	$(PYTHON) engine/tests/test_engine.py
 	$(PYTHON) cli/tests/process_test.py
 
 processes: core-processes

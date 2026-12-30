@@ -1,4 +1,4 @@
-// Contents/Helpers/fio-supervisor ENGINE ARCHIVE SOCKET UI_PID. Started only by the launcher,
+// Contents/Helpers/wblood-supervisor ENGINE ARCHIVE SOCKET UI_PID. Started only by the launcher,
 // which passes the descriptors listed in common.h. Owns the engine until UI_PID and every window
 // opened from it are gone.
 #include "common.h"
@@ -61,16 +61,16 @@ static bool start_engine(void) {
     posix_spawnattr_destroy(&attributes);
     if (failure) {
         engine = 0;
-        return fio_fail("The engine could not start: %s.", strerror(failure));
+        return wblood_fail("The engine could not start: %s.", strerror(failure));
     }
     proc_identify(engine, &session.engine);
     record();
-    engine_started = fio_now();
+    engine_started = wblood_now();
     return true;
 }
 
 static bool engine_ready(void) {
-    char agent[FIO_SOCKET_MAX + 8];
+    char agent[WBLOOD_SOCKET_MAX + 8];
     snprintf(agent, sizeof agent, "%s.agent", socket_path);
     observed = remember_sockets(FD_SOCKET_DIR, socket_path, &endpoints) &&
                socket_answers(socket_path, engine) && socket_answers(agent, engine);
@@ -78,16 +78,16 @@ static bool engine_ready(void) {
 }
 
 static void describe_exit(int status) {
-    if (WIFSIGNALED(status)) fio_fail("The engine stopped with signal %d.", WTERMSIG(status));
-    else fio_fail("The engine stopped with code %d.", WEXITSTATUS(status));
+    if (WIFSIGNALED(status)) wblood_fail("The engine stopped with signal %d.", WTERMSIG(status));
+    else wblood_fail("The engine stopped with code %d.", WEXITSTATUS(status));
 }
 
 static void stop_engine(void) {
     if (!engine) return;
     kill(engine, SIGTERM);
-    double limit = fio_now() + kStopLimit;
+    double limit = wblood_now() + kStopLimit;
     while (waitpid(engine, NULL, WNOHANG) == 0) {
-        if (fio_now() > limit) {
+        if (wblood_now() > limit) {
             fprintf(stderr, "supervisor: engine ignored TERM, killing it\n");
             kill(engine, SIGKILL);
             waitpid(engine, NULL, 0);
@@ -126,7 +126,7 @@ static bool valid_handoff(pid_t ui) {
 
 int main(int argc, char **argv) {
     if (argc != 5 || !valid_handoff(atoi(argv[4]))) {
-        fprintf(stderr, "fio-supervisor is started by WhatsBlood.app.\n");
+        fprintf(stderr, "wblood-supervisor is started by WhatsBlood.app.\n");
         return 64;
     }
     if (fork() != 0) _exit(0);
@@ -156,7 +156,7 @@ int main(int argc, char **argv) {
     int crash_count = 0;
     bool started = running && start_engine();
     if (running && !started) {
-        announce(fio_error);
+        announce(wblood_error);
         running = false;
     }
     while (running) {
@@ -185,9 +185,9 @@ int main(int argc, char **argv) {
                 ready = true;
                 if (!announced) announce("ready");
                 announced = true;
-            } else if (fio_now() - engine_started > kReadyLimit) {
+            } else if (wblood_now() - engine_started > kReadyLimit) {
                 stop_engine();
-                fio_fail("The engine did not answer in time.");
+                wblood_fail("The engine did not answer in time.");
                 lost = true;
             }
         }
@@ -196,12 +196,12 @@ int main(int argc, char **argv) {
             ready = false;
             session.engine = (Proc){0};
             record();
-            fprintf(stderr, "supervisor: %s\n", fio_error);
+            fprintf(stderr, "supervisor: %s\n", wblood_error);
             if (!announced) {
-                announce(fio_error);
+                announce(wblood_error);
                 break;
             }
-            double oldest = crashes[crash_count % MAX_RESTARTS], now = fio_now();
+            double oldest = crashes[crash_count % MAX_RESTARTS], now = wblood_now();
             if (crash_count >= MAX_RESTARTS && now - oldest < kCrashWindow) {
                 // The UI keeps running and shows its offline state. A headless session ends.
                 fprintf(stderr, "supervisor: too many failures, giving up\n");
@@ -210,10 +210,10 @@ int main(int argc, char **argv) {
             crashes[crash_count++ % MAX_RESTARTS] = now;
             restart_at = now + 0.2;
         }
-        if (restart_at && fio_now() >= restart_at) {
+        if (restart_at && wblood_now() >= restart_at) {
             restart_at = 0;
             if (!start_engine()) {
-                fprintf(stderr, "supervisor: %s\n", fio_error);
+                fprintf(stderr, "supervisor: %s\n", wblood_error);
                 break;
             }
         }

@@ -41,16 +41,16 @@ def verify_png(path, size):
 
 def snapshot(app, folder, variant, theme, scene, size='1180x760', language='pt'):
     path = folder / f'{variant}-{theme}-{scene}-{size}.png'
-    env = dict(app.env,FIO_THEME=theme,FIO_VARIANT=str(variant),FIO_SCENE=scene,
-               FIO_LANGUAGE=language,FIO_SIZE=size,FIO_SNAPSHOT=str(path))
+    env = dict(app.env,WBLOOD_THEME=theme,WBLOOD_VARIANT=str(variant),WBLOOD_SCENE=scene,
+               WBLOOD_LANGUAGE=language,WBLOOD_SIZE=size,WBLOOD_SNAPSHOT=str(path))
     if scene == 'offline':
-        env.update(FIO_SOCKET=str(app.home / 'absent'))
+        env.update(WBLOOD_SOCKET=str(app.home / 'absent'))
     if scene.startswith('storage'):
         # The storage pages measure the data folder, which the launcher always makes.
-        Path(env['FIO_DATA_HOME']).mkdir(mode=0o700, exist_ok=True)
+        Path(env['WBLOOD_DATA_HOME']).mkdir(mode=0o700, exist_ok=True)
     # A previous run's screenshot must never count as a successful render.
     t = time.time_ns()
-    invoke(BUILD / 'FioUI',env)
+    invoke(BUILD / 'WhatsBloodUI',env)
     assert path.stat().st_mtime_ns >= t, path
     digest = verify_png(path,size)
     print(path, flush=True)
@@ -114,7 +114,7 @@ def check_entitlements():
         manifest = (ROOT / package / 'package.blood').read_text()
         assert f'version: "{version}"' in manifest, (package, version)
     assert (contents/'Resources/Contacts.png').read_bytes().startswith(PNG)
-    for binary in ('MacOS/WhatsBlood','MacOS/FioUI','Helpers/fio','Helpers/fiod','Helpers/fio-supervisor'):
+    for binary in ('MacOS/WhatsBlood','MacOS/WhatsBloodUI','Helpers/wblood','Helpers/wblood-engine','Helpers/wblood-supervisor'):
         info = subprocess.run(['/usr/bin/codesign','--display','--entitlements','-','--xml',
                                contents/binary], check=True, capture_output=True, timeout=10)
         actual = plistlib.loads(info.stdout) if info.stdout else {}
@@ -123,7 +123,7 @@ def check_entitlements():
 
 
 def probe(executable,env,out):
-    log = dict(env,FIO_PROBE=str(out))
+    log = dict(env,WBLOOD_PROBE=str(out))
     if out.exists():
         raise FileExistsError(out)
     result = subprocess.run([executable], env=log, text=True, capture_output=True, timeout=100)
@@ -149,10 +149,10 @@ def matrix():
                 name = f'{variant}-{theme}-{size}.json'
                 with isolated() as app:
                     out = app.home / name
-                    env = dict(app.env,FIO_VARIANT=str(variant),FIO_THEME=theme,
-                               FIO_LANGUAGE='pt',FIO_SIZE=size)
+                    env = dict(app.env,WBLOOD_VARIANT=str(variant),WBLOOD_THEME=theme,
+                               WBLOOD_LANGUAGE='pt',WBLOOD_SIZE=size)
                     try:
-                        data = probe(BUILD/'FioUI',env,out)
+                        data = probe(BUILD/'WhatsBloodUI',env,out)
                         assert data['size'] == list(map(int,size.split('x'))), (name, data['size'])
                         assert data['variant'] == variant and data['theme'] == theme, (name, data['variant'], data['theme'])
                         assert app.sql('PRAGMA quick_check') == [('ok',)]
@@ -163,7 +163,7 @@ def matrix():
                     finally:
                         if out.is_file():
                             (folder/name).write_bytes(out.read_bytes())
-    report = dict(sha256=hashlib.sha256((BUILD/'FioUI').read_bytes()).hexdigest(),
+    report = dict(sha256=hashlib.sha256((BUILD/'WhatsBloodUI').read_bytes()).hexdigest(),
                   runs=runs, failures=failures)
     (folder/'results.json').write_text(json.dumps(report,indent=2)+'\n')
     assert not failures, failures
@@ -176,11 +176,11 @@ def check_test_isolation():
         dummy = app.home / 'Library/Application Support'
         dummy.mkdir(parents=True)
         out = app.home / 'unsafe.png'
-        env = dict(app.env, HOME=str(app.home), FIO_SNAPSHOT=str(out), FIO_SCENE='draft')
-        env.pop('FIO_DATA_HOME')
+        env = dict(app.env, HOME=str(app.home), WBLOOD_SNAPSHOT=str(out), WBLOOD_SCENE='draft')
+        env.pop('WBLOOD_DATA_HOME')
         run = subprocess.run([bundle_executable()], env=env, text=True, capture_output=True, timeout=20)
-        assert run.returncode == 64 and 'FIO_DATA_HOME' in run.stderr, ('unsafe QA launch', run.returncode)
-        assert not out.exists() and not (dummy/'Fio Offline').exists()
+        assert run.returncode == 64 and 'WBLOOD_DATA_HOME' in run.stderr, ('unsafe QA launch', run.returncode)
+        assert not out.exists() and not (dummy/'WhatsBlood Offline').exists()
         assert not Path(app.socket).exists()
 
 
@@ -191,21 +191,21 @@ def verify(variant):
     # First run the actual executable against our test daemon.
     with isolated() as app:
         out = app.home / 'probe.json'
-        data = probe(BUILD/'FioUI',dict(app.env,FIO_VARIANT=str(variant)),out)
+        data = probe(BUILD/'WhatsBloodUI',dict(app.env,WBLOOD_VARIANT=str(variant)),out)
         (ART/'native.json').write_text(out.read_text())
         assert app.req('status')['seq'] > 0, 'UI probe never used engine'
         assert app.sql('PRAGMA quick_check') == [('ok',)]
     # Then cold-start the full app. No external service, template or loose asset.
     with isolated(launch=False) as app:
         exe = bundle_executable()
-        env = dict(app.env,FIO_VARIANT=str(variant),FIO_THEME='dark',FIO_LANGUAGE='pt')
-        env.pop('FIO_VOICE')
+        env = dict(app.env,WBLOOD_VARIANT=str(variant),WBLOOD_THEME='dark',WBLOOD_LANGUAGE='pt')
+        env.pop('WBLOOD_VOICE')
         cold = probe(exe,env,app.home/'probe-bundle.json')
         assert len(cold['checks']) == len(data['checks'])
         wait_until(lambda: all(not Path(app.socket+s).exists() for s in ('','.agent','.lock')),
                    fail='the bundled app left a socket open')
         png = app.home / 'second.png'
-        invoke(exe, dict(env,FIO_SNAPSHOT=str(png),FIO_SCENE='inbox',FIO_SIZE='1180x760'))
+        invoke(exe, dict(env,WBLOOD_SNAPSHOT=str(png),WBLOOD_SCENE='inbox',WBLOOD_SIZE='1180x760'))
         verify_png(png,'1180x760')
         wait_until(lambda: all(not Path(app.socket+s).exists() for s in ('','.agent','.lock')),
                    fail='second launch left a socket open')

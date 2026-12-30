@@ -4,7 +4,7 @@ priv const ERASED: u64 = 4503599627370497
 
 /// Chat 1 open on messages 10 to 209 at revision 5, each row a different height, with message 100
 /// partly scrolled past the top. Nothing left to ask.
-priv fn mid_history() -> Fio {
+priv fn mid_history() -> Inbox {
     let s = at_home()
     s.archive_id = "archive"
     s.chats[0].revision = 5
@@ -18,12 +18,12 @@ priv fn mid_history() -> Fio {
 }
 
 /// Where the top of message `id` is, from the top of the view.
-priv fn at(s: Fio, id: u64) -> i64 {
+priv fn at(s: Inbox, id: u64) -> i64 {
     let row = s.threads[0].row_of(id) ?? 9999
     s.threads[0].list.rows.top(row) - s.threads[0].list.offset()
 }
 
-priv fn drop_here(mut s: Fio, id: u64, revision: u64) { answer(mut s, .Manage { chat: 1, message: id, edit: .Drop }, WireResult { revision, ..good() }) }
+priv fn drop_here(mut s: Inbox, id: u64, revision: u64) { answer(mut s, .Manage { chat: 1, message: id, edit: .Drop }, WireResult { revision, ..good() }) }
 
 test "deleting an unseen arrival lowers the new messages badge without counting our own reply" {
     let s = mid_history()
@@ -44,7 +44,7 @@ priv fn erased(seq: u64, revision: u64) -> WireResult {
 }
 
 /// Answers every page asked of chat 1 as an archive holding `left` would. Returns how many there were.
-priv fn serve_pages(mut s: Fio, left: Vec<WireMessage>, revision: u64) -> u64 {
+priv fn serve_pages(mut s: Inbox, left: Vec<WireMessage>, revision: u64) -> u64 {
     let n: u64 = 0
     loop {
         let jobs = std.mem.take(mut s.jobs)

@@ -62,7 +62,7 @@ priv struct WireSeen {
 
 /// One `wire_call_within` against a mock engine on a real socket.
 priv fn wire_round(request: WireRequest, plan: WireMock, timeout_ns: u64) -> WireSeen needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { std.os.Errno, std.Malformed, std.sys.IoError } {
-    let dir = std.r#test.TempDir.new_in("/tmp", "fiowire")?
+    let dir = std.r#test.TempDir.new_in("/tmp", "wbwire")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let path = dir.join("s")?
     let listener = std.os.unix_listen(path, 4)?
@@ -286,7 +286,7 @@ test "wire_call shares one deadline across slow pieces" {
 
 test "wire_call is offline without a usable socket" {
     provide { std.sys.Host, std.os.Libc } {
-        let dir = std.r#test.TempDir.new_in("/tmp", "fiowire")?
+        let dir = std.r#test.TempDir.new_in("/tmp", "wbwire")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let stale = dir.join("stale")?
         std.os.close(std.os.unix_listen(stale, 1)?)?

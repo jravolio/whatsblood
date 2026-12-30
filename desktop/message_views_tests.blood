@@ -1,7 +1,7 @@
 namespace desktop
 
 /// Chat 1 with message 19 written here a minute ago and message 18 by the other person.
-priv fn writing_now() -> Fio {
+priv fn writing_now() -> Inbox {
     let s = at_home()
     s.archive_id = "archive"
     s.chats[0].revision = 5
@@ -11,12 +11,12 @@ priv fn writing_now() -> Fio {
     s
 }
 
-priv fn open_menu(mut s: Fio, name: str, id: u64) { s.act(.Menu { name: name.clone(), chat: 1, id }) }
+priv fn open_menu(mut s: Inbox, name: str, id: u64) { s.act(.Menu { name: name.clone(), chat: 1, id }) }
 
-priv fn offered(s: Fio) -> Vec<str> { [c.key.clone() for c in s.choices()] }
+priv fn offered(s: Inbox) -> Vec<str> { [c.key.clone() for c in s.choices()] }
 
 /// What the last request asked the archive to do, as one line.
-priv fn last_ask(s: Fio) -> str {
+priv fn last_ask(s: Inbox) -> str {
     if s.jobs.is_empty() { return "" }
     let r = s.jobs[s.jobs.len() - 1].request
     "${r.op} ${r.action} ${r.chat} ${r.id} ${r.body}"

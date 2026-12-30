@@ -5,10 +5,10 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-#define FIO_ARCHIVE "fio.sqlite"
-#define FIO_DATA_LOCK "fio.lock"
-#define FIO_LOG "fio-engine.log"
-#define FIO_SOCKET_MAX 96 // Contract limit. Leaves room for ".agent" in sun_path.
+#define WBLOOD_ARCHIVE "whatsblood.sqlite"
+#define WBLOOD_DATA_LOCK "whatsblood.lock"
+#define WBLOOD_LOG "whatsblood-engine.log"
+#define WBLOOD_SOCKET_MAX 96 // Contract limit. Leaves room for ".agent" in sun_path.
 
 // Descriptors the launcher hands to the supervisor.
 // FD_WINDOWS reads a pipe that every window holds open as its stdin. It ends when the last one
@@ -27,10 +27,10 @@ typedef struct {
     int once; // Ends by itself after one command, so others wait instead of joining.
 } Session;
 
-extern char fio_error[1024];
-bool fio_fail(const char *format, ...) __attribute__((format(printf, 1, 2)));
+extern char wblood_error[1024];
+bool wblood_fail(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
-double fio_now(void);
+double wblood_now(void);
 bool proc_identify(pid_t pid, Proc *out);
 bool proc_same(const Proc *a, const Proc *b);
 bool proc_alive(const Proc *proc);
@@ -38,13 +38,13 @@ void session_write(int fd, const Session *session);
 bool session_read(int fd, Session *session);
 
 // Opens a folder owned by this user with no access for anyone else, creating the last
-// component if asked. Returns -1 and sets fio_error when it is a symlink or shared.
+// component if asked. Returns -1 and sets wblood_error when it is a symlink or shared.
 int open_private_dir(const char *path, bool create);
 // Regular file, owned by this user, one link. A missing file is ENOENT.
 int open_private_file(int dir, const char *name, int flags);
 bool file_starts_with(int fd, const char *prefix, bool or_empty);
 // Returns -1 with *busy set when another process holds the lock. Refuses an existing file that
-// Fio did not write.
+// WhatsBlood did not write.
 int lock_file(int dir, const char *name, bool *busy);
 
 const char *path_leaf(const char *path);

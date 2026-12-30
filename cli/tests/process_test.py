@@ -1,6 +1,6 @@
-"""Runs the built fio binary against a temporary fake engine that follows docs/CONTRACT.md.
+"""Runs the built wblood binary against a temporary fake engine that follows docs/CONTRACT.md.
 
-FIO_BIN overrides the binary, which defaults to build/fio in the WhatsBlood root.
+WBLOOD_BIN overrides the binary, which defaults to build/wblood in the WhatsBlood root.
 """
 
 import json
@@ -15,7 +15,7 @@ import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-BIN = os.environ.get("FIO_BIN", str(ROOT / "build" / "fio"))
+BIN = os.environ.get("WBLOOD_BIN", str(ROOT / "build" / "wblood"))
 AGENT_OPS = {"status", "chats", "messages", "search", "changes", "draft", "proposal"}
 MAX_ID = 2**63 - 1
 MAX_TIME = 253402300799
@@ -152,13 +152,13 @@ def encode(value):
 
 class EngineCase(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="fio", dir="/tmp")
+        self.dir = tempfile.mkdtemp(prefix="wblood", dir="/tmp")
         self.addCleanup(shutil.rmtree, self.dir)
         self.engine = FakeEngine(self.dir)
         self.addCleanup(self.engine.close)
-        self.env = {"FIO_SOCKET": self.engine.base, "PATH": "/usr/bin:/bin"}
+        self.env = {"WBLOOD_SOCKET": self.engine.base, "PATH": "/usr/bin:/bin"}
 
-    def fio(self, *args, stdin=b"", env=None):
+    def wblood(self, *args, stdin=b"", env=None):
         return subprocess.run(
             [BIN, *args], input=stdin, capture_output=True, timeout=10, cwd=self.dir, env=self.env if env is None else env
         )
@@ -177,12 +177,12 @@ class EngineCase(unittest.TestCase):
         return process
 
     def succeeds(self, *args, **kwargs):
-        result = self.fio(*args, **kwargs)
+        result = self.wblood(*args, **kwargs)
         self.assertEqual((result.returncode, result.stderr), (0, b""))
         return [json.loads(line) for line in result.stdout.splitlines()]
 
     def refuses(self, code, error, *args, **kwargs):
-        result = self.fio(*args, **kwargs)
+        result = self.wblood(*args, **kwargs)
         self.assertEqual((result.returncode, result.stdout), (code, b""), (args, result.stderr))
         self.assertEqual(result.stderr.count(b"\n"), 1, result.stderr)
         line = json.loads(result.stderr)
@@ -198,14 +198,14 @@ class EngineCase(unittest.TestCase):
 
 class CommandTest(EngineCase):
     def test_help_works_without_an_engine(self):
-        result = self.fio("--help", env={})
+        result = self.wblood("--help", env={})
         self.assertEqual((result.returncode, result.stderr), (0, b""))
         for command in ("status", "chats", "messages", "search", "pins", "stars", "media", "voice", "changes", "watch", "draft"):
             self.assertIn(command.encode(), result.stdout)
         self.assertLess(result.stdout.count(b"\n"), 70)
-        self.assertLess(self.fio("-h", env={}).stdout.count(b"\n"), 40)
+        self.assertLess(self.wblood("-h", env={}).stdout.count(b"\n"), 40)
         for command in ("messages", "watch", "draft", "voice"):
-            help_text = self.fio(command, "--help", env={})
+            help_text = self.wblood(command, "--help", env={})
             self.assertEqual(help_text.returncode, 0)
             self.assertIn(b"--", help_text.stdout)
             if command == "voice":
@@ -214,7 +214,7 @@ class CommandTest(EngineCase):
 
     def test_help_answers_what_the_trial_agents_asked(self):
         def words(*args):
-            return " ".join(self.fio(*args, "--help", env={}).stdout.decode().split())
+            return " ".join(self.wblood(*args, "--help", env={}).stdout.decode().split())
 
         self.assertIn("Matches message text, voice transcripts, file names and captions, not the names of people", words("search"))
         self.assertIn("chats --query", words("search"))
@@ -369,8 +369,8 @@ class CommandTest(EngineCase):
         for chats, code in (([], 0), ([{**chat, "pending": 0}], 0), ([{**chat, "pending": 0}, chat], 3)):
             reply = encode({"ok": True, "chats": chats})
             self.engine.reply = lambda request, connection, reply=reply: connection.sendall(reply)
-            self.assertEqual(self.fio("chats", "--query", "lisbon").returncode, code)
-            self.assertEqual(self.fio("chats").returncode, 0)
+            self.assertEqual(self.wblood("chats", "--query", "lisbon").returncode, code)
+            self.assertEqual(self.wblood("chats").returncode, 0)
         self.refuses(3, "bad_response", "chats", "--query", "marina")
 
     def test_a_keyed_draft_can_be_read_back(self):
@@ -385,7 +385,7 @@ class CommandTest(EngineCase):
     def test_the_reply_line_is_printed_unchanged(self):
         line = '{"ok":true, "messages":[{"body":"caf\\u00e9 \\"x\\"\\n🙂"}],"extra":1}\n'.encode()
         self.engine.reply = lambda request, connection: connection.sendall(line)
-        self.assertEqual(self.fio("messages", "--chat", "1").stdout, line)
+        self.assertEqual(self.wblood("messages", "--chat", "1").stdout, line)
 
     def test_a_reply_in_many_pieces_is_joined(self):
         line = encode({"ok": True, "messages": [{"body": "é" * 2000} for _ in range(100)]})
@@ -395,7 +395,7 @@ class CommandTest(EngineCase):
                 connection.sendall(line[at : at + 7001])
 
         self.engine.reply = reply
-        self.assertEqual(self.fio("messages", "--chat", "1").stdout, line)
+        self.assertEqual(self.wblood("messages", "--chat", "1").stdout, line)
 
     def test_shell_text_stays_text(self):
         hostile = "$(touch pwned) `touch pwned`; touch pwned | \"x\" 'y' \\ \n%s"
@@ -585,7 +585,7 @@ class CommandTest(EngineCase):
 
     def test_the_socket_path_is_checked(self):
         for path in (None, "", "relative/s", "/tmp/" + "x" * 91):
-            env = {} if path is None else {"FIO_SOCKET": path}
+            env = {} if path is None else {"WBLOOD_SOCKET": path}
             self.refuses(2, "bad_socket", "status", env=env)
 
 
@@ -594,7 +594,7 @@ class FailureTest(EngineCase):
         self.refuses(1, "restricted", "messages", "--chat", "3")
 
     def test_a_missing_or_stopped_engine_exits_3(self):
-        self.refuses(3, "engine_unavailable", "status", env={"FIO_SOCKET": self.dir + "/none"})
+        self.refuses(3, "engine_unavailable", "status", env={"WBLOOD_SOCKET": self.dir + "/none"})
         self.engine.close()
         self.refuses(3, "engine_unavailable", "status")
 
@@ -779,10 +779,10 @@ class WatchTest(EngineCase):
 
         def agent(name):
             for n in range(20):
-                result = self.fio(
+                result = self.wblood(
                     "draft", "--chat", "1", "--revision", "1", "--agent", name, stdin=f"{name} {n}".encode()
                 )
-                if result.returncode or self.fio("messages", "--chat", "1").returncode:
+                if result.returncode or self.wblood("messages", "--chat", "1").returncode:
                     failures.append(result.stderr)
 
         threads = [threading.Thread(target=agent, args=(f"agent-{n}",)) for n in range(3)]

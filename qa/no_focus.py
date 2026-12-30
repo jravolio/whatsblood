@@ -68,8 +68,8 @@ def exercise(attach):
                                              [rss_kib(p) for p in pids+[watch.pid]]))
                 if attach:
                     image=app.home/'hidden.png'
-                    invoke(ROOT/'scripts/window',dict(app.env,FIO_SNAPSHOT=str(image),
-                            FIO_THEME='dark',FIO_SIZE='1180x760'))
+                    invoke(ROOT/'scripts/window',dict(app.env,WBLOOD_SNAPSHOT=str(image),
+                            WBLOOD_THEME='dark',WBLOOD_SIZE='1180x760'))
                     verify_png(image,'1180x760')
                 result.update(attach_tested=attach)
                 assert watch.poll() is None
@@ -87,7 +87,7 @@ def exercise(attach):
 
 def main(attach=True):
     ART.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='fio-visible-',dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='wblood-visible-',dir='/tmp') as tmp:
         observer=Path(tmp)/'observer'
         subprocess.run(['/usr/bin/clang','-Wall','-Wextra','-Werror','-fobjc-arc','-O2',
                         ROOT/'qa/visibility.m','-framework','AppKit','-framework','CoreGraphics',

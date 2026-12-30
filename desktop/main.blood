@@ -1,22 +1,22 @@
-/// Fio's native window. See PROBES.md for its environment variables and offscreen modes.
+/// WhatsBlood's native window. See PROBES.md for its environment variables and offscreen modes.
 namespace desktop
 
 priv fn env(name: str) -> str needs { std.sys.Env } { std.os.env(name) ?? "" }
 
 priv fn options() -> Options needs { std.sys.Env } {
-    let o = Options { socket: env("FIO_SOCKET"), voice: env("FIO_VOICE"), snapshot: env("FIO_SNAPSHOT"), probe: env("FIO_PROBE") }
-    let scene = env("FIO_SCENE")
-    o.open_chat = std.num.parse_u64(env("FIO_OPEN_CHAT")) ?? 0
-    o.home = env("FIO_DATA_HOME")
+    let o = Options { socket: env("WBLOOD_SOCKET"), voice: env("WBLOOD_VOICE"), snapshot: env("WBLOOD_SNAPSHOT"), probe: env("WBLOOD_PROBE") }
+    let scene = env("WBLOOD_SCENE")
+    o.open_chat = std.num.parse_u64(env("WBLOOD_OPEN_CHAT")) ?? 0
+    o.home = env("WBLOOD_DATA_HOME")
     if !scene.is_empty() { o.scene = scene }
-    o.variant = std.num.clamp(std.num.parse_u64(env("FIO_VARIANT")) ?? 1, 1, 4)
-    let theme = env("FIO_THEME")
+    o.variant = std.num.clamp(std.num.parse_u64(env("WBLOOD_VARIANT")) ?? 1, 1, 4)
+    let theme = env("WBLOOD_THEME")
     if theme == "dark" { o.dark = .Some(true) }
     if theme == "light" { o.dark = .Some(false) }
-    let language = env("FIO_LANGUAGE")
+    let language = env("WBLOOD_LANGUAGE")
     if language == "pt" { o.pt = .Some(true) }
     if language == "en" { o.pt = .Some(false) }
-    let size = env("FIO_SIZE")
+    let size = env("WBLOOD_SIZE")
     if std.text.find_byte_from(size, 0, { b => b == 120 }) is .Some(x) {
         let w = std.num.parse_u64(size[0..x]) ?? 0
         let h = std.num.parse_u64(size[x + 1..size.len()]) ?? 0

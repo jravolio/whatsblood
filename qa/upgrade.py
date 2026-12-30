@@ -1,4 +1,4 @@
-"""Verify an upgrade from an earlier Fio app with a disposable copy of that app's seed."""
+"""Verify an upgrade from an earlier WhatsBlood app with a disposable copy of that app's seed."""
 import argparse
 import contextlib
 import json
@@ -27,6 +27,10 @@ def version(app):
 
 def check(previous):
     current = bundle_executable().parents[2]
+    # An app with another identifier ignores these settings and would open the owner's own archive.
+    ours, theirs = (bundle_info(app)['CFBundleIdentifier'] for app in (current, previous))
+    if ours != theirs:
+        raise SystemExit('%s is %s, not %s. Its archive does not carry over, so nothing was opened.' % (previous, theirs, ours))
     for package in (previous, current):
         subprocess.run(['/usr/bin/codesign', '--verify', '--strict', '--deep', package],
                        check=True, timeout=30)
@@ -42,8 +46,8 @@ def check(previous):
         old = once(previous, 'status')
         assert old['synthetic'] and old['messages'] == 100000 and old['seq'] == 0
         image = app.home / 'before.png'
-        env = dict(app.env, FIO_SNAPSHOT=str(image), FIO_SCENE='resume-write',
-                   FIO_LANGUAGE='pt', FIO_SIZE='1180x760')
+        env = dict(app.env, WBLOOD_SNAPSHOT=str(image), WBLOOD_SCENE='resume-write',
+                   WBLOOD_LANGUAGE='pt', WBLOOD_SIZE='1180x760')
         run = subprocess.run([executable(previous)], env=env, text=True,
                              capture_output=True, timeout=30, check=True)
         assert json.loads(run.stdout)['saved']
@@ -61,7 +65,7 @@ def check(previous):
         opened, replies, writes, _ = screen(app, 'read', 'upgraded', 'dark')
         assert (opened, replies, writes) == (5, {1:WINE, 5:EVENING}, 0)
         assert once(current, 'search', 'Ainda não sei, te digo à noite')['messages'] == []
-        db = Path(app.env['FIO_DATA_HOME'])/'fio.sqlite'
+        db = Path(app.env['WBLOOD_DATA_HOME'])/'whatsblood.sqlite'
         with contextlib.closing(sqlite3.connect(db.as_uri()+'?mode=ro', uri=True)) as conn:
             assert conn.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
             assert conn.execute('SELECT COUNT(*) FROM messages').fetchone() == (100000,)
@@ -73,5 +77,5 @@ def check(previous):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('previous', type=Path, help='path to the earlier Fio.app')
+    parser.add_argument('previous', type=Path, help='path to the earlier WhatsBlood.app')
     check(parser.parse_args().previous.resolve())

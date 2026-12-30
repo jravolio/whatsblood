@@ -1,12 +1,12 @@
 namespace desktop
 
-priv fn found_pref(s: Fio, term: str, where: str) -> bool {
+priv fn found_pref(s: Inbox, term: str, where: str) -> bool {
     for row in s.settings_matches(term) { if row.key==where { return true } }
     false
 }
 
 test "settings can find nested pages without performing the action it found" {
-    let s = Fio.new(look_of(1,false))
+    let s = Inbox.new(look_of(1,false))
     s.pt = true
     s.act(action("settings"))
     assert found_pref(s,"AGENTES","privacy")
@@ -33,7 +33,7 @@ test "settings can find nested pages without performing the action it found" {
 }
 
 test "downloads and GIF controls change only the requested preference across windows" {
-    let s = Fio.new(look_of(1,false))
+    let s = Inbox.new(look_of(1,false))
     s.act(action("settings"))
     s.act(action("chats"))
     s.acts.clear()

@@ -64,7 +64,7 @@ pub fn palette(tint: str, dark: bool) -> Palette {
     }
 }
 
-pub fn Fio.tint_name(s: Fio, key: str) -> str {
+pub fn Inbox.tint_name(s: Inbox, key: str) -> str {
     match key {
         "blue" => s.tr("Azul", "Blue")
         "purple" => s.tr("Roxo", "Purple")
@@ -136,16 +136,16 @@ priv fn first_known(own: str, all: str) -> str {
     if known_tint(own) { own.clone() } else if known_tint(all) { all.clone() } else { DEFAULT_TINT.clone() }
 }
 
-pub fn Fio.worn(s: Fio, chat: u64) -> Worn {
+pub fn Inbox.worn(s: Inbox, chat: u64) -> Worn {
     let own = s.prefs.chat_style(s.store_id(), chat)
     let paper = match own.paper { "on" => true, "off" => false, _ => s.prefs.paper && !s.look.bare }
     Worn { tint: first_known(own.tint, s.prefs.tint), wall: first_known(own.wall, s.prefs.wall), paper, own: !own.blank() }
 }
 
 /// Green is the look's own colours, which a person's file may have changed.
-pub fn Fio.palette(s: Fio, tint: str) -> Palette { if tint == DEFAULT_TINT { s.house } else { palette(tint, s.look.dark) } }
+pub fn Inbox.palette(s: Inbox, tint: str) -> Palette { if tint == DEFAULT_TINT { s.house } else { palette(tint, s.look.dark) } }
 
-pub fn Fio.dress(mut s: Fio) {
+pub fn Inbox.dress(mut s: Inbox) {
     let worn = s.worn(s.open)
     let p = s.palette(worn.tint)
     s.look.canvas = s.palette(worn.wall).canvas
@@ -163,7 +163,7 @@ pub fn Panel.styling(p: Panel) -> bool {
     }
 }
 
-pub fn Fio.style_heading(s: Fio) -> str {
+pub fn Inbox.style_heading(s: Inbox) -> str {
     match s.menu.name {
         "chatBubble" | "chatBubbleHere" => s.tr("Balão de conversa", "Chat bubble")
         "chatWall" | "chatWallHere" => s.tr("Papel de parede", "Wallpaper")
@@ -171,11 +171,11 @@ pub fn Fio.style_heading(s: Fio) -> str {
     }
 }
 
-priv fn Fio.styled_chat(s: Fio) -> u64 { if s.menu.name.ends_with("Here") { s.menu.chat } else { 0 } }
+priv fn Inbox.styled_chat(s: Inbox) -> u64 { if s.menu.name.ends_with("Here") { s.menu.chat } else { 0 } }
 
-priv fn Fio.stylable(s: Fio, chat: u64) -> bool { if s.chat(chat) is .Some(c) { !c.restricted } else { false } }
+priv fn Inbox.stylable(s: Inbox, chat: u64) -> bool { if s.chat(chat) is .Some(c) { !c.restricted } else { false } }
 
-pub fn Fio.style_command(mut s: Fio, name: str) -> bool {
+pub fn Inbox.style_command(mut s: Inbox, name: str) -> bool {
     let at = std.text.find_byte_from(name, 0, { b => b == 58 }) ?? name.len()
     let (part, key) = (name[0..at].clone(), if at < name.len() { name[at + 1..name.len()].clone() } else { "" })
     let known = match part {
@@ -212,7 +212,7 @@ priv const COLUMNS: u64 = 3
 priv const GAP: f32 = 8.0
 priv const TILE_H: f32 = 72.0
 
-pub fn style_page(s: Fio, mut v: ui.View<Msg>) {
+pub fn style_page(s: Inbox, mut v: ui.View<Msg>) {
     let chat = s.styled_chat()
     let here = s.menu.name.ends_with("Here")
     if here && !s.stylable(chat) {
@@ -249,18 +249,18 @@ pub fn style_page(s: Fio, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn Fio.paper_name(s: Fio, on: bool) -> str {
+priv fn Inbox.paper_name(s: Inbox, on: bool) -> str {
     if on { s.tr("Papel de parede doodle", "Doodle wallpaper") } else { s.tr("Papel de parede liso", "Plain wallpaper") }
 }
 
-priv fn Fio.wall_name(s: Fio, key: str) -> str { if key == DEFAULT_TINT { s.tr("Padrão", "Default") } else { s.tint_name(key) } }
+priv fn Inbox.wall_name(s: Inbox, key: str) -> str { if key == DEFAULT_TINT { s.tr("Padrão", "Default") } else { s.tint_name(key) } }
 
-priv fn Fio.wall_value(s: Fio, worn: Worn) -> str {
+priv fn Inbox.wall_value(s: Inbox, worn: Worn) -> str {
     let kind = if worn.paper { "Doodle" } else { s.tr("Liso", "Plain") }
     if worn.wall == DEFAULT_TINT { kind } else { "${s.wall_name(worn.wall)}, ${fold(kind)}" }
 }
 
-priv fn Fio.scope_note(s: Fio, chat: u64, own: bool) -> str {
+priv fn Inbox.scope_note(s: Inbox, chat: u64, own: bool) -> str {
     if chat != 0 {
         let title = if s.chat(chat) is .Some(c) { if s.namesakes(c.title) > 1 { "${c.title} #$chat" } else { c.title.clone() } } else { "" }
         if own { return s.tr("Só em $title.", "Only in $title.") }
@@ -274,14 +274,14 @@ priv fn Fio.scope_note(s: Fio, chat: u64, own: bool) -> str {
     }
 }
 
-priv fn style_caption(s: Fio, mut v: ui.View<Msg>, key: str, text: str) {
+priv fn style_caption(s: Inbox, mut v: ui.View<Msg>, key: str, text: str) {
     v.col(key, ui.Box { pad: ui.Insets { left: 12.0, top: 16.0, bottom: 8.0 } }) { mut v =>
         say(mut v, "t", text, plain(ui.FACE_SEMIBOLD), s.look.soft)
         v.describe_heading()
     }
 }
 
-priv fn style_row(s: Fio, mut v: ui.View<Msg>, key: str, label: str, value: str, on: Option<bool>, separator: bool) {
+priv fn style_row(s: Inbox, mut v: ui.View<Msg>, key: str, label: str, value: str, on: Option<bool>, separator: bool) {
     let l = s.look
     let st = v.style(ui.Style { hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), radius: 9.0 })
     let choice = on is .Some(_)
@@ -299,13 +299,13 @@ priv fn style_row(s: Fio, mut v: ui.View<Msg>, key: str, label: str, value: str,
     if choice { v.describe_radio(picked) }
 }
 
-priv fn wallpaper(s: Fio, mut v: ui.View<Msg>, on: bool, w: f32, h: f32) {
+priv fn wallpaper(s: Inbox, mut v: ui.View<Msg>, on: bool, w: f32, h: f32) {
     if !on || s.look.plain { return }
     let ink = v.style(ui.Style { opacity: s.look.paper_ink })
     v.stack("ink", ui.Box { style: ink }) { mut v => draw_paper(mut v, s.paper, w, h) }
 }
 
-priv fn preview(s: Fio, mut v: ui.View<Msg>, worn: Worn) {
+priv fn preview(s: Inbox, mut v: ui.View<Msg>, worn: Worn) {
     let l = s.look
     let p = s.palette(worn.tint)
     let wall = v.style(ui.Style { bg: paint(s.palette(worn.wall).canvas), radius: 11.0, clip_children: true })
@@ -323,7 +323,7 @@ priv fn preview(s: Fio, mut v: ui.View<Msg>, worn: Worn) {
     v.decorative()
 }
 
-priv fn sample(s: Fio, mut v: ui.View<Msg>, p: Palette, key: str, text: str, mine: bool, ends: bool) {
+priv fn sample(s: Inbox, mut v: ui.View<Msg>, p: Palette, key: str, text: str, mine: bool, ends: bool) {
     let l = s.look
     let bg = if mine { p.mine } else { l.raised }
     let soft = if mine { p.mine_soft } else { l.faint }
@@ -344,7 +344,7 @@ priv fn sample(s: Fio, mut v: ui.View<Msg>, p: Palette, key: str, text: str, min
     }
 }
 
-priv fn grid(s: Fio, mut v: ui.View<Msg>, part: str, worn: Worn) {
+priv fn grid(s: Inbox, mut v: ui.View<Msg>, part: str, worn: Worn) {
     let all = tints()
     v.col("grid", ui.Box { gap: GAP }) { mut v =>
         for r in 0..(all.len() + COLUMNS - 1) / COLUMNS {
@@ -355,7 +355,7 @@ priv fn grid(s: Fio, mut v: ui.View<Msg>, part: str, worn: Worn) {
     }
 }
 
-priv fn swatch(s: Fio, mut v: ui.View<Msg>, part: str, key: str, worn: Worn) {
+priv fn swatch(s: Inbox, mut v: ui.View<Msg>, part: str, key: str, worn: Worn) {
     let l = s.look
     let on = match part { "tint" => worn.tint == key, "wall" => worn.wall == key, _ => worn.tint == key && worn.wall == key }
     let name = if part == "wall" { s.wall_name(key) } else { s.tint_name(key) }

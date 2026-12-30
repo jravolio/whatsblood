@@ -5,8 +5,8 @@ priv fn paste_chat(id: u64, title: str) -> WireChat {
 }
 
 /// Chat 1 open on its newest messages at revision 5, with a draft and a reply under way.
-priv fn paste_home() -> Fio {
-    let s = Fio.new(look_of(1, false))
+priv fn paste_home() -> Inbox {
+    let s = Inbox.new(look_of(1, false))
     let chats: Vec<WireChat> = [paste_chat(1, "Marina Costa"), paste_chat(2, "Nora")]
     chats.push(WireChat { blocked: true, ..paste_chat(4, "Blocked") })
     chats.push(WireChat { locked: true, ..paste_chat(7, "Locked") })
@@ -21,9 +21,9 @@ priv fn paste_home() -> Fio {
     s
 }
 
-priv fn paste_previewing(s: Fio, chat: u64, revision: u64) -> bool { s.menu.name == "file" && s.menu.chat == chat && s.menu.revision == revision }
+priv fn paste_previewing(s: Inbox, chat: u64, revision: u64) -> bool { s.menu.name == "file" && s.menu.chat == chat && s.menu.revision == revision }
 
-priv fn paste_explained(s: Fio) -> bool { s.menu.name == "info" && !s.menu.detail.is_empty() }
+priv fn paste_explained(s: Inbox) -> bool { s.menu.name == "info" && !s.menu.detail.is_empty() }
 
 test "native offer kinds map to offers and anything unknown is unreadable" {
     assert offer_of(0) == Offer.Nothing && offer_of(1) == Offer.File && offer_of(2) == Offer.Picture
@@ -116,7 +116,7 @@ test "a menu over the chat closes and the preview opens" {
     assert s.open_offer(1, .File) && paste_previewing(s, 1, 5)
 }
 
-priv fn paste_sends(s: Fio) -> Vec<str> {
+priv fn paste_sends(s: Inbox) -> Vec<str> {
     let out: Vec<str> = []
     for j in s.jobs { if j.request.op == "send" { out.push(j.request.body.clone()) } }
     out

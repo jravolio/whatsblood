@@ -20,7 +20,7 @@ On macOS 26 or later, open [System Settings → Appearance → Icon & widget sty
 
 To run `wblood` from any directory, open a terminal in the checkout or unpacked kit and run `export PATH="$PATH:$PWD"`. The launcher finds the app relative to its own location. Moving just the launcher or symlinking it into a different directory breaks that lookup.
 
-Upgrading from Fio? Finish any edits and quit the previous copy first. Then open the new app. The old `./fio` command still works. The internal file locations and `FIO_*` environment variables are unchanged. It reuses the same archive, saved editors and pending proposals. In a portable kit, use the included `wblood` executable so the CLI and app versions match.
+Upgrading from the published 0.3.0 or earlier? Finish any edits and quit the previous copy first. Then open the new app. It starts with a fresh sample archive in a [new data folder](#what-stays-on-disk). Your earlier edits and proposals stay on disk in the previous folder, and this version does not read them. In a portable kit, use the included `wblood` executable so the CLI and app versions match.
 
 Try a search with the app closed. The examples use a built checkout or portable kit. With Homebrew, replace `./wblood` with `wblood` and `./scripts/headless` with `wblood-headless` from any folder.
 
@@ -34,7 +34,7 @@ Try a search with the app closed. The examples use a built checkout or portable 
 
 A one-shot command reuses WhatsBlood if it is open. Otherwise it starts the engine just for that command, without a window. With no existing session, simultaneous one-shot calls take turns. For sustained parallel use, leave WhatsBlood open or explicitly run `./scripts/headless` from source. Stop a headless session with Control-C. Use `./scripts/window` to attach the window to that session.
 
-A bare `./wblood` command needs an active session. Use it for long-running work such as `./wblood watch --checkpoint "$HOME/.fio-travel.seq" --timeout 60`. Give each agent its own checkpoint. The [agent guide](AGENT.md) shows how to select a recipient, read a conversation, propose a reply and recover after an interrupted request.
+A bare `./wblood` command needs an active session. Use it for long-running work such as `./wblood watch --checkpoint "$HOME/.wblood-travel.seq" --timeout 60`. Give each agent its own checkpoint. The [agent guide](AGENT.md) shows how to select a recipient, read a conversation, propose a reply and recover after an interrupted request.
 
 ## Work without a window on Linux
 
@@ -63,7 +63,7 @@ The last command stays in the foreground. When it prints `ready`, agents can run
 
 Run `./scripts/local dist-linux` to produce `build/WhatsBlood-CLI-linux-x86_64.tar.gz` and its SHA-256 file. The packer generates a new sample and tests the extracted commands in a clean environment. See the [Linux kit guide](../README-linux.md) for use without the build toolchain.
 
-Linux keeps an independent copy under `~/.fio-offline`. There is no automatic transfer between computers. The Linux launcher has no system network sandbox. Keep it on a trusted machine with synthetic data. For details, see the [CLI guide](../cli/README.md).
+Linux keeps an independent copy under `~/.whatsblood-offline`. There is no automatic transfer between computers. The Linux launcher has no system network sandbox. Keep it on a trusted machine with synthetic data. For details, see the [CLI guide](../cli/README.md).
 
 ## Use the inbox
 
@@ -100,7 +100,7 @@ The default style is Standard. To open another version, quit the existing window
 ./scripts/window 2     # Plain background
 ./scripts/window 3     # Compact
 ./scripts/window 4     # Larger text
-FIO_LANGUAGE=en FIO_THEME=dark ./scripts/window
+WBLOOD_LANGUAGE=en WBLOOD_THEME=dark ./scripts/window
 ```
 
 ## Customize your workspace
@@ -113,7 +113,7 @@ For help drafting replies, [export a writing profile](VOICE.md) or [build a loca
 
 ## What stays on disk
 
-The Mac launcher copies the sample archive once to `~/Library/Application Support/Fio Offline/fio.sqlite`. It keeps sent sample messages, proposals, read state, chat flags, stars, the last open conversation and unfinished replies there. Profile preferences and private file copies live beside the database. Closing the last normal window stops the engine. A separately started headless session has its own lifetime.
+The Mac launcher copies the sample archive once to `~/Library/Application Support/WhatsBlood Offline/whatsblood.sqlite`. It keeps sent sample messages, proposals, read state, chat flags, stars, the last open conversation and unfinished replies there. Profile preferences and private file copies live beside the database. Closing the last normal window stops the engine. A separately started headless session has its own lifetime.
 
 The archive holds up to 500 chats. Archiving only moves a chat out of the main list. Locking hides it from the agent CLI and requires the Mac owner's authentication to unlock in the interface. SQLite is unencrypted. Clearing a chat or deleting a message removes it from the interface and agent queries. **This is a soft delete.** Database rows, indexes and copied files can remain on disk. A chat-level clear or deletion can remove a saved draft with your confirmation. Never put sensitive data into this prototype.
 

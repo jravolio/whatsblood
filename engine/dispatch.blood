@@ -1,5 +1,5 @@
 /// One request line in, one response line out. The listener a client reached decides what it may ask.
-namespace fiod
+namespace engine
 
 /// Which listener a client came through. Nothing in a request can change it.
 @derive(Copy, Eq, Show)
@@ -127,7 +127,7 @@ pub fn respond(s: Store, surface: Surface, line: [u8], now: u64) -> std.bytes.By
     } catch {
         SqlError { code } => {
             let e = SqlError { code }
-            if !e.is_busy() { std.sys.Stdio.eprintln("fiod: storage error $code") }
+            if !e.is_busy() { std.sys.Stdio.eprintln("wblood-engine: storage error $code") }
             refusal_line(if e.is_busy() { .Busy } else { .Storage })
         },
         why => refusal_line(why),

@@ -54,7 +54,7 @@ fn Stage.click(mut g: Stage, id: ui.Id) -> bool {
 priv fn Stage.scene_key(mut g: Stage, key: ui.KeyIn, mods: ui.Mods) { g.w.input(mut g.app, ui.Input.Key { key, mods }) }
 
 /// Runs the loop until `done`. False when it never came true.
-fn Stage.wait(mut g: Stage, pipes: Pipes, limit_ms: u64, done: |Fio| -> bool) -> bool needs { ui.WindowHost, Native, Clips } {
+fn Stage.wait(mut g: Stage, pipes: Pipes, limit_ms: u64, done: |Inbox| -> bool) -> bool needs { ui.WindowHost, Native, Clips } {
     let start = std.perf.now_ns()
     loop {
         let _ = g.turn(pipes, 5)
@@ -146,18 +146,18 @@ priv fn Probe.copies(p: Probe, chat: u64, body: str) -> u64 needs { std.os.Libc 
     n
 }
 
-priv fn Fio.offset_in(s: Fio, chat: u64) -> i64 { if s.thread_at(chat) is .Some(i) { s.threads[i].list.offset() } else { -1 } }
+priv fn Inbox.offset_in(s: Inbox, chat: u64) -> i64 { if s.thread_at(chat) is .Some(i) { s.threads[i].list.offset() } else { -1 } }
 
-priv fn Fio.count_in(s: Fio, chat: u64) -> u64 { if s.thread_at(chat) is .Some(i) { s.threads[i].rows.len() } else { 0 } }
+priv fn Inbox.count_in(s: Inbox, chat: u64) -> u64 { if s.thread_at(chat) is .Some(i) { s.threads[i].rows.len() } else { 0 } }
 
 /// What the newest message loaded for `chat` says.
-priv fn Fio.last_in(s: Fio, chat: u64) -> str {
+priv fn Inbox.last_in(s: Inbox, chat: u64) -> str {
     let .Some(i) = s.thread_at(chat) else { return "" }
     let n = s.threads[i].rows.len()
     if n == 0 { "" } else { s.threads[i].rows[n - 1].body.clone() }
 }
 
-priv fn Fio.notice(s: Fio) -> str { if s.thread_at(s.open) is .Some(i) { s.threads[i].notice.clone() } else { "" } }
+priv fn Inbox.notice(s: Inbox) -> str { if s.thread_at(s.open) is .Some(i) { s.threads[i].notice.clone() } else { "" } }
 
 // Checks
 
@@ -487,7 +487,7 @@ priv fn day_cell_id(day: i64) -> ui.Id {
 }
 
 /// The calendar's answer has come, and for an empty day so has what follows it.
-priv fn Fio.day_settled(s: Fio) -> bool {
+priv fn Inbox.day_settled(s: Inbox) -> bool {
     let c = s.find.day
     c.found != DayFound.Asking && (c.found != DayFound.Empty || c.next != 0)
 }
@@ -506,7 +506,7 @@ priv fn Stage.click_day(mut g: Stage, pipes: Pipes, day: i64) -> bool needs { ui
 }
 
 /// What the archive says is first on `day` in chat 1.
-priv fn Probe.first_on(p: Probe, s: Fio, day: i64) -> u64 needs { std.os.Libc } {
+priv fn Probe.first_on(p: Probe, s: Inbox, day: i64) -> u64 needs { std.os.Libc } {
     p.ask(WireRequest { op: "search", chat: 1, since: s.day_start(day), until: s.day_start(day + 1), limit: 1 }).first
 }
 
@@ -1285,7 +1285,7 @@ fn Stage.preference_page(mut g: Stage, pipes: Pipes, page: str) -> bool needs { 
     g.click_in(pipes, "settings", page_id("settings").child("g3").child(page)) && g.app.menu.name == page
 }
 
-priv fn Fio.persisted_choices(s: Fio) -> bool {
+priv fn Inbox.persisted_choices(s: Inbox) -> bool {
     let p = s.prefs
     p.name == "Alex from disk" && p.about == "Original about" && !p.previews && !p.read && !p.spell &&
         p.theme == "dark" && s.look.dark && p.language == "en" && !s.pt && p.downloads && !p.gifs &&
@@ -1393,12 +1393,12 @@ priv fn management(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHo
     let input = g.click(page_id("newContact").child("input").child("field"))
     p.look_over(g,"new_contact")
     let _ = g.settle(pipes,WAIT_MS)
-    g.type_text("Fio QA · Café")
+    g.type_text("WhatsBlood QA · Café")
     let _ = g.settle(pipes,WAIT_MS)
     let saved = g.click(page_id("newContact").child("buttons").child("save"))
     let _ = g.settle(pipes,WAIT_MS)
     let chat = g.app.open
-    let fresh = if g.app.chat(chat) is .Some(c) { c.title == "Fio QA · Café" && chat > 64 && g.app.chats.len() == count+1 } else { false }
+    let fresh = if g.app.chat(chat) is .Some(c) { c.title == "WhatsBlood QA · Café" && chat > 64 && g.app.chats.len() == count+1 } else { false }
     p.check("new_contact_opens_an_empty_local_chat","engine",fresh && create && input && saved && g.app.count_in(chat)==0,"chat $chat, page ${g.app.menu.name}")
     if !fresh { g.close_panel(pipes); return }
     // A name alone is not enough. This is the id returned by the real create operation.
@@ -1973,10 +1973,10 @@ priv fn Stage.press_sweep(mut g: Stage, pipes: Pipes, name: str, button: str) ->
     g.in_card(id) && g.click(id)
 }
 
-priv fn Fio.said(s: Fio) -> str { "page ${s.menu.name}, ${s.sweep.chats} chats, ${s.sweep.messages} messages, ${s.sweep.stars} stars, ${s.sweep.drafts} drafts, why ${s.sweep.why}" }
+priv fn Inbox.said(s: Inbox) -> str { "page ${s.menu.name}, ${s.sweep.chats} chats, ${s.sweep.messages} messages, ${s.sweep.stars} stars, ${s.sweep.drafts} drafts, why ${s.sweep.why}" }
 
 /// The chats this window may show the inside of.
-priv fn Fio.reachable(s: Fio) -> u64 {
+priv fn Inbox.reachable(s: Inbox) -> u64 {
     let n: u64 = 0
     for c in s.chats { if !c.locked && !c.restricted { n += 1 } }
     n
@@ -2084,7 +2084,7 @@ priv fn sweeping_all(mut p: Probe, mut g: Stage, pipes: Pipes, lost: bool) needs
     p.check("sweep_deletes_every_chat_but_the_locked", "engine", g.app.reachable() == 0 && g.app.chats.len() == hidden && !open, "${g.app.chats.len()} left of $hidden locked, open ${g.app.open}")
 }
 
-// Storage and data. `qa/storage.py` puts real files in FIO_DATA_HOME first, with one message whose file is
+// Storage and data. `qa/storage.py` puts real files in WBLOOD_DATA_HOME first, with one message whose file is
 // gone and one in chat 12, which it locks. It checks the figures this writes down against the folder.
 
 priv const STORAGE_LOCKED: u64 = 12
@@ -2092,7 +2092,7 @@ priv const STORAGE_LOCKED: u64 = 12
 priv const STORAGE_LOCKS: u64 = 2
 
 /// Turns the loop as the live window does until storage has its figures. The longest turn is kept.
-priv fn Stage.read_storage(mut g: Stage, mut p: Probe, pipes: Pipes, done: |Fio| -> bool) -> bool needs { ui.WindowHost, Native, Clips, Disk } {
+priv fn Stage.read_storage(mut g: Stage, mut p: Probe, pipes: Pipes, done: |Inbox| -> bool) -> bool needs { ui.WindowHost, Native, Clips, Disk } {
     let start = std.perf.now_ns()
     loop {
         let t = std.perf.now_ns()
@@ -2115,14 +2115,14 @@ priv fn Stage.storage_click(mut g: Stage, pipes: Pipes, id: ui.Id) -> bool needs
 priv fn storage_back() -> ui.Id { card_id().child("heading").child("buttons").child("back") }
 
 /// What the summary counts, for qa/storage.py to compare with the folder.
-priv fn Fio.storage_said(s: Fio) -> str {
+priv fn Inbox.storage_said(s: Inbox) -> str {
     let r = s.storage.report(s.chats)
     let kinds: str = ""
     for i in 0..4 { kinds.push("${["photos", "videos", "audio", "documents"][i]}=${r.kinds[i].count}:${r.kinds[i].bytes} ") }
     "${kinds}missing=${r.missing} other=${r.other} archive=${s.storage.archive} store=${s.storage.store} total=${r.total} chats=${[t.chat for t in r.chats]}"
 }
 
-priv fn Fio.storage_titles(s: Fio) -> Vec<str> { [s.file_title(s.storage.files[i]) for i in s.storage.matching(s, if s.menu.name == "storageChat" { s.menu.chat } else { 0 })] }
+priv fn Inbox.storage_titles(s: Inbox) -> Vec<str> { [s.file_title(s.storage.files[i]) for i in s.storage.matching(s, if s.menu.name == "storageChat" { s.menu.chat } else { 0 })] }
 
 priv fn storage_pages(mut p: Probe, mut g: Stage, pipes: Pipes) needs { ui.WindowHost, Native, Clips, Disk, std.os.Libc } {
     // You, Settings, Storage and data, by clicks.

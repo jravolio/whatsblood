@@ -6,7 +6,7 @@ priv fn toggle(key: str, text: str, icon: str, check: bool) -> Choice {
     Choice { toggle:true, check, ..item(key, text, icon) }
 }
 
-priv fn Fio.options_for(s: Fio) -> Vec<Choice> {
+priv fn Inbox.options_for(s: Inbox) -> Vec<Choice> {
     let p = s.prefs
     match s.menu.name {
         "profile" => {
@@ -75,7 +75,7 @@ priv fn Fio.options_for(s: Fio) -> Vec<Choice> {
     }
 }
 
-priv fn Fio.explanation(s: Fio) -> str {
+priv fn Inbox.explanation(s: Inbox) -> str {
     match s.menu.name {
         "account" => s.tr("Seu perfil e suas preferências ficam neste Mac. O WhatsBlood está usando uma base de demonstração local.", "Your profile and preferences stay on this Mac. WhatsBlood is using a local demo archive.")
         "privacy" => s.tr("Os agentes não veem conversas trancadas pela CLI. O bloqueio usa a autenticação do Mac e não criptografa o arquivo.", "Agents can’t see locked chats in the CLI. Chat lock uses Mac authentication. The archive itself remains unencrypted.")
@@ -89,14 +89,14 @@ priv fn Fio.explanation(s: Fio) -> str {
     }
 }
 
-priv fn page_note(s: Fio, mut v: ui.View<Msg>, key: str, text: str) {
+priv fn page_note(s: Inbox, mut v: ui.View<Msg>, key: str, text: str) {
     if text.is_empty() { return }
     v.col(key, ui.Box { pad:ui.Insets.xy(12.0,12.0) }) { mut v =>
         say_fill(mut v, "text", text, typed(12.5,17.0,ui.FACE_REGULAR), s.look.soft)
     }
 }
 
-pub fn panel_page(s: Fio, mut v: ui.View<Msg>) {
+pub fn panel_page(s: Inbox, mut v: ui.View<Msg>) {
     if card_page(s, mut v) { return }
     if s.menu.sweeping() { sweep_page(s, mut v); return }
     if storage_view(s, s.storage, mut v) { return }
@@ -144,7 +144,7 @@ pub fn panel_page(s: Fio, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn confirmation(s: Fio, mut v: ui.View<Msg>) {
+priv fn confirmation(s: Inbox, mut v: ui.View<Msg>) {
     let .Some(c) = s.chat(s.menu.chat) else { return }
     let title = fit(mut v,c.title,typed(16.0,21.0,ui.FACE_SEMIBOLD),345.0)
     let detail = match s.menu.name {
@@ -167,7 +167,7 @@ priv fn confirmation(s: Fio, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn edit_page(s: Fio, mut v: ui.View<Msg>) {
+priv fn edit_page(s: Inbox, mut v: ui.View<Msg>) {
     panel_field(s, mut v, s.heading(), false)
     let note = s.tr("Salvo apenas neste Mac.", "Saved only on this Mac.")
     page_note(s, mut v, "why", if s.menu.detail.is_empty() { note } else { s.menu.detail.clone() })
@@ -177,7 +177,7 @@ priv fn edit_page(s: Fio, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn contact_page(s: Fio, mut v: ui.View<Msg>) {
+priv fn contact_page(s: Inbox, mut v: ui.View<Msg>) {
     let .Some(c) = s.chat(s.menu.chat) else { return }
     let st = group_style(mut v, s.look)
     let name = fit(mut v, c.title, typed(16.0,20.0,ui.FACE_SEMIBOLD), 396.0)
@@ -209,7 +209,7 @@ priv fn contact_page(s: Fio, mut v: ui.View<Msg>) {
     groups(s, mut v, items)
 }
 
-pub fn Fio.people(s: Fio) -> Vec<u64> {
+pub fn Inbox.people(s: Inbox) -> Vec<u64> {
     let query = fold(s.menu.field.value.trim())
     let ids: Vec<u64> = []
     for c in s.chats {
@@ -229,7 +229,7 @@ pub fn Fio.people(s: Fio) -> Vec<u64> {
     ids
 }
 
-priv fn directory(s: Fio, mut v: ui.View<Msg>) {
+priv fn directory(s: Inbox, mut v: ui.View<Msg>) {
     let page = s.menu.name
     if page == "communities" { page_note(s,mut v,"offline",s.tr("Comunidades precisam de uma conta conectada. Estes são os grupos locais.", "Communities require an account. These are your local groups.")) }
     if page == "new" && s.menu.field.value.is_empty() {
@@ -276,7 +276,7 @@ priv fn directory(s: Fio, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn collection_page(s: Fio, mut v: ui.View<Msg>) {
+priv fn collection_page(s: Inbox, mut v: ui.View<Msg>) {
     let media = s.menu.name == "media" || s.menu.name == "mediaHere"
     let l = s.look
     if !s.collection.busy && s.collection.items.is_empty() {

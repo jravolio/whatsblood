@@ -2,7 +2,7 @@
 /// captures the chat independently of whichever chat is active in the reading pane.
 namespace desktop
 
-pub fn Fio.choose(mut s: Fio, name: str, chat: u64, id: u64) {
+pub fn Inbox.choose(mut s: Inbox, name: str, chat: u64, id: u64) {
     if s.day_command(name, id) { return }
     if s.sweep_command(name) { return }
     if name.starts_with("storage") {
@@ -121,7 +121,7 @@ pub fn Fio.choose(mut s: Fio, name: str, chat: u64, id: u64) {
     }
 }
 
-priv fn Fio.insert_text(mut s: Fio, chat: u64, text: str, mode: Insertion) {
+priv fn Inbox.insert_text(mut s: Inbox, chat: u64, text: str, mode: Insertion) {
     if s.open != chat || text.is_empty() { return }
     if s.chat(chat) is .Some(c) && !c.restricted && !c.blocked {
         s.acts.push(.Insert { chat, text:text.clone(), mode })
@@ -129,7 +129,7 @@ priv fn Fio.insert_text(mut s: Fio, chat: u64, text: str, mode: Insertion) {
     }
 }
 
-priv fn Fio.pick_contact(mut s: Fio, page: str, source: u64, chat: u64, id: u64) {
+priv fn Inbox.pick_contact(mut s: Inbox, page: str, source: u64, chat: u64, id: u64) {
     if page == "chooseFavorite" { s.choose("favorite", chat, 0); return }
     if page == "locked" { s.choose("unlock", chat, 0); return }
     if page == "shareContact" {
@@ -149,7 +149,7 @@ priv fn Fio.pick_contact(mut s: Fio, page: str, source: u64, chat: u64, id: u64)
     s.act(.Open(chat))
 }
 
-priv fn Fio.commit_field(mut s: Fio) {
+priv fn Inbox.commit_field(mut s: Inbox) {
     let name = s.menu.name.clone()
     if !s.menu.editable() { return }
     if name == "editMessage" { s.commit_edit(); return }
@@ -183,7 +183,7 @@ priv fn Fio.commit_field(mut s: Fio) {
 }
 
 /// The sheet stays up with its words until the change is known to be saved.
-priv fn Fio.commit_edit(mut s: Fio) {
+priv fn Inbox.commit_edit(mut s: Inbox) {
     if s.pending_change { return }
     let (chat, id, revision) = (s.menu.chat, s.menu.id, s.menu.revision)
     let value = s.menu.words.trim().clone()
@@ -195,7 +195,7 @@ priv fn Fio.commit_edit(mut s: Fio) {
     s.message_change("edit", chat, id, revision, value, 0)
 }
 
-priv fn Fio.preference(mut s: Fio, name: str) -> bool {
+priv fn Inbox.preference(mut s: Inbox, name: str) -> bool {
     if Alerts.owns(name) {
         if s.prefs.alerts.flip(name, s.prefs.sounds) { s.acts.push(.Preferences(name.clone())) }
         return true

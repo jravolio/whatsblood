@@ -26,24 +26,24 @@ pub struct Picture {
     dragged: bool = false
 }
 
-pub fn Fio.picture_button(s: Fio, mut v: ui.View<Msg>, chat: WireChat) {
+pub fn Inbox.picture_button(s: Inbox, mut v: ui.View<Msg>, chat: WireChat) {
     if photo_index(chat) >= s.photos.len() { return }
     v.on_click(.Menu { name:"picture", chat:chat.id, id:0 })
     v.describe_click_label(s.tr("Ver foto de ${chat.title}", "View ${chat.title}’s photo"))
 }
 
-pub fn Fio.owner_button(s: Fio, mut v: ui.View<Msg>) {
+pub fn Inbox.owner_button(s: Inbox, mut v: ui.View<Msg>) {
     if s.custom_photo.is_none() && s.photos.len() < 16 { return }
     v.on_click(action("picture"))
     v.describe_click_label(s.tr("Ver minha foto de perfil", "View my profile photo"))
 }
 
-priv fn Fio.picture_source(s: Fio, chat: u64) -> u64 {
+priv fn Inbox.picture_source(s: Inbox, chat: u64) -> u64 {
     if chat == 0 { return if s.custom_photo.is_none() { 15 } else { 16 } }
     if s.chat(chat) is .Some(row) { photo_index(row) } else { 99 }
 }
 
-pub fn Fio.open_picture(mut s: Fio, chat: u64) {
+pub fn Inbox.open_picture(mut s: Inbox, chat: u64) {
     let source = s.picture_source(chat)
     if source != 16 && source >= s.photos.len() { return }
     let old = std.mem.replace(mut s.menu, Panel { name:"picture", chat })
@@ -117,7 +117,7 @@ pub fn Picture.constrain(mut p: Picture, width: f32, height: f32) {
     p.dy = slide(p.dy,size.h,height-TOP-BOTTOM,p.zoom)
 }
 
-pub fn Fio.adjust_picture(mut s: Fio, input: PictureInput) {
+pub fn Inbox.adjust_picture(mut s: Inbox, input: PictureInput) {
     if s.menu.name != "picture" || s.picture.image.is_none() { return }
     let previous = s.picture.zoom
     match input {
@@ -176,7 +176,7 @@ priv fn zoom_control(mut v: ui.View<Msg>, l: Look, key:str, glyph:str, label:str
     }
 }
 
-pub fn picture_view(s: Fio, mut v: ui.View<Msg>) {
+pub fn picture_view(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.look
     let chat = s.menu.chat
     let name = if chat == 0 { s.prefs.name.clone() } else if s.chat(chat) is .Some(c) { c.title.clone() } else { "" }

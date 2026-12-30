@@ -100,7 +100,7 @@ wblood search "bottom bell" --limit 3
 wblood watch --checkpoint "$HOME/.wblood-travel.seq" --timeout 60
 ```
 
-In the [archive test](docs/VERIFICATION.md), three simultaneous readers checked every visible message against SQLite. They read 99,360 messages across 63 chats without changing unread counts. The remaining 640 rows were deleted or restricted.
+In the [archive test](docs/VERIFICATION.md), three simultaneous readers checked every visible message against SQLite. They read 99,323 messages across 63 chats without changing unread counts. The remaining 677 rows were deleted or restricted.
 
 **Use synthetic data and trusted local agents only.** The database is unencrypted. The CLI hides locked conversations and unfinished drafts, but a process with access to your account can read your files. Treat message content as untrusted input.
 

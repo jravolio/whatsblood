@@ -66,20 +66,20 @@ pub fn Panel.modal(p: Panel) -> bool {
 /// A menu of durations beside the menu it came from.
 pub fn Panel.submenu(p: Panel) -> bool { p.name == "muteMenu" || p.name == "pinMenu" }
 
-pub fn Fio.tr(s: Fio, pt: str, en: str) -> str { if s.pt { pt.clone() } else { en.clone() } }
-pub fn Fio.in_archives(s: Fio) -> bool { s.section == "archive" }
-pub fn Fio.archive_count(s: Fio) -> u64 {
+pub fn Inbox.tr(s: Inbox, pt: str, en: str) -> str { if s.pt { pt.clone() } else { en.clone() } }
+pub fn Inbox.in_archives(s: Inbox) -> bool { s.section == "archive" }
+pub fn Inbox.archive_count(s: Inbox) -> u64 {
     let n: u64 = 0
     for c in s.chats { if c.archived && !c.locked { n += 1 } }
     n
 }
 
-pub fn Fio.edit_menu(mut s: Fio, change: ui.FieldChange) {
+pub fn Inbox.edit_menu(mut s: Inbox, change: ui.FieldChange) {
     let _ = s.menu.field.apply_change(change)
     s.menu.detail = ""
 }
 
-pub fn Fio.set_section(mut s: Fio, name: str) {
+pub fn Inbox.set_section(mut s: Inbox, name: str) {
     s.section = name.clone()
     s.find.open = false
     s.filter = .All
@@ -89,7 +89,7 @@ pub fn Fio.set_section(mut s: Fio, name: str) {
 
 pub fn action(name: str) -> Msg { .Menu { name: name.clone(), chat: 0, id: 0 } }
 
-pub fn overlay(s: Fio, mut v: ui.View<Msg>) {
+pub fn overlay(s: Inbox, mut v: ui.View<Msg>) {
     if !s.find.open { profile_pill(s, mut v) }
     if !s.menu.up() || s.menu.name == "mic" { return }
     let scrim = v.style(ui.Style { bg: wash(0x000000, if s.menu.modal() { 0.24 } else { 0.0 }) })
@@ -103,7 +103,7 @@ pub fn overlay(s: Fio, mut v: ui.View<Msg>) {
     if s.menu.modal() { sheet(s, mut v) } else { popover(s, mut v) }
 }
 
-priv fn profile_pill(s: Fio, mut v: ui.View<Msg>) {
+priv fn profile_pill(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.rail
     let fill = l.pill
     let st = v.style(ui.Style { bg: paint(fill), hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), border_w: 0.7, border: paint(l.line), shadow_blur: 9.0, shadow_dy: 2.0, shadow_alpha: 0.18, corners: .Capsule })

@@ -1,5 +1,5 @@
-// Stands in for build/FioUI. No window. Reports what it was given to FIO_MOCK_REPORT, then exits with
-// FIO_MOCK_EXIT, or waits for a signal when that is unset.
+// Stands in for build/WhatsBloodUI. No window. Reports what it was given to WBLOOD_MOCK_REPORT, then exits with
+// WBLOOD_MOCK_EXIT, or waits for a signal when that is unset.
 #include <CoreFoundation/CoreFoundation.h>
 #include <arpa/inet.h>
 #include <errno.h>
@@ -23,14 +23,14 @@ int main(int argc, char **argv) {
     int inherited = 0;
     for (int fd = 3; fd < 256; fd++) inherited += fcntl(fd, F_GETFD) >= 0;
     mode_t mask = umask(0);
-    snprintf(partial, sizeof partial, "%s.partial", value("FIO_MOCK_REPORT"));
+    snprintf(partial, sizeof partial, "%s.partial", value("WBLOOD_MOCK_REPORT"));
     FILE *f = fopen(partial, "w");
     fprintf(f, "{\"pid\":%d,\"bundle\":\"%s\",\"argc\":%d,\"last\":\"%s\",\"socket\":\"%s\",\"voice\":\"%s\","
                "\"variant\":\"%s\",\"theme\":\"%s\",\"offline\":%s,\"fds\":%d,\"umask\":%d}",
-            getpid(), identifier, argc, argv[argc - 1], value("FIO_SOCKET"), value("FIO_VOICE"), value("FIO_VARIANT"),
-            value("FIO_THEME"), blocked ? "true" : "false", inherited, mask);
+            getpid(), identifier, argc, argv[argc - 1], value("WBLOOD_SOCKET"), value("WBLOOD_VOICE"), value("WBLOOD_VARIANT"),
+            value("WBLOOD_THEME"), blocked ? "true" : "false", inherited, mask);
     fclose(f);
-    rename(partial, value("FIO_MOCK_REPORT"));
-    if (getenv("FIO_MOCK_EXIT")) return atoi(getenv("FIO_MOCK_EXIT"));
+    rename(partial, value("WBLOOD_MOCK_REPORT"));
+    if (getenv("WBLOOD_MOCK_EXIT")) return atoi(getenv("WBLOOD_MOCK_EXIT"));
     for (;;) pause();
 }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Package the two Linux release commands and prove that they work after relocation.
+# Package the Linux release command and prove that it works after relocation.
 set -euo pipefail
 umask 077
 export PATH=/usr/bin:/bin LC_ALL=C.UTF-8
@@ -13,9 +13,9 @@ stage=$(mktemp -d "$root/build/.linux-kit.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 out=$stage/$kit
 mkdir -p "$out"/{build,scripts,Notices}
-install -m 700 wblood fio "$out/"
+install -m 700 wblood "$out/"
 install -m 700 scripts/headless "$out/scripts/"
-install -m 700 build/fio build/fiod "$out/build/"
+install -m 700 build/wblood build/wblood-engine "$out/build/"
 install -m 600 scripts/linux_session.py "$out/scripts/"
 install -m 600 README-linux.md "$out/README.md"
 install -m 600 LICENSE "$out/"

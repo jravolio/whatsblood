@@ -1,4 +1,4 @@
-namespace fio_cli
+namespace wblood_cli
 
 const OWNER_ONLY: u32 = 384
 

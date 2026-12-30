@@ -10,13 +10,13 @@ priv fn row(id: u64, chat: u64, body: str, mine: bool) -> WireMessage {
 
 priv fn rows(from: u64, to: u64, chat: u64) -> Vec<WireMessage> { [row(id, chat, "m$id", false) for id in from..to] }
 
-priv fn answer(mut s: Fio, ticket: Ticket, move result: WireResult) { s.apply(Done { ticket, result: move result }) }
+priv fn answer(mut s: Inbox, ticket: Ticket, move result: WireResult) { s.apply(Done { ticket, result: move result }) }
 
 priv fn good() -> WireResult { WireResult { ok: true } }
 
 /// Four chats, with chat 1 open on messages 10 to 19 at revision 5 and nothing left to ask.
-priv fn at_home() -> Fio {
-    let s = Fio.new(look_of(1, false))
+priv fn at_home() -> Inbox {
+    let s = Inbox.new(look_of(1, false))
     let chats: Vec<WireChat> = [some_chat(1, "Marina Costa", "direct", 0), some_chat(2, "Lisbon weekend", "group", 3), some_chat(5, "Marina Costa", "direct", 0), some_chat(6, "Nora", "direct", 1)]
     chats.push(WireChat { restricted: true, ..some_chat(3, "Dr. Ingrid Solberg", "direct", 0) })
     answer(mut s, .Chats, WireResult { chats: move chats, ..good() })
@@ -27,15 +27,15 @@ priv fn at_home() -> Fio {
 }
 
 /// The text of every send waiting to go out.
-priv fn sends(s: Fio) -> Vec<str> {
+priv fn sends(s: Inbox) -> Vec<str> {
     let out: Vec<str> = []
     for j in s.jobs { if j.request.op == "send" { out.push(j.request.body.clone()) } }
     out
 }
 
-priv fn thread(s: Fio, chat: u64) -> u64 { s.thread_at(chat) ?? 9999 }
+priv fn thread(s: Inbox, chat: u64) -> u64 { s.thread_at(chat) ?? 9999 }
 
-priv fn listed(s: Fio) -> Vec<u64> { [s.chats[i].id for i in s.order()] }
+priv fn listed(s: Inbox) -> Vec<u64> { [s.chats[i].id for i in s.order()] }
 
 test "opens the first chat and no other" {
     let s = at_home()
@@ -62,14 +62,14 @@ test "read only acknowledges messages visible before the latest arrival" {
     assert reads == [6]
 }
 
-priv fn asked(s: Fio, op: str) -> u64 {
+priv fn asked(s: Inbox, op: str) -> u64 {
     let n: u64 = 0
     for j in s.jobs { if j.request.op == op { n += 1 } }
     n
 }
 
 /// Runs `turns` turns a millisecond apart, answering every request for messages or reads with `error`.
-priv fn refuse(mut s: Fio, turns: u64, error: str) -> u64 {
+priv fn refuse(mut s: Inbox, turns: u64, error: str) -> u64 {
     let n: u64 = 0
     for _ in 0..turns {
         s.ms += 1

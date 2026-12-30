@@ -1,7 +1,7 @@
 Package {
-    name: "fiod"
+    name: "engine"
     version: "0.3.0"
-    entry: "fiod.main"
+    entry: "engine.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Clock]
     ffi: Ffi {
         symbols: ["sqlite3_*", "memcpy"]

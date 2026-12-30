@@ -21,7 +21,7 @@ WINDOWS = 2
 @contextlib.contextmanager
 def own_folder(look=None):
     with isolated() as app:
-        data = Path(app.env['FIO_DATA_HOME'])
+        data = Path(app.env['WBLOOD_DATA_HOME'])
         data.mkdir(mode=0o700, exist_ok=True)
         if look is not None:
             (data / 'theme.json').write_bytes(look)
@@ -35,9 +35,9 @@ def picture(name, theme, look=None, scene='inbox', prepare=None, size=SIZE):
     with own_folder(look) as (app, data):
         if prepare:
             prepare(data)
-        env = dict(app.env, FIO_THEME=theme, FIO_LANGUAGE='en', FIO_SCENE=scene, FIO_SIZE=size,
-                   FIO_SNAPSHOT=str(path))
-        run = subprocess.run([BUILD / 'FioUI'], env=env, text=True, capture_output=True, timeout=60)
+        env = dict(app.env, WBLOOD_THEME=theme, WBLOOD_LANGUAGE='en', WBLOOD_SCENE=scene, WBLOOD_SIZE=size,
+                   WBLOOD_SNAPSHOT=str(path))
+        run = subprocess.run([BUILD / 'WhatsBloodUI'], env=env, text=True, capture_output=True, timeout=60)
         assert run.returncode == 0, (name, run.returncode, run.stderr[-300:])
     return verify_png(path, size)
 
@@ -47,10 +47,10 @@ def checks(name, scene, look=None, prepare=None, theme='light', size=SIZE, after
     with own_folder(look) as (app, data):
         if prepare:
             prepare(data)
-        env = dict(app.env, FIO_SCENE=scene, FIO_THEME=theme, FIO_LANGUAGE='en', FIO_SIZE=size)
+        env = dict(app.env, WBLOOD_SCENE=scene, WBLOOD_THEME=theme, WBLOOD_LANGUAGE='en', WBLOOD_SIZE=size)
         report = app.home / f'{name}.json'
         try:
-            probe(BUILD / 'FioUI', env, report)
+            probe(BUILD / 'WhatsBloodUI', env, report)
         finally:
             if report.is_file():
                 (OUT / report.name).write_bytes(report.read_bytes())
@@ -179,7 +179,7 @@ def main():
             except Exception as e:
                 failures.append(label)
                 print('FAIL', label, str(e)[:1500], flush=True)
-    digest = hashlib.sha256((BUILD / 'FioUI').read_bytes()).hexdigest()
+    digest = hashlib.sha256((BUILD / 'WhatsBloodUI').read_bytes()).hexdigest()
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / 'results.json').write_text(json.dumps(dict(sha256=digest, runs=len(jobs), failures=failures), indent=2) + '\n')
     assert not failures, failures

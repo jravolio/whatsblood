@@ -1,5 +1,5 @@
 /// Archiving, clearing and deleting every chat at once.
-namespace fiod
+namespace engine
 
 /// A chat's revision as the app lists it.
 fn rev(s: Store, chat: u64) -> u64 needs { SqliteSys, std.sys.Stdio } fails { std.json.Bad } {
@@ -92,7 +92,7 @@ fn unlocked(s: Store) -> str needs { SqliteSys, std.sys.Stdio, std.test.Asserts 
 
 test "an action on every chat is that action on each, for every reader" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -126,7 +126,7 @@ test "an action on every chat is that action on each, for every reader" {
 
 test "anything a person does after the preview makes them look again" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -157,7 +157,7 @@ test "anything a person does after the preview makes them look again" {
 
 test "an agent, or only reading, cannot hold up a confirmation" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -180,7 +180,7 @@ test "an agent, or only reading, cannot hold up a confirmation" {
 
 test "unsent text goes only when its writer agreed to lose that version" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -219,7 +219,7 @@ test "unsent text goes only when its writer agreed to lose that version" {
 
 test "a confirmation counts once, however often it is sent" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -250,7 +250,7 @@ test "a confirmation counts once, however often it is sent" {
 
 test "a chat that cannot be changed leaves every chat as it was" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -258,7 +258,7 @@ test "a chat that cannot be changed leaves every chat as it was" {
         let before = world(s)
         let old = [("archive", token(s, "archive")?), ("clear", token(s, "clear")?), ("delete", token(s, "delete")?)]
         for trigger in [
-            "INSERT ON events WHEN new.chat IN (2, 4)", "INSERT ON fiod_sweeps", "UPDATE OF revision ON chats WHEN new.id=2 AND (SELECT max(target) FROM events)>0", "DELETE ON fiod_stars", "UPDATE OF deleted ON messages WHEN new.id=7",
+            "INSERT ON events WHEN new.chat IN (2, 4)", "INSERT ON wblood_sweeps", "UPDATE OF revision ON chats WHEN new.id=2 AND (SELECT max(target) FROM events)>0", "DELETE ON wblood_stars", "UPDATE OF deleted ON messages WHEN new.id=7",
         ] {
             poke(path, "CREATE TRIGGER broken BEFORE $trigger BEGIN SELECT RAISE(ABORT, 'no'); END")?
             std.test.assert_eq(trigger, confirm(s, "clear", token(s, "clear")?, GOING), refused("storage"))
@@ -279,7 +279,7 @@ test "a chat that cannot be changed leaves every chat as it was" {
 
 test "nothing to do is done without a trace, and an archive past the directory is done whole" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?
@@ -305,7 +305,7 @@ test "nothing to do is done without a trace, and an archive past the directory i
 
 test "an action on every chat needs the app, this archive, a known action and a token" {
     provide { SqliteSys, std.sys.Host } {
-        let dir = std.test.TempDir.with_prefix("fiod")?
+        let dir = std.test.TempDir.with_prefix("wblood-engine")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = dir.join("tiny.sqlite")?
         let s = tiny(path)?

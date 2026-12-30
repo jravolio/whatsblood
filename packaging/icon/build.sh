@@ -25,8 +25,8 @@ draw() {
     iconutil -c icns "$work/$base.iconset" -o "$work/$base.icns"
     "$work/draw_icon" "$mode" layer 1024 "$work/WhatsBlood.icon/Assets/$layer.png"
 }
-draw light Fio Jade
-draw dark FioDark JadeDark
+draw light WhatsBlood Jade
+draw dark WhatsBloodDark JadeDark
 
 xcrun actool "$work/WhatsBlood.icon" --compile "$work/catalog" --app-icon WhatsBlood \
     --platform macosx --target-device mac --minimum-deployment-target 15.0 \
@@ -34,7 +34,7 @@ xcrun actool "$work/WhatsBlood.icon" --compile "$work/catalog" --app-icon WhatsB
     --notices --warnings --errors
 
 # Keep our hand-tuned small sizes for older Macs, including the dark Dock icon.
-install -m 644 "$work/Fio.icns" "$work/FioDark.icns" "$work/catalog/Assets.car" "$here/"
+install -m 644 "$work/WhatsBlood.icns" "$work/WhatsBloodDark.icns" "$work/catalog/Assets.car" "$here/"
 install -m 644 "$work/WhatsBlood.icon/Assets/"*.png "$here/WhatsBlood.icon/Assets/"
-install -m 644 "$work/Fio-256.png" "$docs/icon.png"
-install -m 644 "$work/FioDark-256.png" "$docs/icon-dark.png"
+install -m 644 "$work/WhatsBlood-256.png" "$docs/icon.png"
+install -m 644 "$work/WhatsBloodDark-256.png" "$docs/icon-dark.png"

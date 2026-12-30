@@ -35,7 +35,7 @@ pub struct Stage {
     sample_voice: str = ""
     pub sh: ui.Window
     pub w: ui.Scene<Msg>
-    pub app: Fio
+    pub app: Inbox
     offscreen: bool
     /// Someone is reading. The probe and the resume scenes stand in for a person. Any other snapshot
     /// is nobody, so it marks nothing as read.
@@ -88,7 +88,7 @@ pub fn Stage.open(o: Options) -> Option<Stage> needs { ui.WindowHost, Native, Cl
     let sh = ui.Window.open(o.w, o.h, "WhatsBlood", if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, mode)
     if !sh.is_open() { return .None }
     if Native.init(sh.host_handle(), if offscreen { 1 } else { 0 }, o.w.to_f64(), o.h.to_f64()) == 0 { sh.close(); return .None }
-    let app = Fio.new(look_of(o.variant, dark))
+    let app = Inbox.new(look_of(o.variant, dark))
     app.launch_chat = o.open_chat
     app.secondary = o.open_chat != 0
     app.w = o.w
@@ -472,7 +472,7 @@ priv fn Stage.match_system(mut g: Stage) needs { ui.WindowHost, Native } {
 }
 
 /// Finds line breaks for the text about to be drawn, once for each width.
-priv fn Fio.break_shown(mut s: Fio) needs { Native } {
+priv fn Inbox.break_shown(mut s: Inbox) needs { Native } {
     let l = s.look
     if s.main_w() != s.breaks_w || s.breaks.len() > 4000 { s.breaks.clear(); s.breaks_w = s.main_w() }
     let key: u64 = 0

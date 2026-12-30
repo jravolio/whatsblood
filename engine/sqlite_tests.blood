@@ -1,4 +1,4 @@
-namespace fiod
+namespace engine
 
 test "sqlite binds, steps and copies text" {
     provide { SqliteSys } {
@@ -26,7 +26,7 @@ test "sqlite binds, steps and copies text" {
 
 test "sqlite reports a missing archive and bad sql" {
     provide { SqliteSys } {
-        let missing = try { let db = Sqlite.open("/nonexistent/fio.sqlite", 50)?; db.close(); 0 } catch { SqlError { code } => code, std.Malformed { .. } => -1 }
+        let missing = try { let db = Sqlite.open("/nonexistent/whatsblood.sqlite", 50)?; db.close(); 0 } catch { SqlError { code } => code, std.Malformed { .. } => -1 }
         assert missing == 14
         let db = Sqlite.open(":memory:", 50)?
         let bad = try { db.run("SELECT * FROM nowhere")?; 0 } catch { SqlError { code } => code }

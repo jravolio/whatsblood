@@ -2,7 +2,7 @@
 namespace desktop
 
 pub extern service PaperInk {
-    fn tile(mut pixels: [u8]) -> u64 = "fio_ui_paper_tile";
+    fn tile(mut pixels: [u8]) -> u64 = "wblood_ui_paper_tile";
 }
 
 priv const REPEAT: u64 = 512

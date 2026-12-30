@@ -10,7 +10,7 @@ from headless import closed
 
 
 def exercise(app, run):
-    root = Path(app.env['FIO_DATA_HOME'])
+    root = Path(app.env['WBLOOD_DATA_HOME'])
     root.mkdir(mode=0o700, exist_ok=True)
     prefs = root / 'preferences.json'
     legacy = dict(name='Alex from disk', about='Original about', theme='light', language='pt',
@@ -22,8 +22,8 @@ def exercise(app, run):
     def launch(scene, check, suffix=''):
         before = prefs.read_bytes()
         inode = prefs.stat().st_ino
-        env = dict(app.env, FIO_SCENE=scene, FIO_SIZE='820x520')
-        for key in ('FIO_LANGUAGE', 'FIO_THEME', 'FIO_VOICE'):
+        env = dict(app.env, WBLOOD_SCENE=scene, WBLOOD_SIZE='820x520')
+        for key in ('WBLOOD_LANGUAGE', 'WBLOOD_THEME', 'WBLOOD_VOICE'):
             env.pop(key, None)
         info = run(env, app.home / (scene + suffix + '.json'))
         checks = info['checks']

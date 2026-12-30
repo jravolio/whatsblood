@@ -16,7 +16,7 @@ pub struct Take {
     position: u64 = 0
 }
 
-pub fn Fio.start_take(mut s: Fio, chat: u64, held: bool) {
+pub fn Inbox.start_take(mut s: Inbox, chat: u64, held: bool) {
     if s.menu.up() || chat != s.open || chat == 0 || s.media.sending { return }
     let .Some(c) = s.chat(chat) else { return }
     if c.locked || c.restricted || c.blocked { return }
@@ -25,7 +25,7 @@ pub fn Fio.start_take(mut s: Fio, chat: u64, held: bool) {
     s.acts.push(.Media("begin"))
 }
 
-pub fn Fio.handle_hold(mut s: Fio, e: ui.DragEvent) {
+pub fn Inbox.handle_hold(mut s: Inbox, e: ui.DragEvent) {
     if e.kind is .Start { s.start_take(s.open,true); return }
     if s.menu.name != "mic" || !s.media.take.held { return }
     if e.kind is .Cancel || e.dx <= -78.0 {
@@ -42,13 +42,13 @@ pub fn Fio.handle_hold(mut s: Fio, e: ui.DragEvent) {
     }
 }
 
-pub fn Fio.seek_review(mut s: Fio, part: f32) {
+pub fn Inbox.seek_review(mut s: Inbox, part: f32) {
     if s.menu.name != "mic" || s.media.sending || !s.media.take.paused || s.media.clip.key.is_empty() || !s.media.take.joining.is_empty() { return }
     s.media.take.position = (s.media.clip.ms.to_f32()*std.num.clamp(part,0.0,1.0)).to_u64()
     s.acts.push(.Media("seekTake"))
 }
 
-pub fn Fio.take_command(mut s: Fio, cmd: str) {
+pub fn Inbox.take_command(mut s: Inbox, cmd: str) {
     if s.media.sending || s.menu.name != "mic" { return }
     if cmd == "discardTake" || cmd == "close" || cmd == "back" && !s.media.recording && !s.media.take.paused && s.media.clip.key.is_empty() && s.media.take.joining.is_empty() {
         s.acts.push(.Media("discard"))

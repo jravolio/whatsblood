@@ -1,6 +1,6 @@
-"""Drives the built fiod over its real sockets, on a tiny archive of its own.
+"""Drives the built wblood-engine over its real sockets, on a tiny archive of its own.
 
-    python3 engine/tests/test_fiod.py            # from the repository root, after building
+    python3 engine/tests/test_engine.py            # from the repository root, after building
 """
 import json
 import os
@@ -19,7 +19,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-FIOD = os.environ.get("FIOD", os.path.join(ROOT, "build", "fiod"))
+ENGINE = os.environ.get("WBLOOD_ENGINE", os.path.join(ROOT, "build", "wblood-engine"))
 
 SCHEMA = """
 CREATE TABLE chats(id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, unread INTEGER NOT NULL,
@@ -44,9 +44,9 @@ CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL
 
 class Engine(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="fiod")
+        self.dir = tempfile.mkdtemp(prefix="wblood-engine")
         self.db = os.path.join(self.dir, "a.sqlite")
-        self.path = os.path.join(self.dir, "fio.sock")
+        self.path = os.path.join(self.dir, "wblood.sock")
         db = sqlite3.connect(self.db)
         db.executescript(SCHEMA)
         db.executemany("INSERT INTO chats VALUES(?,?,?,?,?,0,1)",
@@ -69,14 +69,14 @@ class Engine(unittest.TestCase):
             self.child.communicate()
 
     def spawn(self, db=None, path=None):
-        return subprocess.Popen([FIOD, "--db", db or self.db, "--socket", path or self.path],
+        return subprocess.Popen([ENGINE, "--db", db or self.db, "--socket", path or self.path],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def start(self):
         self.reap()
         self.child = self.spawn()
         line = self.child.stdout.readline()
-        self.assertEqual(line, "fiod: ready\n", self.child.stderr.read() if not line else "")
+        self.assertEqual(line, "wblood-engine: ready\n", self.child.stderr.read() if not line else "")
 
     def stop(self, how=signal.SIGTERM):
         began = time.monotonic()
@@ -254,7 +254,7 @@ class Engine(unittest.TestCase):
         db.close()
 
     def test_links_are_listed_while_messages_arrive_and_after_a_kill(self):
-        bodies = [f"https://fio.example/{i}" if i % 3 else f"http {i}" for i in range(60)]
+        bodies = [f"https://wblood.example/{i}" if i % 3 else f"http {i}" for i in range(60)]
         with ThreadPoolExecutor(8) as pool:
             sent = [r["id"] for r in pool.map(lambda b: self.ask(op="incoming", chat=2, sender="Ana", body=b), bodies)]
         links = sorted((i for i, b in zip(sent, bodies) if "://" in b), reverse=True)
@@ -265,7 +265,7 @@ class Engine(unittest.TestCase):
             if not page["has_more"]:
                 break
             before = seen[-1]
-            self.ask(op="incoming", chat=2, sender="Ana", body="www.fio.example/late")
+            self.ask(op="incoming", chat=2, sender="Ana", body="www.wblood.example/late")
         self.assertEqual(seen, links)
         self.child.kill()
         self.start()
@@ -317,7 +317,7 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.ask(op="chats")["chats"][0]["preview_caption"], photo["caption"])
         self.stop()
         db = sqlite3.connect(self.db)
-        for table in ("message_fts", "fiod_captions"):
+        for table in ("message_fts", "wblood_captions"):
             db.execute(f"INSERT INTO {table}({table}, rank) VALUES('integrity-check', 1)")
         db.close()
 
@@ -419,7 +419,7 @@ class Engine(unittest.TestCase):
                 self.reap()
             db = sqlite3.connect(self.db)
             [(visible, removed, events)] = db.execute("""SELECT (SELECT count(*) FROM messages WHERE chat<>3 AND deleted=0),
-                (SELECT count(*) FROM fiod_chats WHERE removed), (SELECT count(*) FROM events)""")
+                (SELECT count(*) FROM wblood_chats WHERE removed), (SELECT count(*) FROM events)""")
             db.close()
             self.assertIn((visible, removed, events), [(400, 0, 0), (0, 2, 2)])
             self.start()
@@ -576,7 +576,7 @@ class Engine(unittest.TestCase):
                 out, _ = child.communicate()
                 self.fail(f"engine took an occupied path or stalled: {out!r}")
             self.assertEqual(child.returncode, 1, err)
-            self.assertTrue(err.startswith("fiod: "), err)
+            self.assertTrue(err.startswith("wblood-engine: "), err)
 
     def test_startup_leaves_non_sockets_and_links_alone_on_both_endpoints(self):
         other = os.path.join(self.dir, "other.sqlite")
@@ -622,7 +622,7 @@ class Engine(unittest.TestCase):
     def test_rejected_databases_are_not_migrated_or_switched_to_wal(self):
         for label, schema in (("empty", ""), ("unrelated", "CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT)"),
                               ("incomplete", SCHEMA + "DROP TABLE drafts;"),
-                              ("incompatible", SCHEMA + "CREATE TABLE fiod_chats(chat INTEGER PRIMARY KEY);")):
+                              ("incompatible", SCHEMA + "CREATE TABLE wblood_chats(chat INTEGER PRIMARY KEY);")):
             path = os.path.join(self.dir, label + ".sqlite")
             with self.subTest(label=label):
                 db = sqlite3.connect(path)
@@ -648,7 +648,7 @@ class Engine(unittest.TestCase):
             self.assertEqual(f.read(), "mine")
         self.assertFalse(os.path.exists(self.path + "2") or os.path.exists(os.path.join(self.dir, "none.sqlite")))
         for args in ([], ["--db", self.db], ["--db", self.db, "--socket", "relative"], ["--db", self.db, "--socket", "/" + "x" * 95]):
-            self.assertEqual(subprocess.run([FIOD, *args], capture_output=True).returncode, 2)
+            self.assertEqual(subprocess.run([ENGINE, *args], capture_output=True).returncode, 2)
 
 
 if __name__ == "__main__":

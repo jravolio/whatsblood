@@ -53,9 +53,9 @@ pub fn snapshot(o: Options, mut g: Stage, pipes: Pipes) -> u8 needs { ui.WindowH
             g.app.act(action("settings"))
             g.app.act(action(o.scene))
         }
-        // theme.json comes from FIO_DATA_HOME too. See qa/customization.py.
+        // theme.json comes from WBLOOD_DATA_HOME too. See qa/customization.py.
         "customLook" => for name in ["settings", "appearance", "customLook"] { g.app.act(action(name)) },
-        // The files come from FIO_DATA_HOME, which has to exist. See qa/storage.py.
+        // The files come from WBLOOD_DATA_HOME, which has to exist. See qa/storage.py.
         "storage" | "storageFiles" | "storageMissing" | "storageSearch" | "storageChats" | "storageChat" => {
             g.app.act(action("settings"))
             g.app.act(action("storage"))
@@ -274,7 +274,7 @@ pub fn snapshot(o: Options, mut g: Stage, pipes: Pipes) -> u8 needs { ui.WindowH
 
 /// A day in the open chat for the calendar scenes: the newest message's, or the latest before it
 /// with none of the loaded ones, which the archive has none on either.
-priv fn scene_day(s: Fio, empty: bool) -> i64 {
+priv fn scene_day(s: Inbox, empty: bool) -> i64 {
     let .Some(i) = s.thread_at(s.open) else { return s.today() }
     let rows = s.threads[i].rows
     if rows.is_empty() { return s.today() }
@@ -292,7 +292,7 @@ priv fn scene_day(s: Fio, empty: bool) -> i64 {
 }
 
 /// Runs the loop until `done`, for at most the usual wait.
-priv fn Stage.wait_for(mut g: Stage, pipes: Pipes, done: |Fio| -> bool) -> bool needs { ui.WindowHost, Native, Clips } {
+priv fn Stage.wait_for(mut g: Stage, pipes: Pipes, done: |Inbox| -> bool) -> bool needs { ui.WindowHost, Native, Clips } {
     let start = std.perf.now_ns()
     loop {
         let _ = g.turn(pipes, 5)

@@ -21,7 +21,7 @@ sys.path.insert(0, HERE)
 import chats  # noqa: E402
 import seed  # noqa: E402
 
-CONTENT_DIGEST = "f0e6b1af97de03d830aa8632889374f9eb447ec5b1929a738defadda620ca910"
+CONTENT_DIGEST = "c4c1339e5820179ccb32add75d5802d58fb797ec895b9288e4647c752821ab97"
 LATEST = 1798474800
 MAC_SPEECH = sys.platform == "darwin"
 COLUMNS = {
@@ -61,7 +61,7 @@ def measure_mix(database, mix):
 
 def setUpModule():
     """Runs the documented command once, from an unrelated directory, for every test that reads the seed."""
-    scratch = tempfile.TemporaryDirectory(prefix="fio-fixtures-")
+    scratch = tempfile.TemporaryDirectory(prefix="wblood-fixtures-")
     unittest.addModuleCleanup(scratch.cleanup)
     SeedFiles.scratch = scratch
     SeedFiles.path = os.path.join(scratch.name, "out", "seed.sqlite")
@@ -243,7 +243,7 @@ class VoiceTest(SeedFiles):
 
 class FailureTest(unittest.TestCase):
     def setUp(self):
-        self.scratch = tempfile.TemporaryDirectory(prefix="fio-fixtures-")
+        self.scratch = tempfile.TemporaryDirectory(prefix="wblood-fixtures-")
         self.addCleanup(self.scratch.cleanup)
         self.output = os.path.join(self.scratch.name, "seed.sqlite")
         self.voice = os.path.join(self.scratch.name, "voice.wav")

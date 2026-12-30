@@ -18,11 +18,11 @@ NEXT = 'E o queijo?'
 
 def screen(app, scene, tag, theme='light', expected=0, open_chat=None):
     image = ART / f'resume-{tag}.png'
-    env = dict(app.env, FIO_THEME=theme, FIO_LANGUAGE='pt', FIO_SNAPSHOT=str(image),
-               FIO_SCENE='resume-'+scene, FIO_SIZE='1180x760')
-    env.pop('FIO_VOICE')
+    env = dict(app.env, WBLOOD_THEME=theme, WBLOOD_LANGUAGE='pt', WBLOOD_SNAPSHOT=str(image),
+               WBLOOD_SCENE='resume-'+scene, WBLOOD_SIZE='1180x760')
+    env.pop('WBLOOD_VOICE')
     if open_chat is not None:
-        env['FIO_OPEN_CHAT'] = str(open_chat)
+        env['WBLOOD_OPEN_CHAT'] = str(open_chat)
     before = time.time_ns()
     run = subprocess.run([bundle_executable()], env=env, capture_output=True, timeout=30, text=True)
     elapsed = (time.time_ns()-before)/1e6
@@ -73,12 +73,12 @@ def main():
         assert one_shot(app,'search',idea)['messages']==[]
         assert one_shot(app,'search',NEXT)['messages']==[]
         wait_until(lambda:closed(app))
-        db=Path(app.env['FIO_DATA_HOME'])/'fio.sqlite'
+        db=Path(app.env['WBLOOD_DATA_HOME'])/'whatsblood.sqlite'
         with contextlib.closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as conn:
             assert conn.execute('PRAGMA quick_check').fetchall()==[('ok',)]
             assert conn.execute("SELECT id FROM drafts").fetchall()==[(prop['id'],)]
             assert conn.execute("SELECT count(*) FROM events WHERE kind='message'").fetchone()==(2,)
-            assert conn.execute("SELECT chat,body,revision FROM fiod_composers ORDER BY chat").fetchall()==[
+            assert conn.execute("SELECT chat,body,revision FROM wblood_composers ORDER BY chat").fetchall()==[
                 (1, '', 2), (5, NEXT, 3)]
         result=dict(launches=5,own_drafts_restored=2,agent_draft_kept_separate=True,
                     secondary_window_preserved_primary=True,

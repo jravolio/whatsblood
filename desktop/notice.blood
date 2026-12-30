@@ -7,7 +7,7 @@ namespace desktop
 pub struct Alerts {
     direct: bool = true
     group: bool = true
-    /// Unset until chosen. Until then the one sound switch Fio used to have speaks for both.
+    /// Unset until chosen. Until then the one sound switch WhatsBlood used to have speaks for both.
     direct_sound: Option<bool> = .None
     group_sound: Option<bool> = .None
 }
@@ -68,12 +68,12 @@ pub struct Notices {
 }
 
 /// Whether a chat may ask for attention at all.
-pub fn Fio.may_alert(s: Fio, c: WireChat, a: Alerts) -> bool {
+pub fn Inbox.may_alert(s: Inbox, c: WireChat, a: Alerts) -> bool {
     !c.restricted && !c.locked && !c.archived && c.muted_until <= std.num.max(s.now, 0).to_u64() && a.on(c.kind == "group")
 }
 
 /// Chats waiting, for the Dock.
-pub fn Fio.dock_count(s: Fio, a: Alerts) -> u64 {
+pub fn Inbox.dock_count(s: Inbox, a: Alerts) -> u64 {
     let n: u64 = 0
     for c in s.chats { if (c.unread > 0 || c.manual) && s.may_alert(c, a) { n += 1 } }
     n
@@ -81,7 +81,7 @@ pub fn Fio.dock_count(s: Fio, a: Alerts) -> u64 {
 
 /// Whether `next`, from a chat list that just came, holds a message the list on screen does not.
 /// A read that is still on its way can bring an old count back, so the revision has to move too.
-priv fn Fio.arrived(s: Fio, next: WireChat) -> bool {
+priv fn Inbox.arrived(s: Inbox, next: WireChat) -> bool {
     if next.unread == 0 || next.preview_mine || next.blocked { return false }
     if s.chat(next.id) is .Some(c) {
         return !c.restricted && next.revision > c.revision && (next.unread > c.unread || next.ts > c.ts)
@@ -91,12 +91,12 @@ priv fn Fio.arrived(s: Fio, next: WireChat) -> bool {
 }
 
 /// Something else has the window: a menu, a sheet, the shortcuts, a recording or a file about to go.
-priv fn Fio.occupied(s: Fio) -> bool {
+priv fn Inbox.occupied(s: Inbox) -> bool {
     s.help || s.menu.up() || s.media.recording || s.media.sending || !s.media.clip.key.is_empty()
 }
 
 /// Compares a chat list that just came with the one on screen, before it takes its place.
-pub fn Notices.arrive(mut n: Notices, s: Fio, next: Vec<WireChat>, a: Alerts) {
+pub fn Notices.arrive(mut n: Notices, s: Inbox, next: Vec<WireChat>, a: Alerts) {
     // The first list is what was already waiting, not news.
     if s.chats.is_empty() { return }
     let quiet = s.occupied() || s.secondary && !s.active
@@ -123,7 +123,7 @@ priv fn Notices.raise(mut n: Notices, chat: u64, from_ms: u64) {
 
 /// Takes down what is over: read, muted, hidden or simply old. True when the picture changed.
 /// `over` is the control under the pointer, and holds the banner it belongs to.
-pub fn Notices.tend(mut n: Notices, s: Fio, a: Alerts, over: ui.Id) -> bool {
+pub fn Notices.tend(mut n: Notices, s: Inbox, a: Alerts, over: ui.Id) -> bool {
     if n.up.is_empty() && n.shown == 0 { return false }
     for i in 0..n.up.len() {
         let id = notice_id(n.up[i].chat)
@@ -139,7 +139,7 @@ pub fn Notices.tend(mut n: Notices, s: Fio, a: Alerts, over: ui.Id) -> bool {
     changed
 }
 
-priv fn Fio.stands(s: Fio, chat: u64, a: Alerts) -> bool {
+priv fn Inbox.stands(s: Inbox, chat: u64, a: Alerts) -> bool {
     if s.chat(chat) is .Some(c) { chat != s.open && c.unread > 0 && !c.blocked && s.may_alert(c, a) } else { false }
 }
 
@@ -154,7 +154,7 @@ pub fn Notices.take_ring(mut n: Notices, ms: u64) -> bool {
 }
 
 /// Goes to the chat a banner is about, in a list that shows it.
-pub fn Fio.open_notice(mut s: Fio, chat: u64) {
+pub fn Inbox.open_notice(mut s: Inbox, chat: u64) {
     if s.chat(chat) is .None { return }
     let listed = false
     for i in s.order() { if s.chats[i].id == chat { listed = true } }
@@ -171,7 +171,7 @@ priv const NOTICE_W: f32 = 344.0
 priv const NOTICE_FACE: f32 = 36.0
 
 /// Under the conversation's title, at the right, where a Mac puts its own.
-pub fn banners(s: Fio, n: Notices, mut v: ui.View<Msg>) {
+pub fn banners(s: Inbox, n: Notices, mut v: ui.View<Msg>) {
     if n.shown == 0 { return }
     let w = std.num.min(NOTICE_W, s.main_w() - 32.0)
     v.col("notices", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: s.main_end() - w - 16.0, top: s.look.header + 8.0 } }) { mut v =>
@@ -182,7 +182,7 @@ pub fn banners(s: Fio, n: Notices, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn banner(s: Fio, mut v: ui.View<Msg>, c: WireChat, w: f32) {
+priv fn banner(s: Inbox, mut v: ui.View<Msg>, c: WireChat, w: f32) {
     let l = s.look
     let card = v.style(ui.Style {
         bg: paint(if l.dark { 0x242626 } else { 0xFAFAFA }), hover_bg: paint(if l.dark { 0x2C2E2E } else { 0xF3F3F3 }), pressed_bg: paint(l.chosen)
@@ -217,7 +217,7 @@ pub fn switch_mark(mut v: ui.View<Msg>, l: Look, on: bool) {
 }
 
 /// The settings page.
-pub fn notice_page(s: Fio, a: Alerts, mut v: ui.View<Msg>) {
+pub fn notice_page(s: Inbox, a: Alerts, mut v: ui.View<Msg>) {
     let (show, sound) = (s.tr("Mostrar notificações", "Show notifications"), s.tr("Som", "Sound"))
     for group in [false, true] {
         let (key, alerts, rings) = if group { ("groups", "groupAlerts", "groupSound") } else { ("people", "directAlerts", "directSound") }
@@ -236,7 +236,7 @@ pub fn notice_page(s: Fio, a: Alerts, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn section(s: Fio, mut v: ui.View<Msg>, key: str, title: str, rows: |mut ui.View<Msg>| -> ()) {
+priv fn section(s: Inbox, mut v: ui.View<Msg>, key: str, title: str, rows: |mut ui.View<Msg>| -> ()) {
     let l = s.look
     v.col(key, ui.Box { gap: 8.0 }) { mut v =>
         v.row("title", ui.Box { pad: ui.Insets.xy(15.0, 0.0) }) { mut v =>
@@ -249,7 +249,7 @@ priv fn section(s: Fio, mut v: ui.View<Msg>, key: str, title: str, rows: |mut ui
 }
 
 /// A switch that means nothing now is dimmed and takes no click.
-priv fn switch_row(s: Fio, mut v: ui.View<Msg>, key: str, text: str, on: bool, live: bool, separator: bool) {
+priv fn switch_row(s: Inbox, mut v: ui.View<Msg>, key: str, text: str, on: bool, live: bool, separator: bool) {
     let l = s.look
     let clear = wash(l.ink, 0.0)
     let st = v.style(if live { ui.Style { bg: clear, hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), radius: 9.0 } } else { ui.Style { opacity: 0.4 } })

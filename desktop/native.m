@@ -5,7 +5,7 @@
 // - voice note playback
 // - writing a snapshot with the composer drawn over the scene
 // - clock facts from the user's locale
-// Everything here runs on the main thread except fio_ui_wake.
+// Everything here runs on the main thread except wblood_ui_wake.
 #if !__has_feature(objc_arc)
 #error "native.m requires -fobjc-arc"
 #endif
@@ -27,7 +27,7 @@ extern void *blood_mac_nswindow(uint64_t host);
 extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 
 // Outside pkg/ui's own event kinds, so routing ignores it and the poll simply returns.
-#define FIO_WAKE_KIND 0x4002u
+#define WBLOOD_WAKE_KIND 0x4002u
 #define CHORD_CAP 64
 #define QUEUE_CAP 64
 
@@ -66,15 +66,15 @@ static NSColor *color_of(uint32_t rgb) {
                                 blue:(rgb & 255) / 255.0 alpha:1.0];
 }
 
-void fio_ui_wake(uint64_t host) { (void)blood_ui_post_event(host, FIO_WAKE_KIND, 0, 0, 0); }
+void wblood_ui_wake(uint64_t host) { (void)blood_ui_post_event(host, WBLOOD_WAKE_KIND, 0, 0, 0); }
 
 static void enqueue(uint64_t command) {
     if (g_queue_len > 0 && g_queue[g_queue_len - 1] == command && command < CMD_CHORD && command != CMD_SEND) return;
     if (g_queue_len < QUEUE_CAP) g_queue[g_queue_len++] = command;
-    if (!g_offscreen) fio_ui_wake(g_host);
+    if (!g_offscreen) wblood_ui_wake(g_host);
 }
 
-uint64_t fio_ui_take_command(void) {
+uint64_t wblood_ui_take_command(void) {
     if (g_queue_len == 0) return 0;
     uint64_t first = g_queue[0];
     memmove(g_queue, g_queue + 1, (--g_queue_len) * sizeof(uint64_t));
@@ -102,7 +102,7 @@ static BOOL take_chord(NSEvent *e, BOOL empty) {
     return NO;
 }
 
-void fio_ui_add_chord(uint32_t key, uint32_t mods) {
+void wblood_ui_add_chord(uint32_t key, uint32_t mods) {
     if (g_chord_count < CHORD_CAP) g_chords[g_chord_count++] = (Chord){ key, mods };
 }
 
@@ -172,8 +172,8 @@ static BOOL offer_from(uint64_t chat, NSPasteboard *pb) {
 }
 
 // The last offer: what it is, with [chat, name length] in `info` and the private pasteboard's name in
-// `name`. OFFER_NOTHING when there is none. The pasteboard stays until fio_ui_offer_release.
-uint64_t fio_ui_offer_take(uint64_t *info, size_t info_cap, uint8_t *name, size_t cap) {
+// `name`. OFFER_NOTHING when there is none. The pasteboard stays until wblood_ui_offer_release.
+uint64_t wblood_ui_offer_take(uint64_t *info, size_t info_cap, uint8_t *name, size_t cap) {
     @autoreleasepool {
         if (info_cap < 2 || !g_offer_chat) return OFFER_NOTHING;
         const char *board = g_offer_board.name.UTF8String ?: "";
@@ -188,15 +188,15 @@ uint64_t fio_ui_offer_take(uint64_t *info, size_t info_cap, uint8_t *name, size_
     }
 }
 
-void fio_ui_offer_release(void) { forget_offer(); }
+void wblood_ui_offer_release(void) { forget_offer(); }
 
-@interface FioTextView : NSTextView
+@interface WBTextView : NSTextView
 @property(nonatomic, strong) NSUndoManager *ownUndo;
 @property(nonatomic) uint64_t chat;
 @property(nonatomic) BOOL droppingFile;
 @end
 
-@implementation FioTextView
+@implementation WBTextView
 - (NSUndoManager *)undoManager { return self.ownUndo; }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
@@ -313,7 +313,7 @@ static CTFontDescriptorRef copy_family(NSString *family) {
     return found;
 }
 
-uint64_t fio_ui_font_known(const uint8_t *name, size_t len) {
+uint64_t wblood_ui_font_known(const uint8_t *name, size_t len) {
     @autoreleasepool {
         NSString *family = text_of(name, len);
         CTFontDescriptorRef found = family.length ? copy_family(family) : NULL;
@@ -323,7 +323,7 @@ uint64_t fio_ui_font_known(const uint8_t *name, size_t len) {
     }
 }
 
-void fio_ui_message_font(const uint8_t *name, size_t len) {
+void wblood_ui_message_font(const uint8_t *name, size_t len) {
     @autoreleasepool { g_message_font = len ? text_of(name, len) : nil; }
 }
 
@@ -335,7 +335,7 @@ static CTFontRef copy_message_font(CGFloat size) {
     return font;
 }
 
-static void restyle(FioTextView *tv) {
+static void restyle(WBTextView *tv) {
     NSMutableParagraphStyle *p = [[NSMutableParagraphStyle alloc] init];
     p.minimumLineHeight = p.maximumLineHeight = g_line;
     NSFont *font = g_message_font ? (__bridge_transfer NSFont *)copy_message_font(g_size) : [NSFont systemFontOfSize:g_size];
@@ -358,7 +358,7 @@ static NSScrollView *composer_for(uint64_t chat) {
     box.autohidesScrollers = YES;
     box.scrollerStyle = NSScrollerStyleOverlay;
     box.hidden = YES;
-    FioTextView *tv = [[FioTextView alloc] initWithFrame:box.bounds];
+    WBTextView *tv = [[WBTextView alloc] initWithFrame:box.bounds];
     tv.ownUndo = [[NSUndoManager alloc] init];
     tv.chat = chat;
     tv.drawsBackground = NO;
@@ -384,12 +384,12 @@ static NSScrollView *composer_for(uint64_t chat) {
     return box;
 }
 
-static FioTextView *view_for(uint64_t chat) { return (FioTextView *)composer_for(chat).documentView; }
+static WBTextView *view_for(uint64_t chat) { return (WBTextView *)composer_for(chat).documentView; }
 
 // `host` is a live pkg/ui window, or a headless one with `offscreen` set. Offscreen, the composer
 // lives in a window that is never ordered in, and the app never activates or shows a Dock icon. That
 // window has the scene's size, so a frame means the same place in both.
-uint64_t fio_ui_init(uint64_t host, uint64_t offscreen, double w, double h) {
+uint64_t wblood_ui_init(uint64_t host, uint64_t offscreen, double w, double h) {
     @autoreleasepool {
         g_host = host;
         g_offscreen = offscreen != 0;
@@ -410,17 +410,17 @@ uint64_t fio_ui_init(uint64_t host, uint64_t offscreen, double w, double h) {
     }
 }
 
-void fio_ui_composer_style(double size, double line, uint64_t dark, uint32_t ink, uint32_t faint, uint32_t accent) {
+void wblood_ui_composer_style(double size, double line, uint64_t dark, uint32_t ink, uint32_t faint, uint32_t accent) {
     @autoreleasepool {
         g_size = size; g_line = line; g_dark = dark != 0;
         g_ink = color_of(ink); g_faint = color_of(faint); g_accent = color_of(accent);
-        for (NSScrollView *box in g_composers.allValues) restyle((FioTextView *)box.documentView);
+        for (NSScrollView *box in g_composers.allValues) restyle((WBTextView *)box.documentView);
     }
 }
 
 // Shows `chat`'s composer at a top-left origin rect in the scene's points and hides the others.
 // Chat 0 hides them all.
-void fio_ui_composer_place(uint64_t chat, double x, double y, double w, double h, const uint8_t *hint, size_t hint_len) {
+void wblood_ui_composer_place(uint64_t chat, double x, double y, double w, double h, const uint8_t *hint, size_t hint_len) {
     @autoreleasepool {
         NSScrollView *box = chat ? composer_for(chat) : nil;
         if (g_shown != chat && g_shown) {
@@ -432,7 +432,7 @@ void fio_ui_composer_place(uint64_t chat, double x, double y, double w, double h
         g_shown = chat;
         if (!box) return;
         NSString *next = text_of(hint, hint_len);
-        ((FioTextView *)box.documentView).accessibilityLabel = next;
+        ((WBTextView *)box.documentView).accessibilityLabel = next;
         CGFloat top = g_holder.isFlipped ? y : g_holder.bounds.size.height - y - h;
         NSRect frame = NSMakeRect(x, top, w, h);
         if (!NSEqualRects(box.frame, frame)) box.frame = frame;
@@ -440,9 +440,9 @@ void fio_ui_composer_place(uint64_t chat, double x, double y, double w, double h
     }
 }
 
-double fio_ui_composer_height(uint64_t chat, double width) {
+double wblood_ui_composer_height(uint64_t chat, double width) {
     @autoreleasepool {
-        FioTextView *tv = view_for(chat);
+        WBTextView *tv = view_for(chat);
         if (!tv) return 0;
         if (tv.frame.size.width != width) [tv setFrameSize:NSMakeSize(width, tv.frame.size.height)];
         [tv.layoutManager ensureLayoutForTextContainer:tv.textContainer];
@@ -452,9 +452,9 @@ double fio_ui_composer_height(uint64_t chat, double width) {
 }
 
 // Copies up to `cap` bytes of UTF-8 and returns the full length.
-size_t fio_ui_composer_text(uint64_t chat, uint8_t *out, size_t cap) {
+size_t wblood_ui_composer_text(uint64_t chat, uint8_t *out, size_t cap) {
     @autoreleasepool {
-        FioTextView *tv = view_for(chat);
+        WBTextView *tv = view_for(chat);
         const char *s = tv ? tv.string.UTF8String : "";
         size_t n = s ? strlen(s) : 0;
         if (n && n <= cap) memcpy(out, s, n);
@@ -463,9 +463,9 @@ size_t fio_ui_composer_text(uint64_t chat, uint8_t *out, size_t cap) {
 }
 
 // Adds text at the insertion point as one undoable edit. Never removes what is there.
-uint64_t fio_ui_composer_insert(uint64_t chat, const uint8_t *bytes, size_t len, uint64_t mode) {
+uint64_t wblood_ui_composer_insert(uint64_t chat, const uint8_t *bytes, size_t len, uint64_t mode) {
     @autoreleasepool {
-        FioTextView *tv = view_for(chat);
+        WBTextView *tv = view_for(chat);
         if (!tv || tv.hasMarkedText) return 0;
         NSRange at = NSMakeRange(mode == 2 ? tv.string.length : NSMaxRange(tv.selectedRange), 0);
         NSString *add = text_of(bytes, len);
@@ -487,9 +487,9 @@ uint64_t fio_ui_composer_insert(uint64_t chat, const uint8_t *bytes, size_t len,
 }
 
 // Replaces everything, without undo. For restoring saved text and clearing after a send.
-void fio_ui_composer_set(uint64_t chat, const uint8_t *bytes, size_t len) {
+void wblood_ui_composer_set(uint64_t chat, const uint8_t *bytes, size_t len) {
     @autoreleasepool {
-        FioTextView *tv = view_for(chat);
+        WBTextView *tv = view_for(chat);
         if (!tv) return;
         [tv unmarkText];
         [tv.textStorage setAttributedString:[[NSAttributedString alloc] initWithString:text_of(bytes, len)
@@ -500,13 +500,13 @@ void fio_ui_composer_set(uint64_t chat, const uint8_t *bytes, size_t len) {
     }
 }
 
-void fio_ui_focus_composer(uint64_t chat) {
+void wblood_ui_focus_composer(uint64_t chat) {
     NSScrollView *box = composer_for(chat);
     if (box) [g_window makeFirstResponder:box.documentView];
 }
 
 // Gives the keyboard back to the scene: its Metal view is the only NSTextInputClient beside ours.
-void fio_ui_focus_scene(void) {
+void wblood_ui_focus_scene(void) {
     if (g_offscreen) { [g_window makeFirstResponder:nil]; return; }
     for (NSView *v in g_holder.subviews)
         if (v.acceptsFirstResponder && [v conformsToProtocol:@protocol(NSTextInputClient)]) {
@@ -515,40 +515,40 @@ void fio_ui_focus_scene(void) {
         }
 }
 
-uint64_t fio_ui_composer_focused(void) {
-    return [g_window.firstResponder isKindOfClass:[FioTextView class]] ? 1 : 0;
+uint64_t wblood_ui_composer_focused(void) {
+    return [g_window.firstResponder isKindOfClass:[WBTextView class]] ? 1 : 0;
 }
 
-uint64_t fio_ui_window_active(void) { return g_offscreen || (g_window.isKeyWindow && g_window.isVisible) ? 1 : 0; }
+uint64_t wblood_ui_window_active(void) { return g_offscreen || (g_window.isKeyWindow && g_window.isVisible) ? 1 : 0; }
 
-uint64_t fio_ui_system_dark(void) {
+uint64_t wblood_ui_system_dark(void) {
     @autoreleasepool {
         return [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"] ? 1 : 0;
     }
 }
 
-uint64_t fio_ui_pt_br(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"pt"] ? 1 : 0; }
-uint64_t fio_ui_reduce_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0; }
+uint64_t wblood_ui_pt_br(void) { return [NSLocale.preferredLanguages.firstObject hasPrefix:@"pt"] ? 1 : 0; }
+uint64_t wblood_ui_reduce_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0; }
 
-int64_t fio_ui_utc_offset(int64_t unix_seconds) {
+int64_t wblood_ui_utc_offset(int64_t unix_seconds) {
     time_t t = (time_t)unix_seconds;
     struct tm out;
     return localtime_r(&t, &out) ? out.tm_gmtoff : 0;
 }
 
-uint64_t fio_ui_clock_24h(void) {
+uint64_t wblood_ui_clock_24h(void) {
     @autoreleasepool {
         NSString *f = [NSDateFormatter dateFormatFromTemplate:@"j" options:0 locale:NSLocale.currentLocale];
         return [f containsString:@"a"] ? 0 : 1;
     }
 }
 
-int64_t fio_ui_now(void) { return (int64_t)time(NULL); }
+int64_t wblood_ui_now(void) { return (int64_t)time(NULL); }
 
 /// Processor time this process has used, on all its threads.
-uint64_t fio_ui_cpu_us(void) { return clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) / 1000; }
+uint64_t wblood_ui_cpu_us(void) { return clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) / 1000; }
 
-void fio_ui_copy(const uint8_t *bytes, size_t len) {
+void wblood_ui_copy(const uint8_t *bytes, size_t len) {
     @autoreleasepool {
         [NSPasteboard.generalPasteboard clearContents];
         [NSPasteboard.generalPasteboard setString:text_of(bytes, len) forType:NSPasteboardTypeString];
@@ -556,7 +556,7 @@ void fio_ui_copy(const uint8_t *bytes, size_t len) {
 }
 
 // Returns the length in milliseconds, or 0 when the file cannot be played.
-uint64_t fio_ui_voice_open(const uint8_t *path, size_t len) {
+uint64_t wblood_ui_voice_open(const uint8_t *path, size_t len) {
     @autoreleasepool {
         NSString *p = text_of(path, len);
         g_player = p.length ? [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:p] error:NULL] : nil;
@@ -566,21 +566,21 @@ uint64_t fio_ui_voice_open(const uint8_t *path, size_t len) {
     }
 }
 
-void fio_ui_voice_volume(double volume) { g_volume = (float)volume; g_player.volume = g_volume; }
-void fio_ui_voice_speed(uint64_t percent) {
+void wblood_ui_voice_volume(double volume) { g_volume = (float)volume; g_player.volume = g_volume; }
+void wblood_ui_voice_speed(uint64_t percent) {
     g_player.rate = percent == 150 ? 1.5f : percent == 200 ? 2.0f : 1.0f;
 }
-uint64_t fio_ui_voice_play(void) { return [g_player play] ? 1 : 0; }
-void fio_ui_voice_pause(void) { [g_player pause]; }
-void fio_ui_voice_seek(uint64_t ms) { g_player.currentTime = MIN(ms / 1000.0, g_player.duration); }
-uint64_t fio_ui_voice_playing(void) { return g_player.isPlaying ? 1 : 0; }
-uint64_t fio_ui_voice_position(void) { return g_player ? (uint64_t)(g_player.currentTime * 1000.0) : 0; }
+uint64_t wblood_ui_voice_play(void) { return [g_player play] ? 1 : 0; }
+void wblood_ui_voice_pause(void) { [g_player pause]; }
+void wblood_ui_voice_seek(uint64_t ms) { g_player.currentTime = MIN(ms / 1000.0, g_player.duration); }
+uint64_t wblood_ui_voice_playing(void) { return g_player.isPlaying ? 1 : 0; }
+uint64_t wblood_ui_voice_position(void) { return g_player ? (uint64_t)(g_player.currentTime * 1000.0) : 0; }
 
 // Where `text` breaks into lines no wider than `width`, in the face the scene draws with. pkg/ui
 // draws wrapped text at the font's own line height on the Mac, so the scene places each line itself.
 // Writes the widest line in 64ths of a point, then each line's end as a byte offset. Returns how
 // many numbers there are, which may be more than `cap`.
-uint64_t fio_ui_break_lines(const uint8_t *bytes, size_t len, double size, double width, uint32_t *out, size_t cap) {
+uint64_t wblood_ui_break_lines(const uint8_t *bytes, size_t len, double size, double width, uint32_t *out, size_t cap) {
     @autoreleasepool {
         CTFontRef font = copy_message_font(size);
         NSString *text = text_of(bytes, len);
@@ -608,8 +608,8 @@ uint64_t fio_ui_break_lines(const uint8_t *bytes, size_t len, double size, doubl
 }
 
 // Writes BGRA8 sRGB scene pixels as a PNG with the visible composer drawn at its own frame.
-uint64_t fio_ui_write_png(const uint8_t *px, size_t len, uint64_t w, uint64_t h, double scale, const uint8_t *path,
-                          size_t path_len) {
+uint64_t wblood_ui_write_png(const uint8_t *px, size_t len, uint64_t w, uint64_t h, double scale, const uint8_t *path,
+                             size_t path_len) {
     @autoreleasepool {
         if (w == 0 || h == 0 || len < w * h * 4) return 0;
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -653,14 +653,14 @@ uint64_t fio_ui_write_png(const uint8_t *px, size_t len, uint64_t w, uint64_t h,
 // one pass of the run loop, as a real event does: that is what closes an undo step.
 static void end_event(void) { [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:NSDate.distantPast]; }
 
-void fio_ui_probe_type(const uint8_t *bytes, size_t len) {
+void wblood_ui_probe_type(const uint8_t *bytes, size_t len) {
     @autoreleasepool {
         [view_for(g_shown) insertText:text_of(bytes, len) replacementRange:NSMakeRange(NSNotFound, 0)];
         end_event();
     }
 }
 
-void fio_ui_probe_mark(const uint8_t *bytes, size_t len) {
+void wblood_ui_probe_mark(const uint8_t *bytes, size_t len) {
     @autoreleasepool {
         NSString *s = text_of(bytes, len);
         [view_for(g_shown) setMarkedText:s selectedRange:NSMakeRange(s.length, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
@@ -668,9 +668,9 @@ void fio_ui_probe_mark(const uint8_t *bytes, size_t len) {
     }
 }
 
-uint64_t fio_ui_probe_undo(uint64_t redo) {
+uint64_t wblood_ui_probe_undo(uint64_t redo) {
     @autoreleasepool {
-        FioTextView *tv = view_for(g_shown);
+        WBTextView *tv = view_for(g_shown);
         [tv breakUndoCoalescing];
         if (redo ? !tv.ownUndo.canRedo : !tv.ownUndo.canUndo) return 0;
         redo ? [tv.ownUndo redo] : [tv.ownUndo undo];
@@ -680,7 +680,7 @@ uint64_t fio_ui_probe_undo(uint64_t redo) {
 }
 
 // Pastes from a private pasteboard, so the user's clipboard is never read or written.
-uint64_t fio_ui_probe_paste(const uint8_t *bytes, size_t len) {
+uint64_t wblood_ui_probe_paste(const uint8_t *bytes, size_t len) {
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
         [pb declareTypes:@[ NSPasteboardTypeString ] owner:nil];
@@ -693,7 +693,7 @@ uint64_t fio_ui_probe_paste(const uint8_t *bytes, size_t len) {
 }
 
 // Hands a synthesized key event straight to the composer. It never enters the system event stream.
-void fio_ui_probe_key(uint32_t key, uint32_t mods) {
+void wblood_ui_probe_key(uint32_t key, uint32_t mods) {
     @autoreleasepool {
         unichar c = (unichar)key;
         NSString *s = [NSString stringWithCharacters:&c length:1];
@@ -702,7 +702,7 @@ void fio_ui_probe_key(uint32_t key, uint32_t mods) {
         NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:f timestamp:0
                                   windowNumber:g_window.windowNumber context:nil characters:s
                    charactersIgnoringModifiers:s isARepeat:NO keyCode:key == '\r' ? 36 : 0];
-        FioTextView *tv = view_for(g_shown);
+        WBTextView *tv = view_for(g_shown);
         if (!((mods & MOD_CMD) && [tv performKeyEquivalent:e])) {
             if (key == '\r') [tv doCommandBySelector:@selector(insertNewline:)];
             else [tv keyDown:e];
@@ -735,7 +735,7 @@ static CGImageRef copy_portrait(CGImageRef sheet, size_t i) {
 }
 
 // The expanded view uses the full square in the atlas. It is never made from the round icon.
-uint64_t fio_ui_portrait(uint64_t index, uint8_t *out, size_t capacity) {
+uint64_t wblood_ui_portrait(uint64_t index, uint8_t *out, size_t capacity) {
     if (index >= 16) return 0;
     CGImageRef sheet = copy_portrait_sheet();
     if (!sheet) return 0;
@@ -756,7 +756,7 @@ uint64_t fio_ui_portrait(uint64_t index, uint8_t *out, size_t capacity) {
     return ctx ? edge : 0;
 }
 
-uint64_t fio_ui_photos(uint8_t *tiles, size_t capacity) {
+uint64_t wblood_ui_photos(uint8_t *tiles, size_t capacity) {
     enum { edge = 128, bytes = 4 * edge * edge, count = 16 };
     if (capacity < bytes * count) return 0;
     @autoreleasepool {
@@ -787,35 +787,35 @@ uint64_t fio_ui_photos(uint8_t *tiles, size_t capacity) {
 
 // Settings stay beside the selected local archive. Hidden tests only use an explicitly isolated
 // directory. Never ask NSUserDefaults for a global setting or write the sample user's defaults.
-static NSURL *fio_private_home(void) {
-    NSString *dir = NSProcessInfo.processInfo.environment[@"FIO_DATA_HOME"];
+static NSURL *wblood_private_home(void) {
+    NSString *dir = NSProcessInfo.processInfo.environment[@"WBLOOD_DATA_HOME"];
     if (!dir.length) {
         if (g_offscreen) return nil;
-        dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Fio Offline"];
+        dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/WhatsBlood Offline"];
     }
     return [NSURL fileURLWithPath:dir isDirectory:YES];
 }
 
-int fio_ui_settings_folder(void) {
+int wblood_ui_settings_folder(void) {
     @autoreleasepool {
-        const char *path = fio_private_home().fileSystemRepresentation;
+        const char *path = wblood_private_home().fileSystemRepresentation;
         return path ? open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW) : -1;
     }
 }
 
 // Finder, not the default editor: TextEdit can turn straight quotes into curly ones, which JSON refuses.
-void fio_ui_theme_reveal(void) {
+void wblood_ui_theme_reveal(void) {
     if (g_offscreen) return;
     @autoreleasepool {
-        NSURL *file = [fio_private_home() URLByAppendingPathComponent:@"theme.json"];
+        NSURL *file = [wblood_private_home() URLByAppendingPathComponent:@"theme.json"];
         [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ file ]];
     }
 }
 
-void fio_ui_spelling(uint64_t enabled) {
+void wblood_ui_spelling(uint64_t enabled) {
     g_spell = enabled != 0;
     for (NSScrollView *box in g_composers.allValues)
-        ((FioTextView *)box.documentView).continuousSpellCheckingEnabled = g_spell;
+        ((WBTextView *)box.documentView).continuousSpellCheckingEnabled = g_spell;
 }
 
 static void legacy_dock_icon(BOOL dark, NSBundle *bundle) {
@@ -823,7 +823,7 @@ static void legacy_dock_icon(BOOL dark, NSBundle *bundle) {
     if (dark == showingDark) return;
     NSImage *image = nil;
     if (dark) {
-        NSURL *file = [bundle URLForResource:@"FioDark" withExtension:@"icns"];
+        NSURL *file = [bundle URLForResource:@"WhatsBloodDark" withExtension:@"icns"];
         if (!file) return;
         image = [[NSImage alloc] initWithContentsOfURL:file];
         if (!image.valid) return;
@@ -832,14 +832,14 @@ static void legacy_dock_icon(BOOL dark, NSBundle *bundle) {
     showingDark = dark;
 }
 
-void fio_ui_dock_icon(uint64_t dark) {
+void wblood_ui_dock_icon(uint64_t dark) {
     if (g_offscreen) return;
     // Newer Macs choose icon style separately from the appearance of windows.
     if (@available(macOS 26.0, *)) return;
     @autoreleasepool { legacy_dock_icon(dark != 0, NSBundle.mainBundle); }
 }
 
-void fio_ui_badge(uint64_t n, uint64_t sound) {
+void wblood_ui_badge(uint64_t n, uint64_t sound) {
     if (g_offscreen) return;
     @autoreleasepool {
         NSApp.dockTile.badgeLabel = n ? @(n).stringValue : nil;
@@ -847,18 +847,18 @@ void fio_ui_badge(uint64_t n, uint64_t sound) {
     }
 }
 
-uint64_t fio_ui_new_window(uint64_t chat) {
+uint64_t wblood_ui_new_window(uint64_t chat) {
     if (g_offscreen || !chat) return 0;
     @autoreleasepool {
         // Spawn the exact same UI binary. It inherits the offline sandbox, voice and socket
         // paths and shares the existing engine. Leave standardInput unset so the last
         // window keeps the session alive via stdin (see packaging/README.md).
         NSURL *program = [NSURL fileURLWithPath:NSProcessInfo.processInfo.arguments.firstObject];
-        if (![program.lastPathComponent isEqualToString:@"FioUI"]) return 0;
+        if (![program.lastPathComponent isEqualToString:@"WhatsBloodUI"]) return 0;
         NSTask *child = [NSTask new];
         child.executableURL = program;
         NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
-        environment[@"FIO_OPEN_CHAT"] = @(chat).stringValue;
+        environment[@"WBLOOD_OPEN_CHAT"] = @(chat).stringValue;
         child.environment = environment;
         return [child launchAndReturnError:nil] ? 1 : 0;
     }
@@ -878,7 +878,7 @@ static uint64_t save_export(NSString *name, UTType *type, NSString *note, const 
     return [[NSData dataWithBytes:data length:n] writeToURL:panel.URL options:NSDataWritingAtomic error:nil] ? 1 : 2;
 }
 
-uint64_t fio_ui_export(const uint8_t *title, size_t title_len, const uint8_t *data, size_t n) {
+uint64_t wblood_ui_export(const uint8_t *title, size_t title_len, const uint8_t *data, size_t n) {
     if (g_offscreen) return 0;
     @autoreleasepool {
         NSString *safe = [text_of(title, title_len) stringByReplacingOccurrencesOfString:@"/" withString:@"-"];
@@ -887,7 +887,7 @@ uint64_t fio_ui_export(const uint8_t *title, size_t title_len, const uint8_t *da
 }
 
 // Suggests `name` whole. The format is the caller's, never read out of the name.
-uint64_t fio_ui_export_markdown(const uint8_t *name, size_t name_len, const uint8_t *note, size_t note_len, const uint8_t *data, size_t n) {
+uint64_t wblood_ui_export_markdown(const uint8_t *name, size_t name_len, const uint8_t *note, size_t note_len, const uint8_t *data, size_t n) {
     if (g_offscreen) return 0;
     @autoreleasepool {
         UTType *type = [UTType typeWithFilenameExtension:@"md" conformingToType:UTTypeText];
@@ -895,14 +895,14 @@ uint64_t fio_ui_export_markdown(const uint8_t *name, size_t name_len, const uint
     }
 }
 
-uint64_t fio_ui_can_unlock(void) {
+uint64_t wblood_ui_can_unlock(void) {
     if (g_offscreen) return 0;
     return [[LAContext new] canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:nil] ? 1 : 0;
 }
 
 static LAContext *g_auth;
-uint64_t fio_ui_authenticate(const uint8_t *reason, size_t len) {
-    if (g_offscreen || g_auth || !fio_ui_can_unlock()) return 0;
+uint64_t wblood_ui_authenticate(const uint8_t *reason, size_t len) {
+    if (g_offscreen || g_auth || !wblood_ui_can_unlock()) return 0;
     LAContext *context = [LAContext new];
     g_auth = context;
     [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:text_of(reason,len)

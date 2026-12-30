@@ -2,7 +2,7 @@
 namespace desktop
 
 /// On the Chats page of the settings, with replies kept and nothing left to ask.
-priv fn in_settings() -> Fio {
+priv fn in_settings() -> Inbox {
     let s = home(stored(1, []))
     done(mut s, .Changes, WireResult { ok: true })
     done(mut s, .Chats, chats())
@@ -13,7 +13,7 @@ priv fn in_settings() -> Fio {
 }
 
 /// One turn, as `Stage.turn` runs it.
-priv fn pass(mut s: Fio, ms: u64) {
+priv fn pass(mut s: Inbox, ms: u64) {
     s.ms += ms
     s.keep()
     let _ = s.tend_sweep()
@@ -24,7 +24,7 @@ priv fn counted(token: str, chats: u64, messages: u64, stars: u64, drafts: u64) 
 }
 
 /// `name` opened, counted and old enough to press.
-priv fn ready(name: str) -> Fio {
+priv fn ready(name: str) -> Inbox {
     let s = in_settings()
     s.act(action(name))
     pass(mut s, 1)
@@ -36,7 +36,7 @@ priv fn ready(name: str) -> Fio {
 }
 
 /// The last request for `op`.
-priv fn last_of(s: Fio, op: str) -> WireRequest {
+priv fn last_of(s: Inbox, op: str) -> WireRequest {
     let found = WireRequest { op: "none" }
     for j in s.jobs { if j.request.op == op { found = j.request.clone() } }
     found

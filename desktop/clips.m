@@ -46,7 +46,7 @@ static NSString *const kMicGlyph = @"🎙 ";
 // Probes and snapshots never get a panel, a window or the microphone. This is Options.offscreen in
 // stage.blood. NSApp's activation policy would not do: macOS can report the previous one for a while.
 static BOOL hidden(void) {
-    const char *snapshot = getenv("FIO_SNAPSHOT"), *probe = getenv("FIO_PROBE");
+    const char *snapshot = getenv("WBLOOD_SNAPSHOT"), *probe = getenv("WBLOOD_PROBE");
     return !NSApp || (snapshot && *snapshot) || (probe && *probe);
 }
 
@@ -105,7 +105,7 @@ static void sweep(int store) {
 // run has to name its own.
 static int open_store(const uint8_t *home, size_t len) {
     NSString *path = string_of(home, len);
-    if (path && !path.length && !hidden()) path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Fio Offline"];
+    if (path && !path.length && !hidden()) path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/WhatsBlood Offline"];
     if (![path hasPrefix:@"/"]) return -1;
     int parent = open(path.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), store = -1;
     if (parent >= 0 && own_folder(parent, 022) && (mkdirat(parent, "clips", 0700) == 0 || errno == EEXIST))
@@ -284,8 +284,8 @@ static NSURL *ask_for_file(NSArray<UTType *> *types) {
     return [panel runModal] == NSModalResponseOK ? panel.URL : nil;
 }
 
-uint64_t fio_ui_clip_pick(const uint8_t *home, size_t home_len, uint64_t photos, uint8_t *key, size_t key_cap, uint8_t *title,
-                          size_t title_cap) {
+uint64_t wblood_ui_clip_pick(const uint8_t *home, size_t home_len, uint64_t photos, uint8_t *key, size_t key_cap, uint8_t *title,
+                             size_t title_cap) {
     if (hidden()) return CLIP_UNAVAILABLE;
     if (key_cap < KEY_LEN) return CLIP_STORAGE;
     @autoreleasepool {
@@ -364,8 +364,8 @@ static NSData *pasted_picture(NSPasteboard *pb, NSString **ext, int *code) {
 // Keeps a private copy of what a paste or drop offered: the one file on the pasteboard `board`, as
 // if it was picked, or else its one picture, named `name` with the extension of its format. `board`
 // has to be one native.m made. The clipboard and the drag pasteboard are never read here.
-uint64_t fio_ui_clip_paste(const uint8_t *home, size_t home_len, const uint8_t *board, size_t board_len, const uint8_t *name,
-                           size_t name_len, uint8_t *key, size_t key_cap, uint8_t *title, size_t title_cap) {
+uint64_t wblood_ui_clip_paste(const uint8_t *home, size_t home_len, const uint8_t *board, size_t board_len, const uint8_t *name,
+                              size_t name_len, uint8_t *key, size_t key_cap, uint8_t *title, size_t title_cap) {
     if (hidden()) return CLIP_UNAVAILABLE;
     if (key_cap < KEY_LEN) return CLIP_STORAGE;
     @autoreleasepool {
@@ -413,8 +413,8 @@ static NSString *export_name(NSString *title, NSString *ext) {
     return [title.pathExtension.lowercaseString isEqualToString:ext] ? title : [title stringByAppendingPathExtension:ext];
 }
 
-uint64_t fio_ui_clip_export(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len, const uint8_t *title,
-                            size_t title_len) {
+uint64_t wblood_ui_clip_export(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len, const uint8_t *title,
+                               size_t title_len) {
     if (hidden()) return CLIP_UNAVAILABLE;
     @autoreleasepool {
         NSString *ext;
@@ -439,7 +439,7 @@ uint64_t fio_ui_clip_export(const uint8_t *home, size_t home_len, const uint8_t 
 }
 
 // Copies up to `cap` bytes of the clip's path and returns its length, or 0 when there is no such clip.
-uint64_t fio_ui_clip_path(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len, uint8_t *out, size_t cap) {
+uint64_t wblood_ui_clip_path(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len, uint8_t *out, size_t cap) {
     @autoreleasepool {
         int fd = open_clip(home, home_len, key, key_len, NULL);
         if (fd < 0) return 0;
@@ -454,7 +454,7 @@ uint64_t fio_ui_clip_path(const uint8_t *home, size_t home_len, const uint8_t *k
 
 static BOOL discard_draft(const uint8_t *key, size_t len);
 
-uint64_t fio_ui_clip_discard(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len) {
+uint64_t wblood_ui_clip_discard(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len) {
     @autoreleasepool {
         if (discard_draft(key, key_len)) return 1;
         int store = open_store(home, home_len);
@@ -485,7 +485,7 @@ static BOOL g_asking;
 
 // 0 not asked yet, 1 allowed, 2 refused, 3 not possible here. macOS ends a process that asks without
 // the usage text, so a build outside its bundle never gets that far.
-uint64_t fio_ui_mic_access(void) {
+uint64_t wblood_ui_mic_access(void) {
     if (hidden() || ![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"]) return 3;
     switch ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]) {
         case AVAuthorizationStatusNotDetermined: return 0;
@@ -494,8 +494,8 @@ uint64_t fio_ui_mic_access(void) {
     }
 }
 
-void fio_ui_mic_ask(void) {
-    if (g_asking || fio_ui_mic_access() != 0) return;
+void wblood_ui_mic_ask(void) {
+    if (g_asking || wblood_ui_mic_access() != 0) return;
     g_asking = YES;
     [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL allowed) {
         (void)allowed;
@@ -504,7 +504,7 @@ void fio_ui_mic_ask(void) {
 }
 
 static int mic_code(void) {
-    uint64_t access = fio_ui_mic_access();
+    uint64_t access = wblood_ui_mic_access();
     return access == 1 ? CLIP_OK : access == 3 ? CLIP_UNAVAILABLE : CLIP_MICROPHONE;
 }
 
@@ -560,7 +560,7 @@ static BOOL write_frames(AVAudioFile *file, AVAudioPCMBuffer *chunk) {
     @catch (NSException *e) { return NO; }
 }
 
-@interface FioJoin : NSObject {
+@interface WBJoin : NSObject {
 @public
     int store;
     NSString *key, *path;
@@ -571,7 +571,7 @@ static BOOL write_frames(AVAudioFile *file, AVAudioPCMBuffer *chunk) {
     dispatch_semaphore_t done;
 }
 @end
-@implementation FioJoin
+@implementation WBJoin
 // AAC needs samples from before a cut to decode what follows it, so putting packets together would leave
 // a gap or a click. This decodes every stretch to exactly the samples recorded, and encodes them as one.
 - (BOOL)join {
@@ -595,7 +595,7 @@ static BOOL write_frames(AVAudioFile *file, AVAudioPCMBuffer *chunk) {
     return more >= 0 && more < PACKET; // Silence that fills up the last packet would do no harm.
 }
 @end
-static FioJoin *g_join;
+static WBJoin *g_join;
 
 static void stop_join(void) {
     if (!g_join) return;
@@ -611,7 +611,7 @@ static int start_join(void) {
     if (!path) return CLIP_STORAGE;
     NSMutableArray *stretches = [NSMutableArray array];
     for (NSString *one in g_stretches) [stretches addObject:[folder stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.m4a", one]]];
-    FioJoin *job = g_join = [FioJoin new];
+    WBJoin *job = g_join = [WBJoin new];
     job->store = g_take_store;
     job->key = @(key);
     job->path = path;
@@ -741,7 +741,7 @@ static uint64_t hand_over(int code, uint8_t *key, uint8_t *title, size_t title_c
     return CLIP_OK;
 }
 
-uint64_t fio_ui_voice_start(const uint8_t *home, size_t home_len) {
+uint64_t wblood_ui_voice_start(const uint8_t *home, size_t home_len) {
     if (g_take_store >= 0) return CLIP_BUSY;
     int code = mic_code();
     if (code != CLIP_OK) return (uint64_t)code;
@@ -759,7 +759,7 @@ uint64_t fio_ui_voice_start(const uint8_t *home, size_t home_len) {
 }
 
 // Whether it is recording, its length in milliseconds, its loudness from 0 to 1000 and whether it is paused.
-void fio_ui_voice_take(uint64_t *out, size_t cap) {
+void wblood_ui_voice_take(uint64_t *out, size_t cap) {
     if (cap < 3) return;
     BOOL live = g_take.isRecording;
     if (live) [g_take updateMeters];
@@ -772,7 +772,7 @@ void fio_ui_voice_take(uint64_t *out, size_t cap) {
 
 // Pauses, and hands over everything recorded so far as a clip that only this window can open. Asked
 // again it hands over the same one.
-uint64_t fio_ui_take_pause(uint8_t *key, size_t key_cap, uint8_t *title, size_t title_cap, uint64_t *ms, size_t ms_cap) {
+uint64_t wblood_ui_take_pause(uint8_t *key, size_t key_cap, uint8_t *title, size_t title_cap, uint64_t *ms, size_t ms_cap) {
     if (g_take_store < 0 || key_cap < KEY_LEN || ms_cap < 1) return CLIP_MISSING;
     @autoreleasepool {
         g_held = YES;
@@ -783,7 +783,7 @@ uint64_t fio_ui_take_pause(uint8_t *key, size_t key_cap, uint8_t *title, size_t 
 }
 
 // Goes on after what is there. The draft stays as it is until the next pause.
-uint64_t fio_ui_take_resume(void) {
+uint64_t wblood_ui_take_resume(void) {
     if (g_take_store < 0) return CLIP_MISSING;
     if (g_take.isRecording) return CLIP_BUSY;
     @autoreleasepool {
@@ -797,7 +797,7 @@ uint64_t fio_ui_take_resume(void) {
     }
 }
 
-uint64_t fio_ui_voice_stop(uint8_t *key, size_t key_cap, uint8_t *title, size_t title_cap, uint64_t *ms, size_t ms_cap) {
+uint64_t wblood_ui_voice_stop(uint8_t *key, size_t key_cap, uint8_t *title, size_t title_cap, uint64_t *ms, size_t ms_cap) {
     if (g_take_store < 0 || key_cap < KEY_LEN || ms_cap < 1) return CLIP_MISSING;
     @autoreleasepool {
         int code = settle();
@@ -814,7 +814,7 @@ uint64_t fio_ui_voice_stop(uint8_t *key, size_t key_cap, uint8_t *title, size_t 
     }
 }
 
-void fio_ui_voice_cancel(void) {
+void wblood_ui_voice_cancel(void) {
     @autoreleasepool { if (g_take_store >= 0) end_take(); }
 }
 
@@ -874,7 +874,7 @@ static void measure_requests(void) {
 }
 
 // Forgets the last request and its result, then has the clip measured. An empty key only forgets.
-void fio_ui_wave_request(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len) {
+void wblood_ui_wave_request(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len) {
     @autoreleasepool {
         int fd = key_len ? open_clip(home, home_len, key, key_len, NULL) : -1;
         struct stat st;
@@ -894,7 +894,7 @@ void fio_ui_wave_request(const uint8_t *home, size_t home_len, const uint8_t *ke
 }
 
 // Hands over the result once. Returns 0 while there is none.
-uint64_t fio_ui_wave_take(float *out, size_t cap) {
+uint64_t wblood_ui_wave_take(float *out, size_t cap) {
     if (cap < WAVE_BARS) return 0;
     os_unfair_lock_lock(&g_wave_lock);
     BOOL ready = g_wave_ready;
@@ -905,7 +905,7 @@ uint64_t fio_ui_wave_take(float *out, size_t cap) {
 }
 
 // A token for something the archive must save once, however often it is asked to.
-void fio_ui_fresh_key(uint8_t *out, size_t cap) {
+void wblood_ui_fresh_key(uint8_t *out, size_t cap) {
     char key[KEY_LEN + 1];
     if (cap < KEY_LEN) return;
     new_key(key);
@@ -1098,7 +1098,7 @@ static void thumb_requests(void) {
 }
 
 // The UI checks the private folder. Even the directory scan for the key runs on the worker.
-uint64_t fio_ui_thumb_request(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len, uint64_t edge) {
+uint64_t wblood_ui_thumb_request(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len, uint64_t edge) {
     if (!is_key(key, key_len) || edge < 16 || edge > THUMB_EDGE_MAX) return 0;
     @autoreleasepool {
         int result = thumb_push(open_store(home, home_len), key, (int)edge);
@@ -1110,29 +1110,29 @@ uint64_t fio_ui_thumb_request(const uint8_t *home, size_t home_len, const uint8_
 // MARK: The viewer
 
 // Links, web searches, services and sharing all leave the app, so none is offered.
-@interface FioClipPDF : PDFView
+@interface WBClipPDF : PDFView
 @end
-@implementation FioClipPDF
+@implementation WBClipPDF
 - (NSMenu *)menuForEvent:(NSEvent *)event { return nil; }
 @end
 
 // Its own object, because a PDFView that is its own delegate calls itself without end.
-@interface FioClipLinks : NSObject <PDFViewDelegate>
+@interface WBClipLinks : NSObject <PDFViewDelegate>
 @end
-@implementation FioClipLinks
+@implementation WBClipLinks
 - (void)PDFViewWillClickOnLink:(PDFView *)sender withURL:(NSURL *)url {}
 - (void)PDFViewOpenPDF:(PDFView *)sender forRemoteGoToAction:(PDFActionRemoteGoTo *)action {}
 @end
 
-@interface FioClipText : NSTextView
+@interface WBClipText : NSTextView
 @end
-@implementation FioClipText
+@implementation WBClipText
 - (NSMenu *)menuForEvent:(NSEvent *)event { return nil; }
 @end
 
-@interface FioClipWindow : NSWindow
+@interface WBClipWindow : NSWindow
 @end
-@implementation FioClipWindow
+@implementation WBClipWindow
 // Escape closes it whichever view inside has the keyboard.
 - (void)sendEvent:(NSEvent *)e {
     if (e.type == NSEventTypeKeyDown && e.keyCode == 53) [self close];
@@ -1199,9 +1199,9 @@ static NSView *photo_view(NSData *data) {
 static NSView *pdf_view(NSData *data) {
     PDFDocument *document = data ? [[PDFDocument alloc] initWithData:data] : nil;
     if (!document) return nil;
-    FioClipPDF *view = [[FioClipPDF alloc] initWithFrame:NSMakeRect(0, 0, 720, 900)];
-    static FioClipLinks *links; // The view does not keep it.
-    if (!links) links = [FioClipLinks new];
+    WBClipPDF *view = [[WBClipPDF alloc] initWithFrame:NSMakeRect(0, 0, 720, 900)];
+    static WBClipLinks *links; // The view does not keep it.
+    if (!links) links = [WBClipLinks new];
     view.delegate = links;
     view.autoScales = YES;
     view.document = document;
@@ -1211,7 +1211,7 @@ static NSView *pdf_view(NSData *data) {
 static NSView *text_view(NSData *data) {
     NSString *text;
     if (data.length > (NSUInteger)kMaxText || (data.length && ![NSString stringEncodingForData:data encodingOptions:nil convertedString:&text usedLossyConversion:NULL])) return nil;
-    NSScrollView *scroll = [FioClipText scrollableTextView];
+    NSScrollView *scroll = [WBClipText scrollableTextView];
     scroll.frame = NSMakeRect(0, 0, 640, 720);
     NSTextView *view = scroll.documentView;
     view.editable = NO;
@@ -1245,24 +1245,24 @@ static NSView *view_of(int fd, ClipKind kind) {
     }
 }
 
-static FioClipWindow *g_viewer;
+static WBClipWindow *g_viewer;
 
-void fio_ui_media_options(uint64_t downloads, uint64_t animate) {
+void wblood_ui_media_options(uint64_t downloads, uint64_t animate) {
     g_prefer_downloads = downloads != 0;
     g_animate_gifs = animate != 0;
     if (!g_animate_gifs && [g_viewer.contentView isKindOfClass:NSImageView.class])
         ((NSImageView *)g_viewer.contentView).animates = NO;
 }
 
-void fio_ui_clip_hide(void) {
+void wblood_ui_clip_hide(void) {
     @autoreleasepool {
         [g_viewer close];
         g_viewer = nil;
     }
 }
 
-uint64_t fio_ui_clip_show(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len, const uint8_t *title,
-                          size_t title_len) {
+uint64_t wblood_ui_clip_show(const uint8_t *home, size_t home_len, const uint8_t *key, size_t key_len, const uint8_t *title,
+                             size_t title_len) {
     if (hidden()) return CLIP_UNAVAILABLE;
     @autoreleasepool {
         NSString *ext;
@@ -1272,11 +1272,11 @@ uint64_t fio_ui_clip_show(const uint8_t *home, size_t home_len, const uint8_t *k
         NSView *view = view_of(fd, kind_of(ext));
         close(fd);
         if (!view) return CLIP_UNSUPPORTED;
-        fio_ui_clip_hide();
+        wblood_ui_clip_hide();
         view.accessibilityLabel = name;
         NSSize room = NSScreen.mainScreen.visibleFrame.size, size = view.frame.size;
         CGFloat fit = room.width > 0 ? MIN(1, MIN(room.width * 0.8 / size.width, room.height * 0.8 / size.height)) : 1;
-        g_viewer = [[FioClipWindow alloc] initWithContentRect:NSMakeRect(0, 0, size.width * fit, size.height * fit)
+        g_viewer = [[WBClipWindow alloc] initWithContentRect:NSMakeRect(0, 0, size.width * fit, size.height * fit)
                                                     styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                               NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                                       backing:NSBackingStoreBuffered defer:YES];
@@ -1295,13 +1295,13 @@ uint64_t fio_ui_clip_show(const uint8_t *home, size_t home_len, const uint8_t *k
 
 // face.rgba is a FaceHeader, the round 128 by 128 photo and then the whole one, all from one decode. A
 // single file, so a rename replaces both at once for every window. Only pixels are kept, never the
-// picked file, its name or its metadata. Fio 0.2 wrote the round photo alone, without a header.
+// picked file, its name or its metadata. WhatsBlood 0.2 wrote the round photo alone, without a header.
 enum { FACE_EDGE = 128, FACE_BYTES = FACE_EDGE * FACE_EDGE * 4, FACE_LONGEST = 2048 };
 typedef struct { char magic[8]; uint32_t width, height; } FaceHeader;
-static const char kFaceMagic[] = "FioFace1";
+static const char kFaceMagic[] = "WBloodF1";
 
 // Draws the image over all of `w` by `h` premultiplied sRGB pixels, top row first, cutting off what
-// does not fit. `round` leaves only the circle, the shape fio_ui_photos gives the sample faces.
+// does not fit. `round` leaves only the circle, the shape wblood_ui_photos gives the sample faces.
 static BOOL draw_face(CGImageRef image, size_t w, size_t h, BOOL round, uint8_t *rgba) {
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx = CGBitmapContextCreate(rgba, w, h, 8, w * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
@@ -1349,7 +1349,7 @@ static BOOL save_face(int store, NSData *face) {
     return saved;
 }
 
-uint64_t fio_ui_face_pick(const uint8_t *home, size_t home_len) {
+uint64_t wblood_ui_face_pick(const uint8_t *home, size_t home_len) {
     if (hidden()) return CLIP_UNAVAILABLE;
     @autoreleasepool {
         int store = open_store(home, home_len);
@@ -1388,7 +1388,7 @@ static BOOL read_at(int fd, void *out, size_t len, off_t at) {
     return YES;
 }
 
-// Reads the size of the whole photo. A photo from Fio 0.2 has none, and 0 by 0 here.
+// Reads the size of the whole photo. A photo from WhatsBlood 0.2 has none, and 0 by 0 here.
 static BOOL read_face(int fd, off_t size, FaceHeader *head) {
     *head = (FaceHeader){ 0 };
     if (size == FACE_BYTES) return YES;
@@ -1397,7 +1397,7 @@ static BOOL read_face(int fd, off_t size, FaceHeader *head) {
            size == (off_t)(sizeof *head + FACE_BYTES + (size_t)head->width * head->height * 4);
 }
 
-uint64_t fio_ui_face_load(const uint8_t *home, size_t home_len, uint8_t *rgba, size_t cap) {
+uint64_t wblood_ui_face_load(const uint8_t *home, size_t home_len, uint8_t *rgba, size_t cap) {
     if (cap < FACE_BYTES) return 0;
     struct stat st;
     FaceHeader head;
@@ -1407,12 +1407,12 @@ uint64_t fio_ui_face_load(const uint8_t *home, size_t home_len, uint8_t *rgba, s
     return read ? FACE_BYTES : 0;
 }
 
-static int g_face = -1; // Open from fio_ui_face_open to fio_ui_face_read, so both see the same photo.
+static int g_face = -1; // Open from wblood_ui_face_open to wblood_ui_face_read, so both see the same photo.
 static size_t g_face_len;
 
-// Puts the whole photo's width, height and whether it is the round one of Fio 0.2 in `out`, and returns
-// how many bytes fio_ui_face_read needs. Returns 0 when there is no photo.
-uint64_t fio_ui_face_open(const uint8_t *home, size_t home_len, uint64_t *out, size_t cap) {
+// Puts the whole photo's width, height and whether it is the round one of WhatsBlood 0.2 in `out`, and returns
+// how many bytes wblood_ui_face_read needs. Returns 0 when there is no photo.
+uint64_t wblood_ui_face_open(const uint8_t *home, size_t home_len, uint64_t *out, size_t cap) {
     if (g_face >= 0) close(g_face);
     g_face = -1;
     if (cap < 3) return 0;
@@ -1429,10 +1429,10 @@ uint64_t fio_ui_face_open(const uint8_t *home, size_t home_len, uint64_t *out, s
 }
 
 // The pixels, with straight alpha as upload_image wants. The file has them premultiplied, as CoreGraphics draws.
-uint64_t fio_ui_face_read(uint8_t *rgba, size_t cap) {
+uint64_t wblood_ui_face_read(uint8_t *rgba, size_t cap) {
     if (g_face < 0) return 0;
     struct stat st;
-    // The whole photo is the end of the file, and all of one from Fio 0.2.
+    // The whole photo is the end of the file, and all of one from WhatsBlood 0.2.
     BOOL read = cap >= g_face_len && fstat(g_face, &st) == 0 && read_at(g_face, rgba, g_face_len, st.st_size - (off_t)g_face_len);
     close(g_face);
     g_face = -1;
@@ -1445,7 +1445,7 @@ uint64_t fio_ui_face_read(uint8_t *rgba, size_t cap) {
 }
 
 // Differs after every change to the photo, by any window. 0 is no photo.
-uint64_t fio_ui_face_stamp(const uint8_t *home, size_t home_len) {
+uint64_t wblood_ui_face_stamp(const uint8_t *home, size_t home_len) {
     struct stat st;
     int fd = open_face(home, home_len, &st);
     if (fd < 0) return 0;
@@ -1454,7 +1454,7 @@ uint64_t fio_ui_face_stamp(const uint8_t *home, size_t home_len) {
     return (st.st_ino * 0x9E3779B97F4A7C15u ^ when) ?: 1;
 }
 
-uint64_t fio_ui_face_clear(const uint8_t *home, size_t home_len) {
+uint64_t wblood_ui_face_clear(const uint8_t *home, size_t home_len) {
     @autoreleasepool {
         int store = open_store(home, home_len);
         BOOL gone = store >= 0 && (unlinkat(store, kFace, 0) == 0 || errno == ENOENT);

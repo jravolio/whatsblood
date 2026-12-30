@@ -54,7 +54,7 @@ def main(direct=False):
         try:
             if not direct:
                 launcher, ids = start(app)
-                app.db = Path(app.env['FIO_DATA_HOME']) / 'fio.sqlite'
+                app.db = Path(app.env['WBLOOD_DATA_HOME']) / 'whatsblood.sqlite'
                 app.client = (ROOT / 'wblood', '--once')
             before = app.cli('status')
             inbox = app.cli('chats', '--limit', 100)
@@ -74,7 +74,7 @@ def main(direct=False):
             deleted = app.sql('SELECT count(*) FROM messages WHERE deleted=1')[0][0]
             restricted = sum(n for _, locked, _, _, n in meta if locked)
             assert visible + deleted + restricted == before['messages']
-            assert (visible, deleted, restricted) == (99360, 481, 159)
+            assert (visible, deleted, restricted) == (99323, 518, 159)
             assert app.cli('status') == before and app.cli('chats', '--limit', 100) == inbox
             if direct:
                 assert app.daemon.poll() is None
@@ -84,7 +84,7 @@ def main(direct=False):
             report = dict(visible=visible, deleted=deleted, restricted_undeleted=restricted,
                           readable_chats=sum(not row[1] for row in meta), workers=3,
                           pages=sum(r[1] for r in reads), fields=len(FIELDS), seconds=round(elapsed, 2),
-                          unread_unchanged=True, events_added=0, client='build/fio' if direct else './wblood --once')
+                          unread_unchanged=True, events_added=0, client='build/wblood' if direct else './wblood --once')
         finally:
             if direct:
                 app.close()

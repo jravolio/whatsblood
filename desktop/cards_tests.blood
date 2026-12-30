@@ -7,21 +7,21 @@ priv const KEY: str = "00112233445566778899aabbccddeeff"
 priv const TODAY: i64 = 20815
 
 /// Chat 1 open, online, at 06:41:40 on `TODAY` in UTC, with a key ready.
-priv fn planning() -> Fio {
+priv fn planning() -> Inbox {
     let s = talking()
     s.zone = [ZoneStep { from: std.i64.MIN, offset: 0 }]
     s.cards.spare = KEY.clone()
     s
 }
 
-priv fn press(mut s: Fio, name: str, id: u64) { s.act(.Menu { name: name.clone(), chat: 0, id }) }
+priv fn press(mut s: Inbox, name: str, id: u64) { s.act(.Menu { name: name.clone(), chat: 0, id }) }
 
-priv fn fill(mut s: Fio, line: u64, text: str) {
+priv fn fill(mut s: Inbox, line: u64, text: str) {
     let .Some(i) = s.writing_card() else { return }
     if line < s.cards.forms[i].lines.len() { s.cards.forms[i].lines[line].set(text) }
 }
 
-priv fn asking(texts: Vec<str>) -> Fio {
+priv fn asking(texts: Vec<str>) -> Inbox {
     let s = planning()
     s.act(.Menu { name: "poll", chat: 1, id: 0 })
     while s.cards.forms[0].lines.len() < texts.len() { press(mut s, "cardAdd", 0) }
@@ -29,7 +29,7 @@ priv fn asking(texts: Vec<str>) -> Fio {
     s
 }
 
-priv fn inviting() -> Fio {
+priv fn inviting() -> Inbox {
     let s = planning()
     s.act(.Menu { name: "event", chat: 1, id: 0 })
     fill(mut s, TITLE, "Jantar")
@@ -37,29 +37,29 @@ priv fn inviting() -> Fio {
 }
 
 /// The one card asked of the archive, or nothing.
-priv fn asked_card(s: Fio) -> WireRequest {
+priv fn asked_card(s: Inbox) -> WireRequest {
     let found = WireRequest { op: "none" }
     for j in s.jobs { if j.ticket is .Card { .. } { found = j.request.clone() } }
     found
 }
 
-priv fn cards_asked(s: Fio) -> u64 { asked(s, "createPoll") + asked(s, "createEvent") }
+priv fn cards_asked(s: Inbox) -> u64 { asked(s, "createPoll") + asked(s, "createEvent") }
 
-priv fn card_told(mut s: Fio, poll: bool, error: str) { answer(mut s, .Card { chat: 1, poll }, WireResult { ok: error.is_empty(), error: error.clone(), id: 500, revision: 6 }) }
+priv fn card_told(mut s: Inbox, poll: bool, error: str) { answer(mut s, .Card { chat: 1, poll }, WireResult { ok: error.is_empty(), error: error.clone(), id: 500, revision: 6 }) }
 
-priv fn problem(s: Fio) -> (u64, str) { (s.cards.forms[0].wrong, s.cards.forms[0].problem.clone()) }
+priv fn problem(s: Inbox) -> (u64, str) { (s.cards.forms[0].wrong, s.cards.forms[0].problem.clone()) }
 
 /// Message 150 is the person's own event and 151 someone's poll.
-priv fn answering(multiple: bool, choices: Vec<u64>) -> Fio {
+priv fn answering(multiple: bool, choices: Vec<u64>) -> Inbox {
     let s = planning()
     s.threads[0].rows[140].event = .Some(WireInvite { starts: NOW.to_u64() + 7200, ends: 0, place: "Tasca", details: "", response: "", cancelled: false })
     s.threads[0].rows[141].poll = .Some(WirePoll { options: ["Tasca", "Café", "Pizza"], multiple, choices: choices.clone() })
     s
 }
 
-priv fn votes(s: Fio) -> Vec<Vec<u64>> { [j.request.choices.clone() for j in s.jobs if j.request.action == "vote"] }
+priv fn votes(s: Inbox) -> Vec<Vec<u64>> { [j.request.choices.clone() for j in s.jobs if j.request.action == "vote"] }
 
-priv fn held(s: Fio, id: u64) -> Vec<u64> { if s.message(1, id) is .Some(m) { m.chosen() } else { [99] } }
+priv fn held(s: Inbox, id: u64) -> Vec<u64> { if s.message(1, id) is .Some(m) { m.chosen() } else { [99] } }
 
 test "a poll goes out once, with its options trimmed and the empty ones left out" {
     let s = asking([" Onde? ", "Tasca", "  Café ", "", "Pizza"])
@@ -89,7 +89,7 @@ test "a poll offers from two to twelve options" {
 }
 
 /// The line the keyboard was last sent to.
-priv fn focused(s: Fio) -> u64 {
+priv fn focused(s: Inbox) -> u64 {
     let at: u64 = 99
     for a in s.acts { if a is .FocusCard(line) { at = line } }
     at
@@ -478,7 +478,7 @@ test "only a poll or an event opens as one, and neither can be edited or forward
     for c in s.message_items() { assert c.key != "forward" && c.key != "editMessage" }
 }
 
-priv fn copied(s: Fio, id: u64) -> str {
+priv fn copied(s: Inbox, id: u64) -> str {
     let .Some(m) = s.message(1, id) else { return "no such message" }
     s.card_text(m)
 }

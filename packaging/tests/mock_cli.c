@@ -1,4 +1,4 @@
-// Stands in for build/fio. Prints the engine's reply, facts about itself, its arguments and, for
+// Stands in for build/wblood. Prints the engine's reply, facts about itself, its arguments and, for
 // "draft", its stdin. "exit N" returns N and "hang" waits for a signal.
 #include <arpa/inet.h>
 #include <errno.h>
@@ -17,7 +17,7 @@ int main(int argc, char **argv) {
     int inherited = 0;
     for (int fd = 3; fd < 256; fd++) inherited += fcntl(fd, F_GETFD) >= 0;
     struct sockaddr_un a = {.sun_family = AF_UNIX};
-    snprintf(a.sun_path, sizeof a.sun_path, "%s.agent", getenv("FIO_SOCKET") ? getenv("FIO_SOCKET") : "");
+    snprintf(a.sun_path, sizeof a.sun_path, "%s.agent", getenv("WBLOOD_SOCKET") ? getenv("WBLOOD_SOCKET") : "");
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0) {
         fprintf(stderr, "{\"ok\":false,\"error\":\"engine_unavailable\"}\n");

@@ -1,3 +1,0 @@
-#!/bin/sh
-# Older scripts used this command. Both names share the same archive and socket.
-exec "$(dirname "$0")/wblood" "$@"

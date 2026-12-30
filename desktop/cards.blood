@@ -67,12 +67,12 @@ pub fn WireMessage.is_card(m: WireMessage) -> bool { m.poll is .Some(_) || m.eve
 // Writing
 
 /// The form on screen.
-pub fn Fio.writing_card(s: Fio) -> Option<u64> {
+pub fn Inbox.writing_card(s: Inbox) -> Option<u64> {
     if s.menu.name != "poll" && s.menu.name != "event" { return .None }
     s.form_of(s.menu.chat, s.menu.name == "poll")
 }
 
-priv fn Fio.form_of(s: Fio, chat: u64, poll: bool) -> Option<u64> {
+priv fn Inbox.form_of(s: Inbox, chat: u64, poll: bool) -> Option<u64> {
     for i in 0..s.cards.forms.len() { if s.cards.forms[i].chat == chat && s.cards.forms[i].poll == poll { return .Some(i) } }
     .None
 }
@@ -84,10 +84,10 @@ priv fn CardForm.blank(f: CardForm) -> bool {
     !f.unsure
 }
 
-priv fn Fio.drop_form(mut s: Fio, chat: u64, poll: bool) { s.cards.forms.retain { f => f.chat != chat || f.poll != poll } }
+priv fn Inbox.drop_form(mut s: Inbox, chat: u64, poll: bool) { s.cards.forms.retain { f => f.chat != chat || f.poll != poll } }
 
 /// Opens the form, with whatever was left in it.
-priv fn Fio.begin_card(mut s: Fio, chat: u64, poll: bool) {
+priv fn Inbox.begin_card(mut s: Inbox, chat: u64, poll: bool) {
     let (blocked, revision) = if s.chat(chat) is .Some(c) { if c.restricted { return }; (c.blocked, c.revision) } else { return }
     if blocked { s.failure("blocked"); return }
     if s.form_of(chat, poll) is .None {
@@ -109,7 +109,7 @@ priv fn Fio.begin_card(mut s: Fio, chat: u64, poll: bool) {
     s.acts.push(.FocusCard(0))
 }
 
-pub fn Fio.edit_card(mut s: Fio, line: u64, change: ui.FieldChange) {
+pub fn Inbox.edit_card(mut s: Inbox, line: u64, change: ui.FieldChange) {
     let .Some(i) = s.writing_card() else { return }
     if s.cards.forms[i].sending || line >= s.cards.forms[i].lines.len() { return }
     let _ = s.cards.forms[i].lines[line].apply_change(change)
@@ -118,7 +118,7 @@ pub fn Fio.edit_card(mut s: Fio, line: u64, change: ui.FieldChange) {
 }
 
 /// Carries out a command of a card or its form. False when `name` is not one.
-pub fn Fio.card_command(mut s: Fio, name: str, chat: u64, id: u64) -> bool {
+pub fn Inbox.card_command(mut s: Inbox, name: str, chat: u64, id: u64) -> bool {
     if s.writing_card() is .Some(i) { return s.form_command(i, name, id) }
     let source = if chat != 0 { chat } else { s.menu.chat }
     match name {
@@ -139,9 +139,9 @@ pub fn Fio.card_command(mut s: Fio, name: str, chat: u64, id: u64) -> bool {
     true
 }
 
-priv fn Fio.known_revision(s: Fio, chat: u64) -> u64 { if s.chat(chat) is .Some(c) { c.revision } else { 0 } }
+priv fn Inbox.known_revision(s: Inbox, chat: u64) -> u64 { if s.chat(chat) is .Some(c) { c.revision } else { 0 } }
 
-priv fn Fio.form_command(mut s: Fio, i: u64, name: str, id: u64) -> bool {
+priv fn Inbox.form_command(mut s: Inbox, i: u64, name: str, id: u64) -> bool {
     if s.cards.forms[i].sending { return true }
     let last = s.cards.forms[i].lines.len() - 1
     let (chat, poll) = (s.cards.forms[i].chat, s.cards.forms[i].poll)
@@ -185,7 +185,7 @@ priv fn Fio.form_command(mut s: Fio, i: u64, name: str, id: u64) -> bool {
     true
 }
 
-priv fn Fio.add_option(mut s: Fio, i: u64) {
+priv fn Inbox.add_option(mut s: Inbox, i: u64) {
     let n = s.cards.forms[i].lines.len()
     if !s.cards.forms[i].poll || n > OPTIONS_MAX { return }
     s.cards.forms[i].lines.push(ui.TextField {})
@@ -193,7 +193,7 @@ priv fn Fio.add_option(mut s: Fio, i: u64) {
 }
 
 /// An end is first an hour after the start.
-priv fn Fio.toggle_end(mut s: Fio, i: u64) {
+priv fn Inbox.toggle_end(mut s: Inbox, i: u64) {
     if s.cards.forms[i].poll { return }
     s.cards.forms[i].ends = !s.cards.forms[i].ends
     s.cards.forms[i].calendar = NO_LINE
@@ -206,7 +206,7 @@ priv fn Fio.toggle_end(mut s: Fio, i: u64) {
     s.cards.forms[i].lines[ENDS].set(end)
 }
 
-priv fn Fio.pick_day(mut s: Fio, i: u64, day: i64) {
+priv fn Inbox.pick_day(mut s: Inbox, i: u64, day: i64) {
     let line = s.cards.forms[i].calendar
     let today = s.today()
     if line == NO_LINE || day < today || day > today + PLAN_DAYS { return }
@@ -222,7 +222,7 @@ priv fn Fio.pick_day(mut s: Fio, i: u64, day: i64) {
 }
 
 /// Asks the archive for the card. The chat it goes to is the one the form was opened in.
-priv fn Fio.submit_card(mut s: Fio, i: u64) {
+priv fn Inbox.submit_card(mut s: Inbox, i: u64) {
     let chat = s.cards.forms[i].chat
     let known = s.known_revision(chat)
     let store = s.store_id()
@@ -241,14 +241,14 @@ priv fn Fio.submit_card(mut s: Fio, i: u64) {
     s.ask(.Card { chat, poll }, move request)
 }
 
-priv fn Fio.blame(mut s: Fio, i: u64, line: u64, text: str) {
+priv fn Inbox.blame(mut s: Inbox, i: u64, line: u64, text: str) {
     s.cards.forms[i].problem = text.clone()
     s.cards.forms[i].wrong = line
     if line != NO_LINE { s.acts.push(.FocusCard(line)) }
 }
 
 /// The form as a request, or the first thing wrong with it.
-priv fn Fio.card_request(s: Fio, f: CardForm) -> WireRequest fails { Fault } {
+priv fn Inbox.card_request(s: Inbox, f: CardForm) -> WireRequest fails { Fault } {
     let body = f.text(TITLE)
     let r = WireRequest { op: if f.poll { "createPoll" } else { "createEvent" }, chat: f.chat, revision: f.revision, key: f.key.clone(), body }
     let size = r.body.len()
@@ -284,7 +284,7 @@ priv fn Fio.card_request(s: Fio, f: CardForm) -> WireRequest fails { Fault } {
 }
 
 /// When `line`, the start or the end, is.
-priv fn Fio.moment(s: Fio, f: CardForm, line: u64) -> u64 fails { Fault } {
+priv fn Inbox.moment(s: Inbox, f: CardForm, line: u64) -> u64 fails { Fault } {
     let .Some(minute) = parse_minute(f.text(line)) else {
         fail Fault { line, text: if s.clock24 { s.tr("Digite um horário, como 19:30.", "Enter a time, such as 19:30.") } else { s.tr("Digite um horário, como 7:30 PM.", "Enter a time, such as 7:30 PM.") } }
     }
@@ -295,7 +295,7 @@ priv fn Fio.moment(s: Fio, f: CardForm, line: u64) -> u64 fails { Fault } {
     ts
 }
 
-pub fn Fio.card_made(mut s: Fio, chat: u64, poll: bool, r: WireResult) {
+pub fn Inbox.card_made(mut s: Inbox, chat: u64, poll: bool, r: WireResult) {
     let .Some(i) = s.form_of(chat, poll) else { return }
     s.cards.forms[i].sending = false
     let here = s.menu.chat == chat && s.menu.name == (if poll { "poll" } else { "event" })
@@ -335,12 +335,12 @@ pub fn WireMessage.chosen(m: WireMessage) -> Vec<u64> {
 }
 
 /// The person's answer to `m`, with a choice still being saved.
-pub fn Fio.answer_to(s: Fio, m: WireMessage) -> Vec<u64> {
+pub fn Inbox.answer_to(s: Inbox, m: WireMessage) -> Vec<u64> {
     if s.cards.answer.id == m.id && s.cards.answer.chat == m.chat { s.cards.answer.wanted.clone() } else { m.chosen() }
 }
 
 /// A second press takes a choice back.
-priv fn Fio.choose_answer(mut s: Fio, at: u64) {
+priv fn Inbox.choose_answer(mut s: Inbox, at: u64) {
     let .Some(m) = s.message(s.menu.chat, s.menu.id) else { return }
     let (many, n) = if m.poll is .Some(p) { (p.multiple, p.options.len()) } else { (false, RESPONSES.len()) }
     if at >= n { return }
@@ -354,7 +354,7 @@ priv fn Fio.choose_answer(mut s: Fio, at: u64) {
     s.give_answer(move next)
 }
 
-priv fn Fio.give_answer(mut s: Fio, move next: Vec<u64>) {
+priv fn Inbox.give_answer(mut s: Inbox, move next: Vec<u64>) {
     if s.menu.name != "card" { return }
     let (chat, id) = (s.menu.chat, s.menu.id)
     s.menu.detail = ""
@@ -367,7 +367,7 @@ priv fn Fio.give_answer(mut s: Fio, move next: Vec<u64>) {
     s.send_answer()
 }
 
-priv fn Fio.send_answer(mut s: Fio) {
+priv fn Inbox.send_answer(mut s: Inbox) {
     let a = s.cards.answer.clone()
     let vote = if s.message(a.chat, a.id) is .Some(m) { m.poll is .Some(_) } else { s.cards.answer = Answer {}; return }
     let revision = s.known_revision(a.chat)
@@ -377,7 +377,7 @@ priv fn Fio.send_answer(mut s: Fio) {
 }
 
 /// The archive took a change to message `id`. If it was an answer, that is now the message's own.
-pub fn Fio.settle_answer(mut s: Fio, chat: u64, id: u64, edit: Change) {
+pub fn Inbox.settle_answer(mut s: Inbox, chat: u64, id: u64, edit: Change) {
     if edit == .Edit && s.menu.name == "cancelEvent" && s.menu.chat == chat && s.menu.id == id {
         s.choose("back", 0, 0)
         s.place_answer(chat, id, true, [])
@@ -390,7 +390,7 @@ pub fn Fio.settle_answer(mut s: Fio, chat: u64, id: u64, edit: Change) {
     s.send_answer()
 }
 
-priv fn Fio.place_answer(mut s: Fio, chat: u64, id: u64, cancelled: bool, choices: Vec<u64>) {
+priv fn Inbox.place_answer(mut s: Inbox, chat: u64, id: u64, cancelled: bool, choices: Vec<u64>) {
     let .Some(i) = s.thread_at(chat) else { return }
     let .Some(k) = s.threads[i].row_of(id) else { return }
     if s.threads[i].rows[k].poll is .Some(p) {
@@ -403,7 +403,7 @@ priv fn Fio.place_answer(mut s: Fio, chat: u64, id: u64, cancelled: bool, choice
 }
 
 /// The archive refused a change to message `id`. True when it was made on a card, which says why itself.
-pub fn Fio.refuse_answer(mut s: Fio, chat: u64, id: u64, code: str) -> bool {
+pub fn Inbox.refuse_answer(mut s: Inbox, chat: u64, id: u64, code: str) -> bool {
     let ours = s.cards.answer.id == id && s.cards.answer.chat == chat
     if ours { s.cards.answer = Answer {} }
     let here = (s.menu.name == "card" || s.menu.name == "cancelEvent") && s.menu.chat == chat && s.menu.id == id
@@ -424,7 +424,7 @@ pub fn Fio.refuse_answer(mut s: Fio, chat: u64, id: u64, code: str) -> bool {
 
 /// The moment this Mac's clock reads `local`. None when the clocks skip it, and the first when they
 /// repeat it.
-pub fn Fio.instant(s: Fio, local: i64) -> Option<u64> {
+pub fn Inbox.instant(s: Inbox, local: i64) -> Option<u64> {
     let found: Option<u64> = .None
     let offsets: Vec<i64> = [0]
     for z in s.zone { offsets.push(z.offset) }
@@ -469,8 +469,8 @@ priv fn parse_minute(text: str) -> Option<i64> {
     if hour > 23 { .None } else { .Some(hour * 60 + minute) }
 }
 
-/// A time of day as `Fio.clock` writes it.
-priv fn Fio.say_minute(s: Fio, minute: i64) -> str {
+/// A time of day as `Inbox.clock` writes it.
+priv fn Inbox.say_minute(s: Inbox, minute: i64) -> str {
     let (h, m) = (minute / 60, two(minute % 60))
     if s.clock24 { return "${two(h)}:$m" }
     "${if h % 12 == 0 { 12 } else { h % 12 }}:$m ${if h < 12 { "AM" } else { "PM" }}"
@@ -493,20 +493,20 @@ priv fn first_of(month: i64) -> i64 {
 priv const SHORT_MONTHS_PT: [str; 12] = ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."]
 
 /// "sex., 15 jan. 2027" and "Fri, 15 Jan 2027".
-priv fn Fio.say_date(s: Fio, day: i64) -> str {
+priv fn Inbox.say_date(s: Inbox, day: i64) -> str {
     let c = civil(day)
     let week = ((day % 7 + 7) % 7).to_u64()
     if s.pt { return "${SHORT_PT[week]}, ${c.day} ${SHORT_MONTHS_PT[c.month - 1]} ${c.year}" }
     "${WEEKDAYS[week][0..3]}, ${c.day} ${MONTHS[c.month - 1][0..3]} ${c.year}"
 }
 
-pub fn Fio.say_month(s: Fio, month: i64) -> str {
+pub fn Inbox.say_month(s: Inbox, month: i64) -> str {
     let (year, m) = (month / 12, (month % 12).to_u64())
     if s.pt { "${MONTHS_PT[m]} de $year" } else { "${MONTHS[m]} $year" }
 }
 
 /// When an event is, naming the last day only when it isn't the first.
-priv fn Fio.say_when(s: Fio, e: WireInvite) -> str {
+priv fn Inbox.say_when(s: Inbox, e: WireInvite) -> str {
     let start = "${s.say_date(day_of(s.local(e.starts)))}, ${s.clock(e.starts)}"
     if e.ends == 0 { return start }
     if s.same_day(e.starts, e.ends) { return "$start – ${s.clock(e.ends)}" }
@@ -515,11 +515,11 @@ priv fn Fio.say_when(s: Fio, e: WireInvite) -> str {
 
 // Words
 
-pub fn Fio.card_kind(s: Fio, chat: u64, id: u64) -> str {
+pub fn Inbox.card_kind(s: Inbox, chat: u64, id: u64) -> str {
     if s.message(chat, id) is .Some(m) && m.event is .Some(_) { s.tr("Evento", "Event") } else { s.tr("Enquete", "Poll") }
 }
 
-priv fn Fio.say_response(s: Fio, at: u64) -> str {
+priv fn Inbox.say_response(s: Inbox, at: u64) -> str {
     match at {
         0 => s.tr("Vou", "Going")
         1 => s.tr("Talvez", "Maybe")
@@ -528,7 +528,7 @@ priv fn Fio.say_response(s: Fio, at: u64) -> str {
 }
 
 /// The person's own answer in a few words, or what there is to answer.
-priv fn Fio.gist_of(s: Fio, m: WireMessage) -> str {
+priv fn Inbox.gist_of(s: Inbox, m: WireMessage) -> str {
     let mine = s.answer_to(m)
     if m.poll is .Some(p) {
         if mine.is_empty() { return s.tr("${p.options.len()} opções", "${p.options.len()} options") }
@@ -541,7 +541,7 @@ priv fn Fio.gist_of(s: Fio, m: WireMessage) -> str {
 }
 
 /// All a message says, for a text copy of the conversation.
-pub fn Fio.card_text(s: Fio, m: WireMessage) -> str {
+pub fn Inbox.card_text(s: Inbox, m: WireMessage) -> str {
     let out = m.body.clone()
     if m.poll is .Some(p) {
         for i in 0..p.options.len() { out.push("\n  [${if p.choices.contains(i) { "x" } else { " " }}] ${p.options[i]}") }
@@ -556,7 +556,7 @@ pub fn Fio.card_text(s: Fio, m: WireMessage) -> str {
 
 // In the conversation
 
-fn Fio.card_action_ink(s: Fio, mine: bool) -> u32 {
+fn Inbox.card_action_ink(s: Inbox, mine: bool) -> u32 {
     if !mine { return s.look.accent }
     // Built-in themes keep their original green. A file can set filter text to white.
     if s.custom.applied { s.look.on_mine } else { s.look.on_chip }
@@ -564,7 +564,7 @@ fn Fio.card_action_ink(s: Fio, mine: bool) -> u32 {
 
 /// A card in its bubble: what it is, its words, the answer so far and the way in. The time takes
 /// `stamp_w`, and a quote above it is already `least` wide.
-pub fn card_words(s: Fio, mut v: ui.View<Msg>, m: WireMessage, least: f32, stamp_w: f32) {
+pub fn card_words(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, least: f32, stamp_w: f32) {
     let l = s.look
     let poll = m.poll is .Some(_)
     let quiet = if m.mine { l.mine_soft } else { l.soft }
@@ -609,7 +609,7 @@ pub fn card_words(s: Fio, mut v: ui.View<Msg>, m: WireMessage, least: f32, stamp
 // In the sheet
 
 /// Draws the open sheet when it is about a card.
-pub fn card_page(s: Fio, mut v: ui.View<Msg>) -> bool {
+pub fn card_page(s: Inbox, mut v: ui.View<Msg>) -> bool {
     match s.menu.name {
         "poll" | "event" => if s.writing_card() is .Some(i) { form_page(s, mut v, s.cards.forms[i]) }
         "card" => {
@@ -635,7 +635,7 @@ pub fn card_page(s: Fio, mut v: ui.View<Msg>) -> bool {
 
 priv fn alarm(l: Look) -> u32 { if l.dark { 0xFF8388 } else { 0xB41C35 } }
 
-priv fn trouble(s: Fio, mut v: ui.View<Msg>, text: str) {
+priv fn trouble(s: Inbox, mut v: ui.View<Msg>, text: str) {
     if text.is_empty() { return }
     v.row("trouble", ui.Box { gap: 6.0, pad: ui.Insets { left: 14.0, right: 12.0, top: 10.0, bottom: 10.0 } }) { mut v =>
         v.system_symbol("icon", "exclamationmark.circle", 17.0, 13.0, 1, .Color { color: ui.Color.from_rgb(alarm(s.look), 1.0) })
@@ -672,7 +672,7 @@ pub fn Stage.reveal_card(mut g: Stage, line: u64) -> bool {
 
 /// One line of the form, with `ahead` and `after` on either side of its field. A rule above it, if
 /// any, starts at `under`.
-priv fn form_line(s: Fio, mut v: ui.View<Msg>, f: CardForm, line: u64, hint: str, under: f32, ahead: |mut ui.View<Msg>| -> (), after: |mut ui.View<Msg>| -> ()) {
+priv fn form_line(s: Inbox, mut v: ui.View<Msg>, f: CardForm, line: u64, hint: str, under: f32, ahead: |mut ui.View<Msg>| -> (), after: |mut ui.View<Msg>| -> ()) {
     let l = s.look
     let wrong = f.wrong == line
     let empty = f.lines[line].value.is_empty()
@@ -696,7 +696,7 @@ priv fn caption(mut v: ui.View<Msg>, l: Look, text: str, wrong: bool) {
     v.text_box("caption", text, .Fixed { pt: 78.0 }, .Hug, st)
 }
 
-priv fn form_page(s: Fio, mut v: ui.View<Msg>, f: CardForm) {
+priv fn form_page(s: Inbox, mut v: ui.View<Msg>, f: CardForm) {
     let l = s.look
     let st = group_style(mut v, l)
     if f.poll { poll_form(s, mut v, f, st) } else { event_form(s, mut v, f, st) }
@@ -711,7 +711,7 @@ priv fn form_page(s: Fio, mut v: ui.View<Msg>, f: CardForm) {
     }
 }
 
-priv fn poll_form(s: Fio, mut v: ui.View<Msg>, f: CardForm, st: ui.StyleId) {
+priv fn poll_form(s: Inbox, mut v: ui.View<Msg>, f: CardForm, st: ui.StyleId) {
     let l = s.look
     v.col("what", ui.Box { style: st }) { mut v =>
         form_line(s, mut v, f, 0, s.tr("Faça uma pergunta", "Ask a question"), 0.0, { mut v => caption(mut v, l, s.tr("Pergunta", "Question"), f.wrong == 0) }, { mut _v => })
@@ -744,7 +744,7 @@ priv fn poll_form(s: Fio, mut v: ui.View<Msg>, f: CardForm, st: ui.StyleId) {
     groups(s, mut v, [toggle("cardMultiple", s.tr("Permitir várias respostas", "Allow multiple answers"), "checkmark.square", f.multiple)])
 }
 
-priv fn event_form(s: Fio, mut v: ui.View<Msg>, f: CardForm, st: ui.StyleId) {
+priv fn event_form(s: Inbox, mut v: ui.View<Msg>, f: CardForm, st: ui.StyleId) {
     let l = s.look
     let optional = s.tr("Opcional", "Optional")
     v.col("what", ui.Box { style: st }) { mut v =>
@@ -762,7 +762,7 @@ priv fn event_form(s: Fio, mut v: ui.View<Msg>, f: CardForm, st: ui.StyleId) {
 }
 
 /// A day to pick from a calendar and a time to type.
-priv fn time_line(s: Fio, mut v: ui.View<Msg>, f: CardForm, line: u64, label: str, day: i64) {
+priv fn time_line(s: Inbox, mut v: ui.View<Msg>, f: CardForm, line: u64, label: str, day: i64) {
     let l = s.look
     let open = f.calendar == line
     form_line(s, mut v, f, line, s.tr("Hora", "Time"), if line == ENDS { 15.0 } else { 0.0 }, { mut v =>
@@ -775,7 +775,7 @@ priv fn time_line(s: Fio, mut v: ui.View<Msg>, f: CardForm, line: u64, label: st
 
 priv const DAY_W: f32 = 58.0
 
-priv fn calendar(s: Fio, mut v: ui.View<Msg>, f: CardForm, line: u64, chosen: i64) {
+priv fn calendar(s: Inbox, mut v: ui.View<Msg>, f: CardForm, line: u64, chosen: i64) {
     let l = s.look
     let today = s.today()
     let first = first_of(f.month)
@@ -821,7 +821,7 @@ priv fn calendar(s: Fio, mut v: ui.View<Msg>, f: CardForm, line: u64, chosen: i6
 }
 
 /// A choice the person can make or take back.
-priv fn answer_row(s: Fio, mut v: ui.View<Msg>, at: u64, text: str, many: bool, on: bool) {
+priv fn answer_row(s: Inbox, mut v: ui.View<Msg>, at: u64, text: str, many: bool, on: bool) {
     let l = s.look
     let st = v.style(ui.Style { hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), radius: 9.0 })
     let mark = if many { if on { "checkmark.square.fill" } else { "square" } } else if on { "checkmark.circle.fill" } else { "circle" }
@@ -837,7 +837,7 @@ priv fn answer_row(s: Fio, mut v: ui.View<Msg>, at: u64, text: str, many: bool, 
     }
 }
 
-priv fn poll_page(s: Fio, mut v: ui.View<Msg>, m: WireMessage, p: WirePoll) {
+priv fn poll_page(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, p: WirePoll) {
     let l = s.look
     let mine = s.answer_to(m)
     let st = group_style(mut v, l)
@@ -851,7 +851,7 @@ priv fn poll_page(s: Fio, mut v: ui.View<Msg>, m: WireMessage, p: WirePoll) {
     answer_foot(s, mut v, !mine.is_empty(), s.tr("Retirar voto", "Remove vote"), s.tr("Só o seu voto aparece aqui. O WhatsBlood não recebe votos de outras pessoas.", "Only your own vote shows here. WhatsBlood doesn’t receive anyone else’s."))
 }
 
-priv fn answer_foot(s: Fio, mut v: ui.View<Msg>, answered: bool, undo: str, note: str) {
+priv fn answer_foot(s: Inbox, mut v: ui.View<Msg>, answered: bool, undo: str, note: str) {
     if s.menu.detail.is_empty() { page_note(s, mut v, "note", note) } else { trouble(s, mut v, s.menu.detail) }
     if answered { v.row("buttons", ui.Box { justify: .End }) { mut v => push(mut v, s.look, "undo", undo, .Quiet, action("cardWithdraw")) } }
 }
@@ -863,7 +863,7 @@ priv fn fact_row(mut v: ui.View<Msg>, l: Look, key: str, symbol: str, text: str)
     }
 }
 
-priv fn event_page(s: Fio, mut v: ui.View<Msg>, m: WireMessage, e: WireInvite) {
+priv fn event_page(s: Inbox, mut v: ui.View<Msg>, m: WireMessage, e: WireInvite) {
     let l = s.look
     v.col("about", ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 16.0 } }) { mut v =>
         say_fill(mut v, "title", m.body, loose(16.0, ui.FACE_SEMIBOLD), l.ink)

@@ -191,7 +191,7 @@ test "a file is named without its symbol, and a recording by its length" {
 // Wiring. `Storage.turn` needs the disk, so these do its part by hand.
 
 /// Settings, then Storage and data, read once from `some_disk` and `some_media`.
-priv fn on_storage() -> Fio {
+priv fn on_storage() -> Inbox {
     let s = at_home()
     s.choose("settings", 0, 0)
     s.choose("storage", 0, 0)
@@ -202,14 +202,14 @@ priv fn on_storage() -> Fio {
 }
 
 /// Answers every page the storage pages asked for with `page`, all at once.
-priv fn answer_storage(mut s: Fio, page: Vec<WireMessage>) {
+priv fn answer_storage(mut s: Inbox, page: Vec<WireMessage>) {
     let jobs = std.mem.take(mut s.jobs)
     for j in move jobs {
         if j.request.op == "media" { answer(mut s, j.ticket, answer_media(page, false)) } else { s.jobs.push(move j) }
     }
 }
 
-priv fn shown_files(s: Fio) -> Vec<u64> { [s.storage.files[i].id for i in s.storage.matching(s, if s.menu.name == "storageChat" { s.menu.chat } else { 0 })] }
+priv fn shown_files(s: Inbox) -> Vec<u64> { [s.storage.files[i].id for i in s.storage.matching(s, if s.menu.name == "storageChat" { s.menu.chat } else { 0 })] }
 
 test "settings open storage, the archive is read page by page, and it is all one sheet" {
     let s = at_home()
