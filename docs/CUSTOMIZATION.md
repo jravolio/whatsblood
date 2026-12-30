@@ -2,7 +2,7 @@
 
 On the Mac, one text file, `theme.json`, changes the colors, fonts, text size, spacing and layout of the window. Without it, WhatsBlood keeps its original look.
 
-The 0.3.0 downloads do not include custom looks. Until the next release, [build from source](https://github.com/jravolio/whatsblood/blob/main/docs/GUIDE.md#build-and-verify).
+Custom looks need WhatsBlood 0.4.0 or later. The app from the [disk image](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood.dmg) is enough. Version 0.3.0 does not have them, so update if **Custom look** is missing from Settings.
 
 ## Start with Slate
 
@@ -25,7 +25,7 @@ Every setting is optional. This is a complete file:
 
 ## Ready-made examples
 
-Slate is built into the app. All five files are in `examples/themes` in the portable Mac kit and in the [repository](https://github.com/jravolio/whatsblood/tree/main/examples/themes). The disk image contains only the app.
+Slate is built into the app. All five files are in `examples/themes` in the full [Mac kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-macOS-arm64.zip) and in the [repository](https://github.com/jravolio/whatsblood/tree/main/examples/themes). The disk image contains only the app.
 
 | File in `examples/themes` | What it changes | Good for | What you give up |
 |---|---|---|---|

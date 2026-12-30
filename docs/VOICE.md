@@ -4,7 +4,7 @@
 
 ## What you need
 
-Use a built checkout of the current source, or a kit with `docs/VOICE.md` in it. The 0.3.0 downloads and Homebrew packages came out before this feature. Your copy has it if the chat menu shows **Export writing style** or `./wblood voice --help` lists `--from`.
+Use WhatsBlood 0.4.0 or later: the Mac app from the [disk image](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood.dmg), the full [Mac kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-macOS-arm64.zip), the [Linux kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-CLI-linux-x86_64.tar.gz) or a source build. Version 0.3.0 came out before this feature. Your copy has it if the chat menu shows **Export writing style** or `./wblood voice --help` lists `--from`.
 
 | Copy | Export from the menus | `./wblood voice` and `--from` |
 |---|---|---|
@@ -14,7 +14,7 @@ Use a built checkout of the current source, or a kit with `docs/VOICE.md` in it.
 | Source built on a Mac with `./scripts/local bundle` | Yes | Yes |
 | Source built on Linux with `./scripts/local engine cli seed` | No | Yes |
 
-Run the commands below from the folder that holds `wblood`. If a Homebrew version includes this guide, type `wblood` in place of `./wblood`.
+Run the commands below from the folder that holds `wblood`. With Homebrew, run `wblood voice --help` first. If it lists `--from`, type `wblood` in place of `./wblood`. Otherwise use a kit.
 
 ## Export from the Mac app
 

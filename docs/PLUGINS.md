@@ -4,9 +4,18 @@ An add-on is a small program that works with your WhatsBlood chats. Write it in 
 
 **An add-on is a program with your full account access.** WhatsBlood limits what it hands over, but this is not a sandbox. A hostile add-on could read your files, use the network or open the application socket itself. Read the code first, run only what you trust and keep to synthetic data.
 
-## Try one
+## What you need
 
-Use a copy with the `sdk` folder beside `wblood`: a source checkout, or a kit built from one with `./scripts/local dist` on a Mac or `./scripts/local dist-linux` on Linux. The 0.3.0 downloads and Homebrew packages do not include add-ons, and the disk image holds only the app.
+Add-ons need WhatsBlood 0.4.0 or later with the `sdk` folder beside `wblood`.
+
+- **Mac.** Unzip the full [Mac kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-macOS-arm64.zip) and keep its files together. The disk image holds only the app, so it cannot run add-ons.
+- **Linux x86_64.** Unpack the [Linux kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-CLI-linux-x86_64.tar.gz).
+- **Homebrew.** Run `wblood plugin list`. If it prints `"ok": true`, your copy includes add-ons and you can type `wblood` in place of `./wblood`. Otherwise use a kit. The 0.3.0 packages do not include them.
+- **Source.** [Build a checkout](https://github.com/jravolio/whatsblood/blob/main/docs/GUIDE.md#build-and-verify).
+
+They also need Python 3.9 or later at `/usr/bin/python3`, even when the add-on uses another language. On a Mac it comes with the command-line developer tools. Run `xcode-select --install` if they are missing.
+
+## Try one
 
 Start in the folder of the unpacked kit, or in the source root with the engine, CLI and sample built. `--once` works with WhatsBlood closed. Leave it out to use a running session, which is faster for add-ons that make many calls. From source on a Mac, `--once` also needs the app from `./scripts/local bundle`.
 
@@ -19,8 +28,6 @@ Start in the folder of the unpacked kit, or in the source root with the engine, 
 
 - [Catch up](../examples/plugins/catch-up/main.py) finds chats where someone else wrote last, and lists new messages, open questions, links and files in one chat. It only reads.
 - [Away note](../examples/plugins/away-note/main.py) suggests a holding reply to the latest message. The suggestion waits in WhatsBlood for you to accept or dismiss. Nothing is sent.
-
-Add-ons need Python 3.9 or later at `/usr/bin/python3`, even when the add-on uses another language. On a Mac it comes with the command-line developer tools.
 
 ## Commands
 

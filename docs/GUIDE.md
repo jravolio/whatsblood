@@ -105,7 +105,7 @@ WBLOOD_LANGUAGE=en WBLOOD_THEME=dark ./scripts/window
 
 ## Customize your workspace
 
-For these features, [build from source](#build-and-verify) or use a kit from the current source. They are unavailable in the 0.3.0 downloads and Homebrew packages.
+These features need WhatsBlood 0.4.0 or later. The Mac app alone covers custom looks and writing style exports from its menus. Add-ons and `wblood voice` need the command line from the full [Mac kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-macOS-arm64.zip), the [Linux kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-CLI-linux-x86_64.tar.gz) or a [source build](#build-and-verify). For Homebrew, see [what add-ons need](PLUGINS.md#what-you-need).
 
 Choose **Settings › Appearance › Custom look › Use Slate and show in Finder**. Edit `theme.json` in a text editor. Saving applies the new layout to open windows. A bad edit keeps the last working look until you fix it or restart. The [appearance guide](CUSTOMIZATION.md) includes five layouts and the exact settings for type, color and spacing. Per-chat bubble and wallpaper choices still apply.
 
