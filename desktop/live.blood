@@ -613,6 +613,17 @@ priv fn LiveThread.miss(mut t: LiveThread) {
     t.turning = .No
 }
 
+/// The next connection starts at the newest messages, and nothing asked of this one gets an answer. A chat
+/// that waits for one, or shows history, is asked for again. See `live_back`.
+priv fn LiveThread.start_over(mut t: LiveThread) {
+    if t.asking || t.later || t.turning != LiveTurn.No { t.stale = true }
+    t.asking = false
+    t.turning = .No
+}
+
+/// Reconnecting was asked for while this connection still answers.
+pub fn Inbox.live_start_over(mut s: Inbox) { if s.live_at(s.live.selected) is .Some(i) { s.live.threads[i].start_over() } }
+
 /// Whether most of `next` is on screen already, which makes it the same page with a few changes.
 priv fn LiveThread.holds(t: LiveThread, next: Vec<DeviceMessage>) -> bool {
     let here: Set<str> = Set.new()
@@ -1045,10 +1056,7 @@ priv fn Inbox.live_error(mut s: Inbox, code: str, chat: str, seq: u64) {
     if code == "logout_failed" || s.device.online { return }
     s.live.down = true
     for i in 0..s.live.threads.len() {
-        // The next connection starts at the newest messages.
-        if s.live.threads[i].asking || s.live.threads[i].later || s.live.threads[i].turning != LiveTurn.No { s.live.threads[i].stale = true }
-        s.live.threads[i].asking = false
-        s.live.threads[i].turning = .No
+        s.live.threads[i].start_over()
         // Nobody is left to say what happened to a message that is out.
         if code == "unavailable" { s.live.threads[i].doubt() }
     }

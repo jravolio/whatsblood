@@ -442,6 +442,164 @@ test "earlier messages asked for right after Reconnect open where reading stoppe
     assert page_top(s) == "x100" && s.live_draft() == "Kept" && s.live_gate() == .Ready
 }
 
+/// What the worker says once it starts over: the newest messages, whatever was on screen before.
+priv fn page_restart(mut s: Inbox) {
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    page_comes(mut s, page_rows(2), true, false)
+    live_tell(mut s, DeviceEvent { event: "online" })
+}
+
+test "a page asked for just before Reconnect is let go, and the reply can go out again" {
+    // `late`: the worker had already answered when it read the request to reconnect.
+    for late in [false, true] {
+        let s = paged(820.0, 520.0, false, false)
+        live_do(mut s, "liveOpen:$ANA")
+        live_tell(mut s, DeviceEvent { event: "messages", chat: ANA, messages: live_lines(50, 500), earlier: true })
+        live_do(mut s, "liveReply:x510")
+        s.live_edit("For Ana")
+        live_do(mut s, "liveOpen:$LEO")
+        page_comes(mut s, page_rows(2), true, false)
+        live_do(mut s, "liveReply:x120")
+        s.live_edit("Kept")
+        live_tell(mut s, DeviceEvent { event: "offline" })
+        s.device.out.clear()
+        live_do(mut s, "liveOlder")
+        live_do(mut s, "liveReconnect")
+        assert page_ops(s) == ["older", "reconnect"] && page_thread(s).turning == .No && s.live_gate() == .Offline
+        if late { page_comes(mut s, page_rows(1), true, true) }
+        page_restart(mut s)
+        // Said again, none of it changes anything.
+        page_restart(mut s)
+        assert page_ops(s) == ["older", "reconnect", "open"] && s.device.out[2].chat == LEO
+        let t = page_thread(s)
+        assert t.turning == .No && !t.asking && !t.stale && !t.later && t.earlier && t.rows.len() == 50 && t.rows[0].id == "x100"
+        assert s.live_gate() == .Ready && s.live_draft() == "Kept" && t.reply.id == "x120" && t.sends.is_empty()
+        let .Some(ana) = s.live_at(ANA) else { assert false; return }
+        assert s.live.threads[ana].draft == "For Ana" && s.live.threads[ana].reply.id == "x510" && !s.live.threads[ana].stale
+        // Only now, by hand, does anything go out.
+        s.device.out.clear()
+        live_do(mut s, "liveOlder")
+        page_comes(mut s, page_rows(1), true, true)
+        live_do(mut s, "liveLatest")
+        page_comes(mut s, page_rows(2), true, false)
+        live_press_send(mut s)
+        assert page_ops(s) == ["older", "latest", "send"] && s.device.out[2].body == "Kept" && s.device.out[2].reply == "x120"
+    }
+}
+
+test "Reconnect in history goes to the newest messages before another page can be asked for" {
+    for before in ["", "liveOlder", "liveNewer", "liveLatest"] {
+        let s = paged_back(820.0, 520.0, false, false)
+        s.live_edit("Kept")
+        live_tell(mut s, DeviceEvent { event: "offline" })
+        if !before.is_empty() { live_do(mut s, before) }
+        live_do(mut s, "liveReconnect")
+        s.device.out.clear()
+        // The worker is back at the newest messages. The page before those is the one on screen, so it would
+        // look like a repeat and not like an answer.
+        for name in ["liveOlder", "liveNewer", "liveLatest"] { live_do(mut s, name) }
+        assert s.device.out.is_empty() && page_thread(s).rows[0].id == "x50"
+        live_tell(mut s, DeviceEvent { event: "offline" })
+        for name in ["liveOlder", "liveNewer", "liveLatest"] { live_do(mut s, name) }
+        assert page_ops(s) == ["open"]
+        page_comes(mut s, page_rows(2), true, false)
+        live_tell(mut s, DeviceEvent { event: "online" })
+        assert page_thread(s).turning == .No && !page_thread(s).later && page_thread(s).at_end()
+        assert s.live_gate() == .Ready && s.live_draft() == "Kept"
+        live_do(mut s, "liveOlder")
+        page_comes(mut s, page_rows(1), true, true)
+        assert page_ops(s) == ["open", "older"] && page_thread(s).turning == .No && page_thread(s).rows[0].id == "x50"
+    }
+}
+
+test "a Reconnect that never left the window starts the chat over by itself" {
+    let s = paged(820.0, 520.0, false, false)
+    s.live_edit("Kept")
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    live_do(mut s, "liveOlder")
+    live_do(mut s, "liveReconnect")
+    s.device.out.clear()
+    s.device_refused(DeviceRequest { op: "reconnect", gen: s.device.gen })
+    assert page_ops(s) == ["open"] && !s.device.trying
+    // The first request did leave, and its answer is not the one awaited now.
+    page_comes(mut s, page_rows(1), true, true)
+    assert page_thread(s).rows[0].id == "x100"
+    page_comes(mut s, page_rows(2), true, false)
+    live_tell(mut s, DeviceEvent { event: "online" })
+    assert page_thread(s).turning == .No && s.live_gate() == .Ready && s.live_draft() == "Kept"
+    // Without a connection there is nobody to ask.
+    live_tell(mut s, DeviceEvent { event: "error", code: "failed" })
+    live_do(mut s, "liveReconnect")
+    s.device.out.clear()
+    s.device_refused(DeviceRequest { op: "reconnect", gen: s.device.gen })
+    assert s.live.down && s.device.out.is_empty()
+}
+
+test "a page asked for just before a failed unlink is let go, and reading goes on in place" {
+    for name in ["liveOlder", "liveNewer", "liveLatest"] {
+        let s = paged_back(820.0, 520.0, false, false)
+        live_do(mut s, "liveReply:x70")
+        s.live_edit("Kept")
+        s.act(.Wheel(-300.0))
+        let top = page_top(s)
+        live_do(mut s, name)
+        live_do(mut s, "liveLogout")
+        live_do(mut s, "liveGo")
+        assert s.device.leaving == "logout" && page_thread(s).turning != .No && s.live_gate() == .Offline
+        live_tell(mut s, DeviceEvent { event: "error", code: "logout_failed" })
+        assert page_thread(s).turning == .No && page_thread(s).missed
+        // The worker goes back to the page it had, not to the newest one.
+        live_tell(mut s, DeviceEvent { event: "offline" })
+        page_comes(mut s, page_rows(1), true, true)
+        live_tell(mut s, DeviceEvent { event: "online" })
+        assert page_thread(s).turning == .No && page_thread(s).later && page_top(s) == top
+        assert s.live_gate() == .Ready && s.live_draft() == "Kept" && page_thread(s).reply.id == "x70"
+        assert live_asks(s, "send").is_empty() && live_asks(s, "open").is_empty()
+        s.device.out.clear()
+        live_do(mut s, "liveLatest")
+        page_comes(mut s, page_rows(2), true, false)
+        assert page_ops(s) == ["latest"] && page_thread(s).turning == .No && !page_thread(s).missed
+    }
+    // This one never left the window, so the worker still answers.
+    let s = paged(820.0, 520.0, false, false)
+    s.live_edit("Kept")
+    live_do(mut s, "liveOlder")
+    live_do(mut s, "liveLogout")
+    live_do(mut s, "liveGo")
+    s.device_refused(DeviceRequest { op: "logout", gen: s.device.gen })
+    assert page_thread(s).turning == .Older && s.live_gate() == .Turning
+    page_comes(mut s, page_rows(1), true, true)
+    assert page_thread(s).turning == .No && page_thread(s).rows[0].id == "x50" && s.live_gate() == .Ready
+}
+
+test "a chat that is gone after Reconnect, or left and opened again, never stays waiting" {
+    let s = paged(820.0, 520.0, false, false)
+    s.live_edit("Kept")
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    live_do(mut s, "liveOlder")
+    live_do(mut s, "liveReconnect")
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    let listed = s.live.chats.clone()
+    live_tell(mut s, DeviceEvent { event: "chats", chats: [c.clone() for c in listed if c.id != LEO] })
+    live_tell(mut s, DeviceEvent { event: "error", code: "invalid", chat: LEO })
+    live_tell(mut s, DeviceEvent { event: "online" })
+    assert s.live_gate() == .Closed && page_thread(s).failed && page_thread(s).turning == .No && s.live_draft() == "Kept"
+    live_tell(mut s, DeviceEvent { event: "chats", chats: move listed })
+    s.device.out.clear()
+    live_do(mut s, "liveAgain")
+    page_comes(mut s, page_rows(2), true, false)
+    assert page_ops(s) == ["open"] && s.live_gate() == .Ready && s.live_draft() == "Kept"
+    // Another chat is chosen before the new connection answers.
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    live_do(mut s, "liveOlder")
+    live_do(mut s, "liveReconnect")
+    live_do(mut s, "liveOpen:$ANA")
+    live_do(mut s, "liveOpen:$LEO")
+    page_restart(mut s)
+    assert page_thread(s).turning == .No && !page_thread(s).asking && s.live_gate() == .Ready && s.live_draft() == "Kept"
+    assert live_asks(s, "send").is_empty()
+}
+
 // On screen
 
 test "every page can be reached by pointer at every size, in both languages and appearances" {

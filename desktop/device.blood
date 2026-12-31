@@ -228,7 +228,11 @@ pub fn Inbox.device_event(mut s: Inbox, move e: DeviceEvent) {
         // Nothing is shown before the account is confirmed.
         "chats" | "messages" | "sent" => if live { s.live_event(move e) }
         "closed" => if live { s.end_live() } else { s.link_failed("failed") }
-        "error" => s.link_trouble(move e)
+        "error" => {
+            // The worker ended its session to try, so a page that was asked for is not coming.
+            if e.code == "logout_failed" { s.live_event(DeviceEvent { event: "error", code: "history", gen: e.gen, chat: s.live.selected.clone() }) }
+            s.link_trouble(move e)
+        }
         _ => {}
     }
 }
@@ -305,7 +309,11 @@ pub fn Inbox.device_refused(mut s: Inbox, move r: DeviceRequest) {
         "refresh" => s.live.refreshing = false
         "logout" => s.link_trouble(DeviceEvent { event: "error", code: "logout_failed", gen: r.gen })
         "disconnect" => s.stay_linked()
-        "reconnect" => s.device.trying = false
+        "reconnect" => {
+            s.device.trying = false
+            // The worker never heard of it, so the open chat can start over in the session it still has.
+            if !s.live.down { s.live_event(DeviceEvent { event: "offline", gen: r.gen }) }
+        }
         _ => {}
     }
 }
@@ -365,6 +373,7 @@ pub fn Inbox.live_message(mut s: Inbox, msg: Msg) {
             if s.device.online || s.device.gone || s.device.trying || s.device_outdated() || !s.device.leaving.is_empty() { return }
             s.device.trying = true
             s.device.heard = 0
+            s.live_start_over()
             s.device.out.push(DeviceRequest { op: "reconnect", gen })
         }
         "deviceDisconnect" | "deviceLogout" => {
