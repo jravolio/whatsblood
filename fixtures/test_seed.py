@@ -1,6 +1,8 @@
 """Isolated tests for the synthetic archive. Everything is built in a temporary directory."""
 
+import array
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -23,7 +25,8 @@ import seed  # noqa: E402
 
 CONTENT_DIGEST = "c4c1339e5820179ccb32add75d5802d58fb797ec895b9288e4647c752821ab97"
 LATEST = 1798474800
-MAC_SPEECH = sys.platform == "darwin"
+# The transcript that fixtures/voice.wav says out loud.
+SPOKEN_WORDS = "7e7d14b0202d66a33e1fa1ed9de886b3bde743b4fe8b51ed585f94de5f9df5c7"
 COLUMNS = {
     "chats": "id INTEGER, title TEXT, kind TEXT, unread INTEGER, restricted INTEGER, has_gap INTEGER, revision INTEGER",
     "messages": "id INTEGER, chat INTEGER, sender TEXT, body TEXT, kind TEXT, ts INTEGER, mine INTEGER, duration INTEGER, deleted INTEGER",
@@ -59,6 +62,20 @@ def measure_mix(database, mix):
     return measured
 
 
+def read(path):
+    with open(path, "rb") as source:
+        return source.read()
+
+
+def recording(seconds=23, channels=1, rate=44100):
+    """A silent WAV file."""
+    target = io.BytesIO()
+    with wave.open(target, "wb") as audio:
+        audio.setparams((channels, 2, rate, 0, "NONE", ""))
+        audio.writeframes(bytes(seconds * rate * channels * 2))
+    return target.getvalue()
+
+
 def setUpModule():
     """Runs the documented command once, from an unrelated directory, for every test that reads the seed."""
     scratch = tempfile.TemporaryDirectory(prefix="wblood-fixtures-")
@@ -66,9 +83,8 @@ def setUpModule():
     SeedFiles.scratch = scratch
     SeedFiles.path = os.path.join(scratch.name, "out", "seed.sqlite")
     SeedFiles.voice = os.path.join(scratch.name, "out", "voice.wav")
-    speech = ["--voice", SeedFiles.voice] if MAC_SPEECH else ["--archive-only"]
     result = subprocess.run(
-        ["/usr/bin/python3", os.path.join(HERE, "seed.py"), "--output", SeedFiles.path, *speech],
+        ["/usr/bin/python3", os.path.join(HERE, "seed.py"), "--output", SeedFiles.path, "--voice", SeedFiles.voice],
         cwd=scratch.name, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     if result.returncode:
         raise AssertionError(result.stderr)
@@ -88,8 +104,7 @@ class SeedFiles(unittest.TestCase):
 
 class ArchiveTest(SeedFiles):
     def test_command_leaves_only_two_closed_files(self):
-        files = ["seed.sqlite", "voice.wav"] if MAC_SPEECH else ["seed.sqlite"]
-        self.assertEqual(sorted(os.listdir(os.path.dirname(self.path))), files)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.path))), ["seed.sqlite", "voice.wav"])
         self.assertEqual(self.value("PRAGMA journal_mode"), "delete")
         self.assertEqual(self.value("PRAGMA integrity_check"), "ok")
 
@@ -115,10 +130,10 @@ class ArchiveTest(SeedFiles):
 
     def test_content_is_reproducible(self):
         self.assertEqual(seed.content_digest(self.db), CONTENT_DIGEST)
-        again = os.path.join(self.scratch.name, "again.sqlite")
-        self.assertEqual(seed.build_database(again), CONTENT_DIGEST)
-        with open(again, "rb") as second, open(self.path, "rb") as first:
-            self.assertEqual(second.read(), first.read())
+        again = os.path.join(self.scratch.name, "again", "seed.sqlite")
+        self.assertEqual(seed.write_outputs(again, None), CONTENT_DIGEST)
+        self.assertEqual(os.listdir(os.path.dirname(again)), ["seed.sqlite"], "the archive alone has no recording")
+        self.assertEqual(read(again), read(self.path))
 
     def test_order_and_ties(self):
         backwards = "SELECT count(*) FROM messages a JOIN messages b ON b.id = a.id + 1 WHERE b.ts < a.ts"
@@ -225,20 +240,25 @@ class VoiceTest(SeedFiles):
         self.assertIn(note, [row[0] for row in self.rows("SELECT id FROM messages WHERE chat = 1 ORDER BY id DESC LIMIT 5")])
         self.assertEqual(self.value("SELECT count(*) FROM messages WHERE kind = 'text' AND duration <> 0"), 0)
 
-    @unittest.skipUnless(MAC_SPEECH, "requires macOS speech synthesis")
     def test_the_recording_matches_the_archive(self):
         duration = self.value("SELECT duration FROM messages WHERE kind = 'voice'")
         with wave.open(self.voice, "rb") as audio:
             self.assertEqual((audio.getnchannels(), audio.getsampwidth(), audio.getframerate()), (1, 2, 44100))
             self.assertEqual(audio.getnframes(), duration * 44100)
+        self.assertEqual(read(self.voice), read(os.path.join(HERE, "voice.wav")))
 
-    @unittest.skipUnless(MAC_SPEECH, "requires macOS speech synthesis")
+    def test_the_recording_says_the_transcript(self):
+        words = hashlib.sha256(chats.VOICE_TRANSCRIPT.encode("utf-8")).hexdigest()
+        self.assertEqual(words, SPOKEN_WORDS, "the transcript changed, so fixtures/voice.wav needs a new recording")
+
     def test_the_recording_is_audible_until_its_last_two_seconds(self):
-        import audioop
         with wave.open(self.voice, "rb") as audio:
-            seconds = [audio.readframes(44100) for _ in range(audio.getnframes() // 44100)]
-        for number, frames in enumerate(seconds[:-2]):
-            self.assertGreater(audioop.rms(frames, 2), 100, number)
+            samples = array.array("h", audio.readframes(audio.getnframes()))
+        if sys.byteorder == "big":
+            samples.byteswap()
+        for second in range(21):
+            part = samples[second * 44100:(second + 1) * 44100]
+            self.assertGreater(sum(sample * sample for sample in part) / len(part), 100 ** 2, second)
 
 
 class FailureTest(unittest.TestCase):
@@ -263,8 +283,8 @@ class FailureTest(unittest.TestCase):
             with open(path) as earlier:
                 self.assertEqual(earlier.read(), "earlier build")
 
-    def test_archive_only_failure_skips_speech_and_leaves_both_outputs_alone(self):
-        with mock.patch.object(seed, "render_voice", side_effect=AssertionError("unexpected speech")), \
+    def test_archive_only_failure_skips_the_recording_and_leaves_both_outputs_alone(self):
+        with mock.patch.object(seed, "copy_voice", side_effect=AssertionError("unexpected recording")), \
                 mock.patch.object(seed, "build_database", side_effect=seed.SeedError("database failed")):
             with self.assertRaisesRegex(seed.SeedError, "database failed"):
                 seed.write_outputs(self.output, None)
@@ -275,21 +295,42 @@ class FailureTest(unittest.TestCase):
             seed.write_outputs(self.output, self.output)
         self.assert_untouched()
 
-    @unittest.skipUnless(MAC_SPEECH, "requires macOS speech synthesis")
-    def test_missing_voice_fails_instead_of_using_the_default_one(self):
-        with mock.patch.object(seed, "VOICE_NAME", "Nobody"):
+    def test_archive_failure_does_not_publish_the_recording(self):
+        with mock.patch.object(seed, "build_database", side_effect=seed.SeedError("database failed")):
             status, errors = self.run_main()
         self.assertEqual(status, 1)
-        self.assertIn("Nobody voice is not installed", errors)
+        self.assertIn("database failed", errors)
         self.assert_untouched()
 
-    @unittest.skipUnless(MAC_SPEECH, "requires macOS speech synthesis")
-    def test_wrong_length_recording_fails(self):
-        with mock.patch.object(seed, "VOICE_SECONDS", 10):
-            status, errors = self.run_main()
-        self.assertEqual(status, 1)
-        self.assertIn("expected just under 10 s", errors)
-        self.assert_untouched()
+    def test_only_the_pinned_recording_is_accepted(self):
+        pinned = read(os.path.join(HERE, "voice.wav"))
+        source = os.path.join(self.scratch.name + "-source", "voice.wav")
+        os.mkdir(os.path.dirname(source))
+        self.addCleanup(shutil.rmtree, os.path.dirname(source))
+        for case, content, message in (
+                ("missing", None, "is missing"),
+                ("empty", b"", "is not a complete WAV file"),
+                ("not audio", b"earlier build", "is not a complete WAV file"),
+                ("cut in the header", pinned[:30], "is not a complete WAV file"),
+                ("cut in the audio", pinned[:-44100], "is not a complete WAV file"),
+                ("short", recording(22), "must be 23 s"),
+                ("long", recording(24), "must be 23 s"),
+                ("stereo", recording(channels=2), "must be 23 s"),
+                ("another rate", recording(rate=22050), "must be 23 s"),
+                ("substituted", recording(), "is not the pinned recording"),
+                ("one sample changed", pinned[:-1] + bytes([pinned[-1] ^ 1]), "is not the pinned recording"),
+                ("extra data", pinned + b"\0\0", "is not the pinned recording")):
+            with self.subTest(case):
+                if content is not None:
+                    with open(source, "wb") as target:
+                        target.write(content)
+                with mock.patch.object(seed, "VOICE_SOURCE", source), \
+                        mock.patch.object(seed, "build_database", side_effect=AssertionError("built the archive first")):
+                    status, errors = self.run_main()
+                self.assertEqual(status, 1)
+                self.assertIn(message, errors)
+                self.assertIn(source, errors)
+                self.assert_untouched()
 
     def test_open_archive_is_not_replaced(self):
         open(self.output + "-wal", "w").close()
@@ -297,6 +338,49 @@ class FailureTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("close whatever has the seed open", errors)
         self.assert_untouched("seed.sqlite-wal")
+
+
+class MakeTest(unittest.TestCase):
+    """The seed target on a throwaway project whose seed.py only records that it ran."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="wblood-fixtures-")
+        self.addCleanup(scratch.cleanup)
+        self.root = scratch.name
+        shutil.copy(os.path.join(HERE, os.pardir, "Makefile"), self.root)
+        self.write("scripts/setup", "#!/bin/sh\n")
+        os.chmod(os.path.join(self.root, "scripts/setup"), 0o755)
+        self.write("fixtures/seed.py", "import shutil, sys\nopen('ran', 'a').write('x')\n"
+                   "if '--voice' in sys.argv: shutil.copyfile('fixtures/voice.wav', sys.argv[sys.argv.index('--voice') + 1])\n")
+        for name in ("fixtures/chats.py", "fixtures/scenes.py", "build/seed.sqlite"):
+            self.write(name, "earlier")
+        self.write("fixtures/voice.wav", "pinned")
+        self.write("build/voice.wav", "stale!")
+        # The earlier recording has the size of the pinned one and is newer than everything else.
+        for name, moment in (("fixtures/voice.wav", 1), ("build/seed.sqlite", 4000000000), ("build/voice.wav", 4000000000)):
+            os.utime(os.path.join(self.root, name), (moment, moment))
+
+    def write(self, name, text):
+        path = os.path.join(self.root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as target:
+            target.write(text)
+
+    def seed(self, voice):
+        """Returns how often seed.py has run so far and the recording that is staged now."""
+        env = {name: value for name, value in os.environ.items() if name not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
+        result = subprocess.run(["make", "seed", "VOICE=" + voice], cwd=self.root, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        ran = os.path.join(self.root, "ran")
+        return len(read(ran)) if os.path.exists(ran) else 0, read(os.path.join(self.root, "build/voice.wav"))
+
+    def test_an_earlier_recording_is_replaced_once(self):
+        self.assertEqual(self.seed("--voice build/voice.wav"), (1, b"pinned"))
+        self.assertEqual(self.seed("--voice build/voice.wav"), (1, b"pinned"))
+
+    def test_archive_only_ignores_the_recording(self):
+        self.assertEqual(self.seed("--archive-only"), (0, b"stale!"))
 
 
 class SearchIndexTest(unittest.TestCase):

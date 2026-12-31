@@ -6,7 +6,7 @@ These full-window snapshots use the English interface and synthetic data. The vo
 
 ## Start with the welcome screen
 
-Pick a landscape, then take a tour or open the sample chats. The [first launch guide](../GUIDE.md#first-launch) covers the other choices. These images come from a source build. The 0.4.1 downloads have no **Connect WhatsApp** button. [Light](welcome-light.png) · [Dark](welcome-dark.png)
+Pick a landscape, then take a tour or open the sample chats. The [first launch guide](../GUIDE.md#first-launch) covers the other choices. **Connect WhatsApp** is new in 0.5.0. Version 0.4.1 doesn’t have that button. [Light](welcome-light.png) · [Dark](welcome-dark.png)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="welcome-dark.png">
@@ -15,7 +15,7 @@ Pick a landscape, then take a tour or open the sample chats. The [first launch g
 
 ## Read the risks before linking
 
-A source build can link this Mac with a QR code or use a wacli folder. The page says that WhatsApp could ban your account and that chats are saved without encryption. Read [the whole guide](../GUIDE.md#connect-whatsapp-on-mac) before you choose. [Light](link-light.png) · [Dark](link-dark.png)
+WhatsApp could ban your account, and your chats and device keys are saved without encryption. This page says so before you can link with a QR code or choose a wacli folder. Read [the whole guide](../GUIDE.md#connect-whatsapp-on-mac) before you choose. [Light](link-light.png) · [Dark](link-dark.png)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="link-dark.png">

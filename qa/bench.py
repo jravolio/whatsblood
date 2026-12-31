@@ -30,7 +30,9 @@ def stats(samples):
 
 
 def rss_kib(pid):
-    return int(subprocess.check_output(['/bin/ps', '-o', 'rss=', '-p', str(pid)], text=True))
+    # On Linux, ps -p reads every process.
+    pick = '-q' if platform.system() == 'Linux' else '-p'
+    return int(subprocess.check_output(['/bin/ps', '-o', 'rss=', pick, str(pid)], text=True))
 
 
 def agent(app, index, ready, rounds, finish, launched):

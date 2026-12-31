@@ -1,6 +1,7 @@
 """Builds and runs a throwaway WhatsBlood.app made of mock programs. Opens no window and never touches
 build/ or the real data folder. Run it with packaging/tests/run.sh."""
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -98,6 +99,9 @@ def make_root(path):
     with wave.open(str(build / 'voice.wav'), 'wb') as voice:
         voice.setparams((1, 2, 8000, 0, 'NONE', ''))
         voice.writeframes(b'\0\0' * 800)
+    (root / 'fixtures').mkdir()
+    pinned = hashlib.sha256((build / 'voice.wav').read_bytes()).hexdigest()
+    (root / 'fixtures/seed.py').write_text('VOICE_SHA256 = "%s"\n' % pinned)
     return root
 
 
@@ -314,6 +318,17 @@ class Bundle(Case):
         self.rejected(root, 'missing build/wblood-engine')
         (root / 'build/wblood-engine').symlink_to(root / 'build/wblood')
         self.rejected(root, 'missing build/wblood-engine')
+
+    def test_rejects_any_other_recording(self):
+        root = self.fixture()
+        staged = root / 'build/voice.wav'
+        pinned = staged.read_bytes()
+        staged.write_bytes(pinned[:-1] + b'\1')
+        os.utime(staged, (4000000000, 4000000000))
+        self.rejected(root, 'not the recording pinned in fixtures/seed.py')
+        staged.write_bytes(pinned)
+        (root / 'fixtures/seed.py').unlink()
+        self.rejected(root, 'not the recording pinned in fixtures/seed.py')
 
     def test_rejects_incomplete_connectors(self):
         root = self.fixture()

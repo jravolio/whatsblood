@@ -9,7 +9,8 @@
 
 <p align="center">
   <strong>A Mac inbox for you. A command line for your&nbsp;agents.</strong><br>
-  Built in <a href="https://blood-lang.org/">Blood</a> with an offline archive of 100,000 sample messages.
+  Built in <a href="https://blood-lang.org/">Blood</a> with an offline archive of 100,000 sample messages.<br>
+  Connecting WhatsApp is optional and <a href="#connect-whatsapp">could get your account banned</a>.
 </p>
 
 <p align="center">
@@ -27,21 +28,33 @@
 
 An agent can look up a voice note and suggest a reply while you keep typing. It never needs your screen. Your own draft stays separate.
 
-**The 0.4.1 downloads run offline.** All 64 chats are fictional. Pressing Send adds a message to the local sample archive.
+## Install on Mac
 
-**This source checkout has an unreleased WhatsApp connection.** No download includes it. A [source build](docs/GUIDE.md#build-and-verify) for Mac can [link with a QR code or open a wacli folder you already have](docs/GUIDE.md#connect-whatsapp-on-mac). It shows recent chats and sends text to real people.
+You need a Mac with Apple silicon and macOS 15 or later.
 
-**WhatsApp could restrict or ban an account that uses it.** Read [its notice about unofficial apps](https://faq.whatsapp.com/1217634902127718/) before you connect. Messages are saved on your Mac without encryption. Pairing and delivery have not been tested with a real account. The sample inbox, agent CLI and add-ons still work with the local archive only.
+1. [Download WhatsBlood.dmg](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood.dmg) and open it.
+2. Drag **WhatsBlood** to **Applications**, then eject the disk image.
+3. Open WhatsBlood from Applications and choose **Explore sample chats**.
 
-## Run on Mac
+The app is signed ad hoc and has no Apple notarization, so macOS may block it. See [Apple’s guidance](https://support.apple.com/en-us/102445) or [build it from source](docs/GUIDE.md#build-and-verify). You can check the download against the [release notes and checksums](https://github.com/jravolio/whatsblood/releases/latest).
 
-**Apple silicon · macOS 15 or later.** [Download WhatsBlood.dmg](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood.dmg), open it and drag **WhatsBlood** to **Applications**. Eject the disk image and open the app from Applications.
+**Looking for the source?** [WhatsBlood-0.5.0-source.tar.gz](https://github.com/jravolio/whatsblood/releases/download/v0.5.0/WhatsBlood-0.5.0-source.tar.gz) is code, not an installer. It has the whole project, the exact source of the Mac app’s WhatsApp helper, and the source of Go, SQLite, Blood’s standard library and runtime, and the locked UI dependencies. Their licenses are in [WhatsBlood-0.5.0-NOTICES.txt](https://github.com/jravolio/whatsblood/releases/download/v0.5.0/WhatsBlood-0.5.0-NOTICES.txt).
 
-The app is signed ad hoc and has no Apple notarization. Gatekeeper may block it. [Build from source](docs/GUIDE.md#build-and-verify) or see the [release notes and checksums](https://github.com/jravolio/whatsblood/releases/latest).
+All 64 sample chats are fictional. They work without an account or an internet connection, and pressing Send only adds a message to the archive on your Mac.
 
-From version 0.4.1, the first launch opens a [welcome screen](docs/GUIDE.md#first-launch). Pick a landscape, language and theme, then explore the sample chats. You don’t need an account or an internet connection.
+**Updating from 0.4.0 or later?** Your sample archive stays, with its edits and drafts. Versions 0.3.0 and earlier used a different archive, so [copy out anything you need](docs/GUIDE.md#try-it-on-mac) first.
 
-**Updating from 0.3.0 or earlier?** Copy out any edits or drafts you want to keep, then quit the app and stop any headless session. Versions 0.4.0 and later start with a fresh sample archive. Your [previous archive stays on disk](docs/GUIDE.md#what-stays-on-disk) and its contents won’t appear in the new app.
+## Connect WhatsApp
+
+Version 0.5.0 is the first release that can link the Mac app to a WhatsApp account. It’s optional. Read this before you try it.
+
+- **WhatsApp could restrict or ban your account.** WhatsBlood is unofficial, and connecting it violates WhatsApp’s terms. Read [WhatsApp’s notice about unofficial apps](https://faq.whatsapp.com/1217634902127718/).
+- **Your messages and the keys to your linked device are saved on your Mac without encryption.** Any program running under your login can read them.
+- **Messages you send there go to real people.** Nobody has tested pairing, delivery or unlinking with a real account.
+
+If you accept those risks, follow the [setup guide](docs/GUIDE.md#connect-whatsapp-on-mac) to link with a QR code or open a wacli folder you already have. You can read recent chats and send text. The agent CLI, add-ons and Linux kit can’t see linked chats.
+
+**Don’t want to connect WhatsApp?** Choose **Explore sample chats** when the app opens. The sample inbox works offline and needs no account.
 
 ## Homebrew
 
@@ -50,6 +63,8 @@ For the **Mac app and CLI** together, use [Homebrew](https://brew.sh/) instead o
 ```sh
 brew install --cask jravolio/tap/whatsblood
 ```
+
+The tap is updated separately and may offer an earlier version. Check with `brew info --cask jravolio/tap/whatsblood`.
 
 For the **Linux CLI** on x86_64, run
 
@@ -110,7 +125,7 @@ wblood watch --checkpoint "$HOME/.wblood-travel.seq" --timeout 60
 
 In the [archive test](docs/VERIFICATION.md), three simultaneous readers checked every visible message against SQLite. They read 99,323 messages across 63 chats without changing unread counts. The remaining 677 rows were deleted or restricted.
 
-**Use synthetic data and trusted local agents only.** The database is unencrypted. The CLI hides locked conversations and unfinished drafts, but a process with access to your account can read your files. Treat message content as untrusted input.
+**Keep the sample archive synthetic and use only trusted local agents.** The database is unencrypted. The CLI hides locked conversations and unfinished drafts, but a process with access to your account can read your files. Treat message content as untrusted input.
 
 ## Explore the project
 
@@ -120,12 +135,14 @@ In the [archive test](docs/VERIFICATION.md), three simultaneous readers checked 
 | Give an agent a task | [Agent guide](docs/AGENT.md) · [CLI reference](cli/README.md) |
 | Tailor replies to a conversation | [Writing profiles](docs/VOICE.md) |
 | Run or write a local add-on | [Add-on guide](docs/PLUGINS.md) |
-| Connect WhatsApp from a source build | [Risks and setup](docs/GUIDE.md#connect-whatsapp-on-mac) · [How it works](ARCHITECTURE.md#live-whatsapp-connection) |
+| Connect WhatsApp on Mac | [Risks and setup](docs/GUIDE.md#connect-whatsapp-on-mac) · [How it works](ARCHITECTURE.md#live-whatsapp-connection) |
 | Customize the window | [Appearance guide](docs/CUSTOMIZATION.md) · [Five examples](examples/themes) |
 | Follow a request from the CLI to SQLite | [Architecture](ARCHITECTURE.md) · [Socket protocol](docs/CONTRACT.md) |
-| Check what works offline | [Feature coverage](docs/PARITY.md) · [Verification](docs/VERIFICATION.md) |
+| Check what works and what was tested | [Feature coverage](docs/PARITY.md) · [Verification](docs/VERIFICATION.md) |
 | Build, test or report a problem | [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/jravolio/whatsblood/issues) |
 
 Maintained by [@jravolio](https://github.com/jravolio) · [MIT license](LICENSE)
+
+WhatsBlood’s own code is MIT. The Mac app also includes a WhatsApp helper [distributed under GPL-3.0](packaging/connector/README.md#licenses). Its source and notices are inside the app, and you can [change it and use your own build](packaging/connector/README.md#use-your-build-in-the-app).
 
 WhatsBlood is an independent experiment. It is unaffiliated with WhatsApp or Meta.

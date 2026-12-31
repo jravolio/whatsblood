@@ -11,7 +11,7 @@ The sample inbox uses one local SQLite archive. The Mac app and the command line
 
 ## Live WhatsApp connection
 
-This path is in the source checkout only. Live chats never enter the engine, the sample archive or the agent protocol.
+Version 0.5.0 adds this path to the Mac app. The Linux kit doesn't have it. Live chats never enter the engine, the sample archive or the agent protocol.
 
 | Component | Role | Start reading |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ The [Mac launcher](packaging/README.md) and [Linux launcher](scripts/linux_sessi
 
 From version 0.4.1, the Mac app draws a welcome screen in Blood before the sample inbox. The [setup code](desktop/setup.blood) uses no web view. The window requests no sample chats until someone opens that inbox. The landscape, language and theme are window preferences, stored outside the message database. The archive and both sample socket interfaces are the same as in 0.4.0. The CLI and headless sessions skip this screen.
 
-In 0.4.1 the screen has no account sign-in or network request. In this checkout it also leads to the [live connection](#live-whatsapp-connection).
+In 0.4.1 the screen has no account sign-in or network request. From version 0.5.0 it also leads to the [live connection](#live-whatsapp-connection).
 
 ## Personalization
 

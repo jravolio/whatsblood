@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import tarfile
+import textwrap
 from pathlib import Path
 
 LICENSE = re.compile(r"(licen[cs]e|copying|copyright|notice|patents|authors)([-._].*)?", re.I)
@@ -18,8 +19,20 @@ SOURCES = ("LICENSE", "scripts/connector-build", "scripts/connector-go", README,
            "packaging/connector/materials.py", "packaging/connector/private_arguments.go",
            "packaging/connector/private_arguments_test.go", "packaging/connector/in_use.go",
            "packaging/connector/in_use_test.go", "packaging/connector/test_connector.py")
+# Go keeps some notices in its source files and not in its LICENSE. Each is copied from the line with the
+# first marker through the second one. Look for new ones when connector-go gets another version of Go.
+GO_NOTICES = (
+    ("src/math/acosh.go", "Copyright (C) 1993 by Sun", "is preserved."),
+    ("src/math/cbrt.go", "Copyright (C) 1993 by Sun", "is preserved."),
+    ("src/math/exp.go", "Copyright (C) 2004 by Sun", "is preserved."),
+    ("src/math/atan.go", "Cephes Math Library Release", "moshier@na-net.ornl.gov"),
+    ("src/crypto/internal/fips140/aes/aes_generic.go", "rijndael-alg-fst.c", "POSSIBILITY OF SUCH DAMAGE."),
+    ("src/crypto/internal/fips140/edwards25519/scalar.go", "Copyright (c) 2015-2020 The fiat-crypto Authors",
+     "POSSIBILITY OF SUCH DAMAGE."),
+    ("src/runtime/memmove_amd64.s", "Derived from Inferno's", "THE SOFTWARE."),
+)
 HEADER = """\
-Third-party software in wblood-wacli
+Third-party software in wblood-wacli and wblood-connector
 
 LICENSE OF THE COMPILED PROGRAM
 
@@ -31,6 +44,19 @@ Each component keeps its own license, and all of them are reproduced below. For 
 openclaw/wacli is under the MIT License, and go.mau.fi/whatsmeow and go.mau.fi/util are under the
 Mozilla Public License 2.0. WhatsBlood and its own worker, wblood-connector, stay under WhatsBlood's
 MIT License. So do the files that WhatsBlood adds to wacli.
+
+GO IN BOTH PROGRAMS
+
+wblood-connector is a separate program. Its only third-party code is Go's runtime and standard library,
+which are compiled into wblood-wacli too. Go's license and patent grant, the first entry below, cover
+that code in both. Parts of it come from other authors. Their notices follow Go's, copied from its
+source files. The one from src/runtime/memmove_amd64.s is for x86-64 builds only.
+
+NO WARRANTY
+
+You can use, change and pass on this software under the licenses below, and nothing here limits those
+rights. It comes without a warranty, as the licenses explain. For wblood-wacli, see sections 15 to 17
+of the GPL.
 
 CHANGES
 
@@ -47,7 +73,8 @@ that archive and this file with every copy of wblood-wacli that you pass on.
 
 Go's runtime and standard library are compiled into the program, but their source is not in the
 archive. The build script downloads the official {go} toolchain, which includes it, and checks its
-hash. Each entry below also links to the exact version used.
+hash. Each entry below also links to the exact version used. The project's source archive, beside the
+downloads at https://github.com/jravolio/whatsblood/releases, includes Go's source too.
 """
 
 
@@ -87,6 +114,16 @@ def linked(work, source):
     return modules
 
 
+def go_notices(goroot):
+    for name, first, last in GO_NOTICES:
+        path = goroot / name
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        notice = re.search(rf"^//.*{re.escape(first)}(.*\n//)*?.*{re.escape(last)}", text, re.M)
+        if not notice:
+            sys.exit(f"materials: {name} in Go's source no longer has the expected notice")
+        yield name, textwrap.dedent(re.sub("^//", "", notice[0], flags=re.M))
+
+
 def notices(modules, goroot):
     version = (goroot / "VERSION").read_text().split()[0]
     entries = [("Go standard library and runtime", version, f"https://go.dev/dl/{version}.src.tar.gz",
@@ -100,6 +137,9 @@ def notices(modules, goroot):
         text += ["=" * 80, f"{name} {version}", link, "=" * 80]
         for path in sorted(found):
             text += [f"\n--- {path.relative_to(root)}\n", path.read_text(encoding="utf-8").strip()]
+        if root == goroot:
+            for source, notice in go_notices(goroot):
+                text += [f"\n--- {source}\n", notice]
         text.append("")
     return "\n".join(text)
 

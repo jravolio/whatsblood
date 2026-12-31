@@ -13,7 +13,7 @@ Most of the source is in `.tools/`. Use `ls -A` in a terminal to see it, or pres
 | `packaging/connector/` | Our changes, their tests and the script that writes the notices and this archive |
 | `scripts/` | The build |
 
-Go is not included. Its runtime and standard library are compiled into the helper. `scripts/connector-go` downloads the official Go 1.27.5 toolchain from go.dev, with the library's source, and checks its SHA-256.
+Go is not included. Its runtime and standard library are compiled into the helper. `scripts/connector-go` downloads the official Go 1.27.5 toolchain from go.dev, with the library's source, and checks its SHA-256. The project's source archive, beside the [WhatsBlood downloads](https://github.com/jravolio/whatsblood/releases), includes Go's source too.
 
 ## Our changes
 
@@ -64,6 +64,24 @@ Only the Go toolchain is missing from this archive. Install it in one of these w
 - While you still have a connection, run `./scripts/connector-go version`.
 - Copy the whole `.tools/connector/go-1.27.5-darwin-arm64` or `.tools/connector/go-1.27.5-linux-amd64` folder from another copy of this folder where the script installed it. Include its hidden `.archive-sha256` file.
 
+### Use your build in the app
+
+You can replace the helper in your own copy of the Mac app. WhatsBlood doesn't check who built it. Quit WhatsBlood, then run this from the folder where you built the helper:
+
+```sh
+app="$HOME/Desktop/WhatsBlood-mine.app"
+ditto /Applications/WhatsBlood.app "$app"
+cp build/wblood-wacli "$app/Contents/Helpers/"
+cp build/connector-NOTICES.txt build/connector-source.tar.gz "$app/Contents/Resources/Notices/"
+codesign --force --sign - --options runtime --identifier local.whatsblood.offline.wacli "$app/Contents/Helpers/wblood-wacli"
+codesign --force --sign - --options runtime --preserve-metadata=identifier,entitlements "$app"
+codesign --verify --strict --deep "$app"
+```
+
+`--sign -` makes an ad hoc signature, the kind WhatsBlood's own downloads have. It needs no Apple account or key from us. Sign the helper first and the app last, because the app's signature covers the helper.
+
+macOS may block your copy at first or ask for microphone access again. See [Apple's guidance](https://support.apple.com/en-us/102445). Your copy opens the same chats and WhatsApp connection as the original, so run one at a time.
+
 ## Test
 
 ```sh
@@ -80,3 +98,11 @@ The compiled `wblood-wacli` is distributed under the terms of the GNU General Pu
 Each component keeps its own license. For example, wacli is under the MIT License, and `go.mau.fi/whatsmeow` and `go.mau.fi/util` are under the Mozilla Public License 2.0. `connector-NOTICES.txt` has the notices of every component, with the full text of the GPL under `go.mau.fi/libsignal`. The originals are in the module ZIPs.
 
 `LICENSE` is WhatsBlood's own MIT License. It covers our files here, and the GPL terms of the compiled helper don't change it.
+
+Go's license and patent grant come first in `connector-NOTICES.txt`. They cover Go's runtime and standard library, which are compiled into both the helper and `wblood-connector`, WhatsBlood's MIT worker. After them come the notices that Go keeps in its source files.
+
+### Your rights
+
+You can run, study, change and pass on the helper under the GPL. Every copy of the Mac app has this source and the notices in `Contents/Resources/Notices/`, so you don't need to ask us for them. The helper comes without a warranty, as sections 15 to 17 of the GPL explain.
+
+If you pass on a changed helper, the GPL asks you to include its source and to say that you changed it and when. Add your changes to the list in `packaging/connector/materials.py`, which writes the notices. If you add a file, name it in `SOURCES` there too, or the archive will leave it out.

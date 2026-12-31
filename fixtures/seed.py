@@ -3,11 +3,11 @@
 
 import argparse
 import hashlib
+import io
 import os
 import random
 import re
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import wave
@@ -19,7 +19,9 @@ from scenes import CLOSERS, POOLS, SCENES
 
 SEED = "wblood-fixtures-1"
 TOTAL_MESSAGES = 100000
-VOICE_NAME = "Samantha"
+VOICE_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice.wav")
+# packaging/bundle.sh reads this line too.
+VOICE_SHA256 = "d4facb838caa5b997acccb628ca3c3f4312507b90dcf4fc62923a8ecfa4e8117"
 VOICE_SECONDS = 23
 VOICE_RATE = 44100
 LOCAL = timezone(timedelta(hours=1))
@@ -404,39 +406,31 @@ def build_database(path):
         database.close()
 
 
-def render_voice(path):
-    """Speaks the transcript into a file and pads it with silence to exactly VOICE_SECONDS.
-
-    say exits 0 and uses the default voice when the requested one is missing, hence the lookup.
-    """
-    with tempfile.TemporaryDirectory(prefix="wblood-voice-") as scratch:
-        spoken, converted = os.path.join(scratch, "note.aiff"), os.path.join(scratch, "note.wav")
-        installed = run_tool(["/usr/bin/say", "-v", "?"])
-        if not re.search(r"^%s\b" % re.escape(VOICE_NAME), installed, re.MULTILINE):
-            raise SeedError("the %s voice is not installed, add it in System Settings" % VOICE_NAME)
-        run_tool(["/usr/bin/say", "-v", VOICE_NAME, "-o", spoken, "--", VOICE_TRANSCRIPT])
-        run_tool(["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@%d" % VOICE_RATE, "-c", "1", spoken, converted])
-        with wave.open(converted, "rb") as source:
-            frames = source.readframes(source.getnframes())
-    missing = VOICE_SECONDS * VOICE_RATE * 2 - len(frames)
-    if not 0 <= missing < 2 * VOICE_RATE * 2:
-        raise SeedError("the voice note runs %.1f s, expected just under %d s" % (len(frames) / 2 / VOICE_RATE, VOICE_SECONDS))
-    with wave.open(path, "wb") as target:
-        target.setnchannels(1)
-        target.setsampwidth(2)
-        target.setframerate(VOICE_RATE)
-        target.writeframes(frames + bytes(missing))
-
-
-def run_tool(command):
-    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-    if result.returncode:
-        raise SeedError("%s failed: %s" % (os.path.basename(command[0]), result.stderr.strip() or result.returncode))
-    return result.stdout
+def copy_voice(path):
+    """Copies the pinned recording of VOICE_TRANSCRIPT and refuses any other audio."""
+    try:
+        with open(VOICE_SOURCE, "rb") as source:
+            recording = source.read()
+    except FileNotFoundError:
+        raise SeedError("%s is missing, restore it from Git" % VOICE_SOURCE)
+    try:
+        with wave.open(io.BytesIO(recording), "rb") as audio:
+            channels, width, rate, frames = audio.getparams()[:4]
+            complete = len(audio.readframes(frames)) == frames * channels * width
+    except (EOFError, wave.Error):
+        complete = False
+    if not complete:
+        raise SeedError("%s is not a complete WAV file" % VOICE_SOURCE)
+    if (channels, width, rate, frames) != (1, 2, VOICE_RATE, VOICE_SECONDS * VOICE_RATE):
+        raise SeedError("%s must be %d s of mono 16-bit audio at %d Hz" % (VOICE_SOURCE, VOICE_SECONDS, VOICE_RATE))
+    if hashlib.sha256(recording).hexdigest() != VOICE_SHA256:
+        raise SeedError("%s is not the pinned recording, restore it from Git" % VOICE_SOURCE)
+    with open(path, "wb") as target:
+        target.write(recording)
 
 
 def write_outputs(output, voice):
-    """Publish the archive and optional spoken fixture only once all requested outputs exist."""
+    """Publish the archive and optional recording only once all requested outputs exist."""
     output = os.path.abspath(output)
     if voice is not None:
         voice = os.path.abspath(voice)
@@ -451,7 +445,7 @@ def write_outputs(output, voice):
     with tempfile.TemporaryDirectory(prefix=".seed-", dir=os.path.dirname(output)) as staging:
         staged_voice, staged_output = os.path.join(staging, "voice.wav"), os.path.join(staging, "seed.sqlite")
         if voice is not None:
-            render_voice(staged_voice)
+            copy_voice(staged_voice)
         digest = build_database(staged_output)
         if voice is not None:
             os.replace(staged_voice, voice)
@@ -462,9 +456,9 @@ def write_outputs(output, voice):
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, help="SQLite archive to write")
-    speech = parser.add_mutually_exclusive_group(required=True)
-    speech.add_argument("--voice", help="WAV voice note to write on macOS")
-    speech.add_argument("--archive-only", action="store_true", help="Build the same database without synthesizing audio")
+    recording = parser.add_mutually_exclusive_group(required=True)
+    recording.add_argument("--voice", help="Where to copy the recorded voice note")
+    recording.add_argument("--archive-only", action="store_true", help="Build the same database without the recording")
     options = parser.parse_args(arguments)
     try:
         digest = write_outputs(options.output, options.voice)
@@ -473,7 +467,7 @@ def main(arguments=None):
         return 1
     print("%d messages in %d chats, content %s" % (TOTAL_MESSAGES, len(CHATS), digest))
     if options.voice is not None:
-        print("%d s voice note spoken by %s" % (VOICE_SECONDS, VOICE_NAME))
+        print("%d s voice note copied from %s" % (VOICE_SECONDS, VOICE_SOURCE))
     return 0
 
 

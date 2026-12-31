@@ -1,4 +1,4 @@
-# Use a single local build at a time. The window, spoken fixture and package require macOS.
+# Use a single local build at a time. The window and package require macOS.
 .NOTPARALLEL:
 .PHONY: all setup binaries engine cli desktop-deps desktop connector connector-check connector-device connector-bundle link-window seed check system core-processes processes portable test bundle bench gallery scenes matrix dmg dist dist-linux
 PYTHON := /usr/bin/python3 -B
@@ -49,7 +49,7 @@ endif
 binaries: engine cli desktop connector
 
 seed: setup
-	@if [ ! -s build/seed.sqlite ] || { [ "$(VOICE)" != "--archive-only" ] && [ ! -s build/voice.wav ]; } || \
+	@if [ ! -s build/seed.sqlite ] || { [ "$(VOICE)" != "--archive-only" ] && ! cmp -s fixtures/voice.wav build/voice.wav; } || \
 		[ fixtures/seed.py -nt build/seed.sqlite ] || [ fixtures/chats.py -nt build/seed.sqlite ] || \
 		[ fixtures/scenes.py -nt build/seed.sqlite ]; then \
 		$(PYTHON) fixtures/seed.py --output build/seed.sqlite $(VOICE); \

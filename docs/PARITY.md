@@ -2,11 +2,13 @@
 
 WhatsBlood is a local prototype with its own sample inbox. The Mac app in Brazilian Portuguese informed the interaction design. WhatsBlood uses its own Blood renderer, generated sample portraits and local SQLite data. The engine has no WhatsApp transport or account credentials.
 
-This source checkout also has an unreleased [WhatsApp connection](GUIDE.md#connect-whatsapp-on-mac) for Mac. The 0.4.1 downloads don't include it. It is separate from the sample inbox, does much less and doesn't aim to match WhatsApp.
+Version 0.5.0 adds an optional [WhatsApp connection](GUIDE.md#connect-whatsapp-on-mac) to the Mac app. It is separate from the sample inbox, does much less and doesn't aim to match WhatsApp. Version 0.4.1 and the Linux kit have no connection.
+
+**WhatsApp could restrict or ban an account that uses it.** The connection relies on an unofficial client and violates WhatsApp’s terms. Read [WhatsApp’s notice](https://faq.whatsapp.com/1217634902127718/) before connecting a personal account. Messages and device keys are saved on the Mac without encryption.
 
 ## What a WhatsApp connection can do
 
-| Area | Behavior in this checkout | Boundary |
+| Area | Behavior in 0.5.0 | Boundary |
 |---|---|---|
 | Accounts | Link this Mac with a QR code, use one compatible [wacli folder](GUIDE.md#choose-a-wacli-folder) you pick, or reopen the last confirmed account. | One account at a time, in the first window only. Nothing connects at launch by itself. There is no search for existing folders. |
 | Reading | See your most recent chats, search them by name and browse the messages already saved on this Mac, up to 200 at a time. Saved chats stay readable offline. | WhatsApp decides how much history arrives, and the phone is never asked for more. Long messages lower the count. There is no message search. Archived chats are left out. Reading clears the badge in this window only. No read receipts are sent. |
@@ -20,7 +22,7 @@ Nobody has tested pairing or delivery with a real account. The tables below cove
 
 ## What the owner can do in the sample inbox
 
-| Area | Behavior in this checkout | Boundary |
+| Area | Behavior in 0.5.0 | Boundary |
 |---|---|---|
 | Inbox | Use one conversation list, a floating **You** menu and the open chat. Filter by unread, groups, favorites or drafts. Open another chat window. | The sample starts with 64 chats. Some histories have gaps. |
 | Reading | Jump to unread messages, load older pages and follow quotes. A new arrival leaves the reading position alone when scrolled up. | Local read state never updates another app. |
@@ -32,7 +34,7 @@ Nobody has tested pairing or delivery with a real account. The tables below cove
 | Settings | Search settings, change language and appearance, configure notifications and previews, and set chat colors and wallpaper. Review storage by file or chat, including missing items. | The storage inventory is read-only. The database is unencrypted. Other processes under the same unrestricted login can access it. |
 | Manage chats | Archive, mute, block or lock locally. Preview bulk archive, clear or delete, then confirm against the current state. | Locked and restricted conversations stay outside bulk changes. Deletion hides records. It does not securely erase files or indexes. |
 | Groups and cards | Create sample conversations, view local groups, make polls and events, vote or respond. | There is no external membership or invitation system. Votes and attendance represent the owner's actions only. |
-| Connected features | Calls, updates, account features and Meta AI explain the offline boundary. | No phone linking, WhatsApp history import, contact sync, presence, real delivery, calls or cloud service. |
+| Connected features | Calls, updates, account features and Meta AI explain the offline boundary. | The sample has no WhatsApp history import, contact sync, presence, real delivery, calls or cloud service. |
 
 ## What an agent can do
 
@@ -43,5 +45,3 @@ An agent can read visible messages and attachment descriptions, search, follow c
 ## Platform boundaries
 
 The Linux suite exercises the compiled engine and CLI. The Apple silicon suite also covers the native renderer, AppKit controls, saved preferences, image and audio handling, signing and upgrades. The [verification report](VERIFICATION.md) distinguishes offscreen checks from gestures and hardware that still need a person at a Mac.
-
-WhatsApp could restrict or ban an account that uses the live connection. It relies on an unofficial client and violates WhatsApp’s terms. Read [WhatsApp’s notice](https://faq.whatsapp.com/1217634902127718/) before connecting a personal account.

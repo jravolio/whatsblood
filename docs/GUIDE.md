@@ -2,7 +2,7 @@
 
 WhatsBlood is a local chat app and agent CLI built in Blood. One conversation list sits beside the open chat. Your profile floats at the foot of the list. An agent's proposed reply appears above your own draft and leaves the keyboard with you.
 
-The 0.4.1 downloads contain the offline inbox with 100,000 synthetic messages in 64 chats. A Mac app built from this source checkout can also [connect to WhatsApp](#connect-whatsapp-on-mac). The command line, drafts, search and agent proposals described below all use the sample archive.
+Every download includes an offline sample archive with 100,000 synthetic messages in 64 chats. From version 0.5.0, the Mac app can also [connect to WhatsApp](#connect-whatsapp-on-mac), which could get your account banned. The command line, drafts, search and agent proposals described below all use the sample archive.
 
 See the [test report](VERIFICATION.md) for platform checks and known limits. See [feature coverage](PARITY.md) for the differences from WhatsApp for Mac.
 
@@ -11,8 +11,12 @@ See the [test report](VERIFICATION.md) for platform checks and known limits. See
 WhatsBlood runs on Apple silicon with macOS 15 or later. Pick one installation method.
 
 - **App only.** Open the [disk image](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood.dmg), drag WhatsBlood to Applications, eject the disk and open WhatsBlood from Applications.
-- **App and agent commands.** Run `brew install --cask jravolio/tap/whatsblood`. This installs the app in Applications and puts `wblood` and `wblood-headless` on your PATH. Quit and move aside any existing copy of WhatsBlood.app first.
+- **App and agent commands.** Run `brew install --cask jravolio/tap/whatsblood`. This installs the app in Applications and puts `wblood` and `wblood-headless` on your PATH. Quit and move aside any existing copy of WhatsBlood.app first. The tap is updated separately, so check its version with `brew info --cask jravolio/tap/whatsblood`.
 - **Portable kit.** Unzip the [Mac kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-macOS-arm64.zip). Open WhatsBlood.app and keep `wblood` beside it.
+
+**To stay offline, choose Explore sample chats on the welcome screen.** WhatsBlood contacts WhatsApp only after you choose **Connect WhatsApp** and then pick an option on the next page.
+
+If you connected an account, [unlink it](#disconnect-unlink-or-erase) before you go back to a version older than 0.5.0. Older versions can’t unlink it, and the saved messages stay on your Mac until you erase them.
 
 The app is signed ad hoc for local testing and has no Apple notarization. Gatekeeper may block downloaded copies. See [Apple’s guidance](https://support.apple.com/en-us/102445) or [build locally](#build-and-verify). The sample archive works without signing in.
 
@@ -24,23 +28,23 @@ To run `wblood` from any directory, open a terminal in the checkout or unpacked 
 
 ### First launch
 
-Version 0.4.1 adds a welcome screen to the Mac app. The download works offline and never asks for a phone number, a QR code or a WhatsApp account.
+From version 0.4.1, the Mac app opens on a welcome screen. The tour and the sample chats work offline and never ask for a phone number, a QR code or a WhatsApp account.
 
 1. Pick a landscape with the colored circles at the bottom. From left to right they are **Lagoon** (the default), **Dunes**, **Summit**, **Orbit** and **Blood**.
 2. Use the buttons at the top right to switch between English and Portuguese or between light and dark.
 3. Choose **Take a tour** for three things to try, or **Explore sample chats** to go straight to the inbox. The tour ends with the same **Explore sample chats** button.
 
-After you open the sample chats, later launches go straight to the inbox. To see the welcome screen again, choose **You › Welcome tour** or **Settings › Account › Welcome tour**. Your sample messages and drafts stay as they are. On these later visits, **Back to chats** replaces **Explore sample chats**. You can also press **Escape** on the welcome screen to return to the inbox. On the tour, **Escape** goes back to the welcome screen first.
+After you open the sample chats, later launches go straight to the inbox. To see the welcome screen again, choose **You · Sample › Set up WhatsApp** or **Settings › Account › Set up WhatsApp**. In 0.4.1 both are called **Welcome tour**. Your sample messages and drafts stay as they are. On these later visits, **Back to chats** replaces **Explore sample chats**. You can also press **Escape** on the welcome screen to return to the inbox. On the tour, **Escape** goes back to the welcome screen first.
 
 The landscape moves slowly while the window is active. It stays still when **Reduce motion** is on in the Mac’s Accessibility settings.
 
-Updating from 0.4.0 keeps your current archive, with its edits and drafts. The welcome screen appears until you open the sample chats once.
+Updating from 0.4.0 or later keeps your current archive, with its edits and drafts. The welcome screen appears until you open the sample chats once. If you already did that in 0.4.1, the app still opens on them.
 
-A [source build](#build-and-verify) also has **Connect WhatsApp** on this screen. Its two menu entries are called **Set up WhatsApp**. The sample chats work the same way, without an account or a connection. After you connect an account, the app [opens on the welcome screen again](#disconnect-unlink-or-erase).
+From version 0.5.0, this screen also has **Connect WhatsApp**. Read [the risks](#connect-whatsapp-on-mac) before you choose it. After you connect an account, the app [opens on the welcome screen again](#disconnect-unlink-or-erase).
 
 ## Connect WhatsApp on Mac
 
-This feature is unreleased. It needs an Apple silicon Mac and a [source build](#build-and-verify). The 0.4.1 downloads have only the sample chats.
+This needs WhatsBlood 0.5.0 or later on an Apple silicon Mac. Version 0.4.1 and the Linux kit have only the sample chats.
 
 **WhatsApp could restrict or ban your account.** WhatsBlood is unofficial, and connecting it violates WhatsApp’s terms. This applies to both ways to connect. Read [WhatsApp’s notice about unofficial apps](https://faq.whatsapp.com/1217634902127718/) first.
 
@@ -48,7 +52,7 @@ WhatsBlood connects through a pinned copy of [wacli](https://github.com/openclaw
 
 **Your messages and the keys to your linked device are saved on this Mac without encryption.** Disappearing messages can stay there after they are gone from your phone. See [what stays on disk](#what-stays-on-disk).
 
-Open `build/WhatsBlood.app` and choose **Connect WhatsApp** or press Return. The next page, **Link this Mac**, repeats the risks. Nothing connects until you choose an option there.
+If you accept these risks, open WhatsBlood and choose **Connect WhatsApp** or press Return. If the app opens on the sample chats, choose **You · Sample › Set up WhatsApp** first. The next page, **Link this Mac**, repeats the risks. Nothing connects until you choose an option there.
 
 ### Link with a QR code
 
@@ -113,10 +117,10 @@ If your own sync stops while WhatsBlood is using it, WhatsBlood goes offline and
 | **Can’t reach WhatsApp** or **Couldn’t connect** | Check your internet connection, then **Try again**. |
 | **Couldn’t reopen your account** | Choose **See linking options** and link again with a QR code. |
 | **This Mac was unlinked** | Your phone or WhatsApp removed this device. Choose **See linking options** to link again. |
-| **Update WhatsBlood** | WhatsApp no longer accepts this version of the helper. Update your checkout and rebuild. The published downloads can’t connect. |
+| **Update WhatsBlood** | WhatsApp no longer accepts this version. Install the [latest release](https://github.com/jravolio/whatsblood/releases/latest), then link again. If you already have it, wait for a newer one. With a source build, update your checkout and rebuild. |
 | **Linking stopped working** | Quit and reopen WhatsBlood. If your chats are still on screen, copy any drafts first. If it happens on every launch, open the app from Finder. Some [custom launches](../packaging/README.md#which-launches-can-connect) can’t connect. |
 | **Settings couldn’t be saved** | Your last change on these screens, or the switch away from the sample chats, wasn’t kept. If the next launch opens on the sample chats, choose **You · Sample › Set up WhatsApp**. |
-| **Linking isn’t available** | Part of the app is missing or didn’t start. Rebuild it. |
+| **Linking isn’t available** | Part of the app is missing or didn’t start. Choose **Try again**. If that doesn’t help, reinstall the app or rebuild your source build. |
 | **Use the main window** | Go back to the first window and link from there. |
 
 ### Disconnect, unlink or erase
@@ -179,7 +183,7 @@ From the repository root, build and run the sample.
 ./scripts/headless
 ```
 
-The last command stays in the foreground. When it prints `ready`, agents can run `./wblood search`, `./wblood messages` or `./wblood watch` from other terminals. Control-C ends the session. For occasional reads, use `--once` on its own. The Linux sample includes the searchable voice transcript. The Mac build also renders its speech file.
+The last command stays in the foreground. When it prints `ready`, agents can run `./wblood search`, `./wblood messages` or `./wblood watch` from other terminals. Control-C ends the session. For occasional reads, use `--once` on its own. The Linux sample includes the searchable voice transcript but no audio. The Mac build also bundles the synthetic recording, [fixtures/voice.wav](../fixtures/voice.wav).
 
 Run `./scripts/local dist-linux` to produce `build/WhatsBlood-CLI-linux-x86_64.tar.gz` and its SHA-256 file. The packer generates a new sample and tests the extracted commands in a clean environment. See the [Linux kit guide](../README-linux.md) for use without the build toolchain.
 
