@@ -107,7 +107,7 @@ priv fn profile_pill(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.rail
     let fill = l.pill
     let st = v.style(ui.Style { bg: paint(fill), hover_bg: paint(l.chosen), pressed_bg: paint(l.chosen), border_w: 0.7, border: paint(l.line), shadow_blur: 9.0, shadow_dy: 2.0, shadow_alpha: 0.18, corners: .Capsule })
-    let label = s.tr("Você", "You")
+    let label = s.tr("Você · Exemplo", "You · Sample")
     v.col("fade", ui.Box { w: .Fixed { pt: s.side_x() + s.side_w() }, h: .Fill, pad: ui.Insets { left: s.side_x() } }) { mut v =>
         v.spacer("air", .Fill, .Fill)
         for n in 1..13 {

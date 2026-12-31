@@ -1,0 +1,225 @@
+/// What VoiceOver is told, from made-up events only. No test here posts an announcement.
+namespace desktop
+
+priv fn heard(s: Inbox, mut said: Said) -> str { s.news(mut said, false) }
+
+test "each linking page is announced once, in the window's language" {
+    for pt in [false, true] {
+        let s = at_welcome(820.0, 520.0, false, pt)
+        let said = Said {}
+        assert heard(s, mut said) == ""
+        s.act(action("tour"))
+        assert heard(s, mut said) == s.tr("Conheça os exemplos.", "Meet the sample chats.") && heard(s, mut said) == ""
+        s.act(action("setupBack"))
+        assert heard(s, mut said) == "WhatsBlood."
+        s.act(action("pair"))
+        assert heard(s, mut said) == s.tr("Conecte este Mac.", "Link this Mac.")
+        // A choice on the page is not news, and neither is the same page in another language.
+        s.act(action("android"))
+        s.pt = !pt
+        assert heard(s, mut said) == ""
+        s.pt = pt
+        s.act(action("linkNew"))
+        assert heard(s, mut said) == s.tr("Preparando o código… Deixe o celular por perto.", "Preparing your code… Keep your phone nearby.")
+        link_event(mut s, "error", "busy")
+        assert heard(s, mut said).contains(s.tr("Feche-o para continuar.", "Close it to continue.")) && heard(s, mut said) == ""
+        link_event(mut s, "qr", "")
+        assert heard(s, mut said) == s.tr("Escaneie com o celular.", "Scan with your phone.")
+        // The code renews itself in silence.
+        link_event(mut s, "qr", "")
+        assert heard(s, mut said) == ""
+        link_event(mut s, "online", "")
+        assert heard(s, mut said) == s.tr("WhatsApp conectado.", "WhatsApp connected.") && heard(s, mut said) == ""
+    }
+}
+
+test "every failed link is announced with its reason and what to do, a second one too" {
+    for pt in [false, true] { for code in LINK_CODES {
+        let s = at_welcome(820.0, 520.0, false, pt)
+        let said = Said {}
+        s.act(action("pair"))
+        let _ = heard(s, mut said)
+        for _ in 0..2 {
+            s.begin_link("pair", "")
+            link_event(mut s, "error", code)
+            // Some fail before anyone could see the wait.
+            if code == "busy" { continue }
+            let t = s.setup_problem()
+            assert s.setup.page == .Failed && heard(s, mut said) == "${t.title}. ${t.why} ${t.fix}" && heard(s, mut said) == ""
+        }
+    } }
+}
+
+test "a refused send and an uncertain one are announced as different things, once each" {
+    for pt in [false, true] {
+        let s = live_shown(1180.0, 760.0, false, pt, false)
+        let said = Said {}
+        assert heard(s, mut said) == ""
+        let refused = s.tr("Mensagem não enviada. Seu texto continua aqui.", "Message not sent. Your text is still here.")
+        let unsure = s.tr("Não deu para confirmar se uma mensagem foi enviada. Confira no celular.", "We couldn’t confirm a message was sent. Check your phone.")
+        s.live_edit("Private words")
+        // The second refusal can come before a turn without the first.
+        for _ in 0..2 {
+            live_press_send(mut s)
+            live_answered(mut s, "error", "offline", TRAIL, s.device.seq)
+            assert s.live.selected == TRAIL && heard(s, mut said) == refused && heard(s, mut said) == ""
+        }
+        live_press_send(mut s)
+        assert heard(s, mut said) == ""
+        live_answered(mut s, "error", "uncertain", TRAIL, s.device.seq)
+        assert heard(s, mut said) == unsure
+        // Reading another chat and coming back is not news.
+        live_do(mut s, "liveOpen:$ANA")
+        assert heard(s, mut said) == ""
+        live_do(mut s, "liveOpen:$TRAIL")
+        assert heard(s, mut said) == ""
+        live_do(mut s, "liveDidnt:$TRAIL")
+        assert heard(s, mut said) == ""
+    }
+}
+
+test "leaving, and a sign-out that failed, are announced each time" {
+    for pt in [false, true] {
+        let s = live_shown(1180.0, 760.0, false, pt, false)
+        let said = Said {}
+        let _ = heard(s, mut said)
+        for _ in 0..2 {
+            live_do(mut s, "liveLogout")
+            assert heard(s, mut said) == s.tr("Remover este Mac do WhatsApp?", "Unlink this Mac from WhatsApp?") && heard(s, mut said) == ""
+            live_do(mut s, "liveGo")
+            assert heard(s, mut said) == s.tr("Removendo… Pode levar até 2 minutos.", "Unlinking… This can take up to 2 minutes.")
+            live_tell(mut s, DeviceEvent { event: "error", code: "logout_failed" })
+            assert heard(s, mut said) == s.live_stuck_words() && heard(s, mut said) == ""
+        }
+        live_do(mut s, "liveDisconnect")
+        live_do(mut s, "liveGo")
+        assert heard(s, mut said) == s.tr("Desconectando…", "Disconnecting…")
+        s.device_refused(DeviceRequest { op: "disconnect", gen: s.device.gen })
+        assert heard(s, mut said) == s.tr("Não deu para desconectar. Tente de novo ou encerre o WhatsBlood.", "Couldn’t disconnect. Try again, or quit WhatsBlood.")
+        live_do(mut s, "liveDisconnect")
+        live_do(mut s, "liveGo")
+        let _ = heard(s, mut said)
+        live_tell(mut s, DeviceEvent { event: "closed" })
+        assert heard(s, mut said) == "WhatsBlood."
+    }
+}
+
+test "losing WhatsApp and trying again are announced as they happen" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    let said = Said {}
+    let _ = heard(s, mut said)
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    assert heard(s, mut said) == "Offline." && heard(s, mut said) == ""
+    live_tell(mut s, DeviceEvent { event: "error", code: "failed" })
+    assert heard(s, mut said) == "Disconnected."
+    live_do(mut s, "liveReconnect")
+    assert heard(s, mut said) == "Reconnecting…"
+    live_tell(mut s, DeviceEvent { event: "error", code: "outdated" })
+    assert heard(s, mut said) == "Update WhatsBlood. WhatsApp no longer accepts this version. Install the latest one to connect."
+    s.device_lost()
+    assert heard(s, mut said).contains("Quit and reopen WhatsBlood") && heard(s, mut said) == ""
+    // Back on its own.
+    let t = live_shown(1180.0, 760.0, false, false, true)
+    let seen = Said {}
+    let _ = heard(t, mut seen)
+    live_tell(mut t, DeviceEvent { event: "error", code: "busy" })
+    assert heard(t, mut seen) == "Session in use. Another program has it open. Close it, then reconnect."
+    live_tell(mut t, DeviceEvent { event: "online" })
+    assert heard(t, mut seen) == "WhatsApp connected." && heard(t, mut seen) == ""
+}
+
+test "settings that could not be saved are announced on a setup page" {
+    let s = at_welcome(820.0, 520.0, false, false)
+    let said = Said {}
+    let _ = heard(s, mut said)
+    s.setup.unsaved = true
+    assert heard(s, mut said) == "Settings couldn’t be saved." && heard(s, mut said) == ""
+}
+
+test "a snapshot or probe never speaks, and a window in the background waits and says only the latest" {
+    let s = at_welcome(820.0, 520.0, false, false)
+    let hidden = Said {}
+    let said = Said {}
+    let _ = heard(s, mut said)
+    s.active = false
+    for step in ["pair", "linkNew"] {
+        s.act(action(step))
+        assert heard(s, mut said) == "" && s.news(mut hidden, true) == ""
+    }
+    link_event(mut s, "error", "expired")
+    assert heard(s, mut said) == ""
+    s.active = true
+    assert s.news(mut hidden, true) == "" && !hidden.begun
+    assert heard(s, mut said) == "The code expired. It wasn’t scanned in time. Open WhatsApp on your phone, then get a new one."
+    // The sample inbox is no linking page.
+    s.act(action("samples"))
+    assert s.setup.page == .Sample && heard(s, mut said) == ""
+}
+
+test "no announcement carries a name, a number, a message, a folder or the code" {
+    for pt in [false, true] {
+        let all = ""
+        let s = at_welcome(820.0, 520.0, false, pt)
+        let said = Said {}
+        let _ = heard(s, mut said)
+        s.act(action("pair"))
+        s.begin_link("existing", "/Users/someone/secret-folder")
+        all.push(heard(s, mut said))
+        link_event(mut s, "error", "invalid")
+        all.push(heard(s, mut said))
+        s.begin_link("pair", "")
+        link_event(mut s, "qr", "")
+        all.push(heard(s, mut said))
+        live_tell(mut s, DeviceEvent { event: "online", account: "4321" })
+        s.preview_live(false)
+        s.device.account = "4321"
+        all.push(heard(s, mut said))
+        s.live_edit("Private words")
+        live_press_send(mut s)
+        live_answered(mut s, "error", "offline", TRAIL, s.device.seq)
+        all.push(heard(s, mut said))
+        live_press_send(mut s)
+        live_do(mut s, "liveOpen:$ANA")
+        s.live_edit("Private words")
+        live_do(mut s, "liveDisconnect")
+        all.push(heard(s, mut said))
+        live_do(mut s, "liveGo")
+        all.push(heard(s, mut said))
+        s.device_refused(DeviceRequest { op: "disconnect", gen: s.device.gen })
+        s.device_lost()
+        all.push(heard(s, mut said))
+        assert all.contains(s.tr("Confira no celular.", "Check your phone.")) && all.contains(s.live_stuck_words()) && all.contains(s.tr("Desconectar o WhatsBlood?", "Disconnect WhatsBlood?"))
+        for x in s.live.chats {
+            assert !all.contains(x.id)
+            for word in std.text.split(x.title, " ") { if word.len() > 3 { assert !all.contains(word) } }
+        }
+        for secret in ["Private", "4321", "secret", "/Users", MADE_UP_CODE, "…43"] { assert !all.contains(secret) }
+    }
+}
+
+test "an account removed on the phone is announced with what went with it, as its page says it" {
+    for pt in [false, true] { for drafts in [false, true] { for unsure in [false, true] {
+        let s = live_shown(1180.0, 760.0, false, pt, false)
+        let said = Said {}
+        let _ = heard(s, mut said)
+        if unsure {
+            s.live_edit("Private words")
+            live_press_send(mut s)
+            live_answered(mut s, "error", "uncertain", TRAIL, s.device.seq)
+            let _ = heard(s, mut said)
+        }
+        if drafts { live_do(mut s, "liveOpen:$ANA"); s.live_edit("Private draft") }
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let lost = state_removed(mut s, mut w)
+        let all = heard(s, mut said)
+        let (gone, check) = (s.tr("Os rascunhos não enviados foram apagados.", "Unsent drafts were cleared."), s.tr("Confira no celular as respostas sem confirmação.", "Check your phone for replies that weren’t confirmed."))
+        assert lost == "${if drafts { gone } else { "" }}${if unsure { check } else { "" }}"
+        let t = s.setup_problem()
+        assert all == "${t.title}. ${t.why}${if drafts { " $gone" } else { "" }}${if unsure { " $check" } else { "" }} ${t.fix}" && heard(s, mut said) == ""
+        for secret in ["Private", "Ana", "Trilha", "4321", "0142"] { assert !all.contains(secret) }
+        // The next try starts without them.
+        s.begin_link("pair", "")
+        link_event(mut s, "error", "expired")
+        assert !heard(s, mut said).contains(gone) && !s.device.lost_drafts && !s.device.lost_sends
+    } } }
+}

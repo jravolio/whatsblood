@@ -9,9 +9,9 @@ Package {
     ffi: Ffi {
         symbols: ["wblood_ui_*", "blood_mac_register_material"]
         macos: Link {
-            c_sources: ["native.m", "paper.c", "clips.m", "settings_io.c", "storage.m"]
+            c_sources: ["native.m", "link.m", "connector_io.c", "paper.c", "clips.m", "settings_io.c", "storage.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "LocalAuthentication", "AVFoundation", "AVKit", "PDFKit", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers"]
+            frameworks: ["AppKit", "CoreImage", "LocalAuthentication", "AVFoundation", "AVKit", "PDFKit", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers"]
         }
     }
 }

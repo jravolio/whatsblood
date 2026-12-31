@@ -1,8 +1,31 @@
+/// Made-up linking events only. No test here has an account, a code, a folder or a worker.
 namespace desktop
 
-priv const STEPS: str = "steps"
+/// Every reason that can end on the failure page.
+priv const LINK_CODES: [str; 9] = ["unavailable", "invalid", "busy", "expired", "revoked", "offline", "failed", "passkey", "phone_unsupported"]
 
-priv fn steps_id() -> ui.Id { ui.key("root").child("setup").child(STEPS) }
+/// A setup window on its first page, with nothing sent yet.
+priv fn at_welcome(w:f32, h:f32, dark:bool, pt:bool) -> Inbox {
+    let s = Inbox.new(look_of(1, dark))
+    s.w = w
+    s.h = h
+    s.pt = pt
+    s.setup.reduced = true
+    s.launch(Options {})
+    s
+}
+
+/// Stands in for what a worker sends to be drawn. Nothing could link with it.
+priv const MADE_UP_CODE: str = "MADE-UP-NOT-A-CODE"
+
+/// The answer a worker would give to the request on screen.
+priv fn link_event(mut s:Inbox, event:str, code:str) {
+    s.device_event(DeviceEvent { gen:s.device.gen, event:event.clone(), code:code.clone(), managed:true,
+        qr:if event == "qr" { MADE_UP_CODE } else { "" } })
+}
+
+priv fn setup_steps() -> ui.Id { ui.key("root").child("setup").child("steps") }
+priv fn setup_body() -> ui.Id { setup_steps().child("body") }
 
 /// The one control the Mac is told to call `name`, or no control. It reads the records that cross
 /// to the native accessibility tree.
@@ -26,15 +49,32 @@ priv fn named(w: ui.Scene<Msg>, name: str) -> ui.Id {
 
 priv fn has_button(w: ui.Scene<Msg>, name: str) -> bool { w.a11y.node(named(w,name)) is .Some(n) && n.role == .Button }
 
-/// A first launch in the smallest window, with nothing still moving.
-priv fn first_run(pt: bool) -> Inbox {
+/// How many requests for `op` wait for the worker. A new try or a cancel replaces what was waiting.
+priv fn link_asks(s:Inbox, op:str) -> u64 {
+    let n:u64 = 0
+    for r in s.device.out { if r.op == op { n += 1 } }
+    n
+}
+
+/// Every request that would reach WhatsApp or open a folder.
+priv fn links(s:Inbox) -> u64 { link_asks(s,"pair") + link_asks(s,"existing") + link_asks(s,"resume") }
+
+test "an upgrade offers setup without opening a sample or contacting WhatsApp" {
     let s = Inbox.new(look_of(1, false))
-    s.w = 820.0
-    s.h = 520.0
-    s.pt = pt
-    s.setup.reduced = true
+    s.prefs = decode_preferences(std.bytes.of_str("{\"name\":\"Lu\"}")) ?? Preferences {}
     s.launch(Options {})
-    move s
+    assert s.setup.page == .Welcome && s.prefs.name == "Lu"
+    s.act(.Send)
+    s.act(.Open(1))
+    s.act(.FindAnywhere)
+    s.act(.Escape)
+    assert s.open == 0 && !s.find.open && s.jobs.is_empty() && s.acts.is_empty()
+    s.act(action("pair"))
+    assert s.setup.page == .Phone && s.prefs.launch == ""
+    s.act(action("android"))
+    assert s.setup.android
+    s.act(.Escape)
+    assert s.setup.page == .Welcome && s.jobs.is_empty() && s.acts.is_empty() && links(s) == 0
 }
 
 test "an upgrade from 0.4.0 offers setup once, keeps its settings and leaves the archive alone" {
@@ -43,11 +83,6 @@ test "an upgrade from 0.4.0 offers setup once, keeps its settings and leaves the
     s.launch(Options {})
     assert s.setup.page == .Welcome && s.setup.landscape == 1
     assert s.prefs.name == "Lu" && s.prefs.theme == "dark" && !s.prefs.read
-    s.act(.Send)
-    s.act(.Open(1))
-    s.act(.FindAnywhere)
-    s.act(.Escape)
-    assert s.open == 0 && !s.find.open && s.jobs.is_empty() && s.acts.is_empty()
     s.act(action("samples"))
     assert s.setup.page == .Sample && s.prefs.launch == "sample" && !s.jobs.is_empty()
     let next = Inbox.new(look_of(1, false))
@@ -56,15 +91,16 @@ test "an upgrade from 0.4.0 offers setup once, keeps its settings and leaves the
     assert next.setup.page == .Sample && !next.jobs.is_empty() && next.prefs.name == "Lu"
 }
 
-test "the tour leads to the sample inbox or back, and only opening the inbox is remembered" {
-    let s = first_run(false)
+test "the tour leads to the sample inbox or back, links nothing, and only opening the inbox is remembered" {
+    let s = at_welcome(820.0,520.0,false,false)
     s.act(action("setupBack"))
     assert s.setup.page == .Welcome
     s.act(action("tour"))
     assert s.setup.page == .Tour && s.prefs.launch == "" && s.jobs.is_empty() && s.acts.is_empty()
-    // The scenes are only on the welcome.
+    // The scenes are only on the welcome, and linking starts behind the page that states its risk.
     s.act(.Menu { name: "landscape", chat: 0, id: 4 })
-    assert s.setup.landscape == 1
+    for name in ["pair", "linkNew", "linkResume", "linkExisting", "retryLink"] { s.act(action(name)) }
+    assert s.setup.landscape == 1 && s.setup.page == .Tour && links(s) == 0 && s.acts.is_empty()
     s.act(.Escape)
     assert s.setup.page == .Welcome && s.prefs.launch == ""
     s.act(action("tour"))
@@ -83,14 +119,9 @@ test "snapshots, probes, secondary chats and returning people go straight to the
     known.prefs.launch = "sample"
     known.launch(Options {})
     assert known.setup.page == .Sample && !known.jobs.is_empty()
-    // A start page this version does not have shows the welcome.
-    let other = Inbox.new(look_of(1, false))
-    other.prefs.launch = "web"
-    other.launch(Options {})
-    assert other.setup.page == .Welcome && other.jobs.is_empty()
 }
 
-test "the tour opens again from settings and the profile menu without losing a draft or restarting the archive" {
+test "setup opens again from settings and the profile menu without losing a draft or restarting the archive" {
     for path in [["settings", "account"], ["nav", ""]] {
         let s = at_home()
         s.prefs.launch = "sample"
@@ -115,7 +146,7 @@ test "a scene is saved when it is chosen and leaves other windows' settings alon
     latest.update_field("landscape", s.prefs)
     let next = decode_preferences(std.bytes.of_str(std.json.encode(latest))) ?? Preferences {}
     assert next.landscape == 3 && next.launch == "sample" && !next.read && next.theme == "light" && next.name == "Lucia"
-    // Closed before opening the inbox, it starts here again in the same scene.
+    // Closed before opening an inbox, it starts here again in the same scene.
     let fresh = Inbox.new(look_of(1, false))
     fresh.prefs = Preferences { landscape:3 }
     fresh.launch(Options {})
@@ -126,19 +157,108 @@ test "a scene is saved when it is chosen and leaves other windows' settings alon
     assert odd.setup.landscape == LANDSCAPES
 }
 
-test "setup defaults to Lagoon and keeps language and appearance separate from startup" {
+test "linking starts only from its own button, and a first link leaves the welcome as the start page" {
+    let s = Inbox.new(look_of(1, true))
+    s.launch(Options {})
+    s.act(action("linkNew"))
+    assert s.setup.page == .Welcome && links(s) == 0
+    s.act(action("pair"))
+    assert s.setup.page == .Phone && links(s) == 0
+    s.act(action("linkNew"))
+    assert s.setup.page == .Loading && links(s) == 1 && link_asks(s,"pair") == 1
+    link_event(mut s,"error","offline")
+    assert s.setup.page == .Failed && s.device.code == "offline" && !s.device.online
+    s.act(action("retryLink"))
+    assert s.setup.page == .Loading && link_asks(s,"pair") == 1
+    link_event(mut s,"qr","")
+    assert s.setup.page == .QR && !s.device.online
+    link_event(mut s,"online","")
+    assert s.setup.page == .Live && s.device.online
+    assert s.prefs.launch == "" && s.jobs.is_empty()
+}
+
+test "a saved web start from an older version leads to the welcome and contacts nobody" {
+    for o in [Options {}, Options { snapshot:"out.png" }, Options { probe:"qa.json" }, Options { open_chat:7 }] {
+        let s = Inbox.new(look_of(1, false))
+        s.prefs.launch = "web"
+        s.launch(o)
+        if o.offscreen() || o.open_chat != 0 {
+            assert s.setup.page == .Sample && !s.jobs.is_empty()
+        } else {
+            assert s.setup.page == .Welcome && s.jobs.is_empty()
+        }
+        assert links(s) == 0
+    }
+}
+
+test "returning to setup from sample settings keeps a draft and never restarts the archive" {
+    let s = at_home()
+    s.prefs.launch = "sample"
+    s.set_draft(1, "See you tonight")
+    s.act(action("settings"))
+    s.act(action("account"))
+    s.act(action("setup"))
+    assert s.setup.page == .Welcome && !s.menu.up()
+    s.act(action("pair"))
+    s.act(action("linkNew"))
+    let gen = s.device.gen
+    s.act(.Escape)
+    assert s.setup.page == .Phone
+    // The worker answered just before it heard about the cancel.
+    for event in ["qr", "online", "error"] {
+        s.device_event(DeviceEvent { gen, event:event.clone(), code:"failed", managed:true })
+        assert s.setup.page == .Phone && !s.device.online
+    }
+    assert s.prefs.launch == "sample"
+    s.act(action("samples"))
+    assert s.open == 0 && s.chats.is_empty() && asked(s, "resume") == 0 && asked(s, "directory") == 1
+    answer(mut s, .Chats, listing(false, 5))
+    assert s.open == 1 && s.draft(1) == "See you tonight"
+}
+
+test "a late answer to an earlier try can't move the page of the current one" {
+    let s = at_welcome(820.0,520.0,false,false)
+    s.act(action("pair"))
+    s.act(action("linkNew"))
+    let old = s.device.gen
+    link_event(mut s,"error","expired")
+    s.act(action("retryLink"))
+    assert s.setup.page == .Loading && s.device.gen != old
+    for event in ["qr", "online", "error"] {
+        s.device_event(DeviceEvent { gen:old, event:event.clone(), code:"revoked", managed:true })
+        assert s.setup.page == .Loading && !s.device.online && s.device.code != "revoked"
+    }
+    link_event(mut s,"qr","")
+    assert s.setup.page == .QR
+}
+
+test "cancelling a code or a wait stops the request and a new try starts over" {
+    for scanning in [false, true] {
+        let s = at_welcome(820.0,520.0,false,false)
+        s.act(action("pair"))
+        s.act(action("linkNew"))
+        if scanning { link_event(mut s,"qr","") }
+        let gen = s.device.gen
+        s.act(action("setupBack"))
+        assert s.setup.page == .Phone && link_asks(s,"cancel") == 1 && !s.device.online
+        s.act(action("linkNew"))
+        assert s.setup.page == .Loading && link_asks(s,"pair") == 1 && s.device.gen > gen
+    }
+}
+
+test "the saved start page and scene merge without changing other windows' settings" {
+    let p = Preferences { name:"Lucia", theme:"light", read:false }
     let s = Inbox.new(look_of(1, false))
     s.launch(Options {})
-    assert s.setup.landscape == 1 && s.setup.moving(0) && !s.setup.moving(880)
-    s.act(action("languagePt"))
-    s.act(action("themeDark"))
-    assert s.prefs.language == "pt" && s.prefs.theme == "dark"
-    assert s.acts.len() == 2 && s.prefs.launch == "" && s.jobs.is_empty()
-    s.ms = 650
-    s.act(action("tour"))
-    assert s.setup.moving(650) && !s.setup.moving(890)
-    s.setup.reduced = true
-    assert !s.setup.moving(650)
+    s.act(.Menu { name:"landscape", chat:0, id:3 })
+    s.act(action("samples"))
+    for a in s.acts { if a is .Preferences(field) { p.update_field(field, s.prefs) } }
+    let next = decode_preferences(std.bytes.of_str(std.json.encode(p))) ?? Preferences {}
+    assert next.launch == "sample" && next.landscape == 3 && !next.read && next.theme == "light" && next.name == "Lucia"
+    let fresh = Inbox.new(look_of(1, false))
+    fresh.prefs = next
+    fresh.launch(Options {})
+    assert fresh.setup.page == .Sample && !fresh.jobs.is_empty()
 }
 
 priv fn setup_click(mut s:Inbox, mut w:ui.Scene<Msg>, id:ui.Id) {
@@ -150,12 +270,16 @@ priv fn setup_click(mut s:Inbox, mut w:ui.Scene<Msg>, id:ui.Id) {
     w.input(mut s,.Up { x,y })
 }
 
-test "setup takes the pointer, a focused Return and Escape without leaking into the composer" {
-    let s = first_run(true)
+priv fn setup_return(mut s:Inbox, mut w:ui.Scene<Msg>, id:ui.Id) {
+    w.input(mut s,.Focus { id })
+    w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+}
+
+test "setup routes pointer, focused Return and Escape without leaking into the composer" {
+    let s = at_welcome(820.0,520.0,false,true)
     let w = ui.Scene.new<Msg>(s.w,s.h)
     let sh = ui.FakeShell {}
-    let steps = steps_id()
-    let body = steps.child("body")
+    let (steps,body) = (setup_steps(),setup_body())
     let _ = w.step(s,mut sh,ui.OutlineText {})
     assert w.surface(COMPOSER_SLOT) is .None
     setup_click(mut s,mut w,named(w,"Serra"))
@@ -163,88 +287,542 @@ test "setup takes the pointer, a focused Return and Escape without leaking into 
     let _ = w.step(s,mut sh,ui.OutlineText {})
     let .Some(color) = w.a11y.node(named(w,"Serra")) else { assert false; return }
     assert color.role == .Switch && (color.flags & ui.CHECKED) != 0
-    w.input(mut s,.Focus { id:named(w,"Blood") })
-    w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+    // The welcome's own Return would go to linking instead.
+    setup_return(mut s,mut w,named(w,"Blood"))
     assert s.setup.landscape == 5 && s.setup.page == .Welcome
     let _ = w.step(s,mut sh,ui.OutlineText {})
-    setup_click(mut s,mut w,body.child("tour"))
+    setup_click(mut s,mut w,body.child("others").child("tour"))
     assert s.setup.page == .Tour
     let _ = w.step(s,mut sh,ui.OutlineText {})
     assert w.surface(COMPOSER_SLOT) is .None
     setup_click(mut s,mut w,steps.child("bar").child("setupBack"))
     assert s.setup.page == .Welcome
     let _ = w.step(s,mut sh,ui.OutlineText {})
-    setup_click(mut s,mut w,body.child("tour"))
+    setup_return(mut s,mut w,body.child("others").child("tour"))
     let _ = w.step(s,mut sh,ui.OutlineText {})
     w.input(mut s,.Key { key:.Escape, mods:ui.Mods {} })
-    assert s.setup.page == .Welcome && s.jobs.is_empty()
+    assert s.setup.page == .Welcome && s.jobs.is_empty() && links(s) == 0
     let _ = w.step(s,mut sh,ui.OutlineText {})
-    setup_click(mut s,mut w,body.child("tour"))
+    setup_click(mut s,mut w,body.child("pair"))
+    assert s.setup.page == .Phone
     let _ = w.step(s,mut sh,ui.OutlineText {})
-    w.input(mut s,.Focus { id:body.child("samples") })
-    w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+    setup_return(mut s,mut w,body.child("device").child("android"))
+    assert s.setup.android && s.setup.page == .Phone
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    let .Some(phone) = w.a11y.node(body.child("device").child("android")) else { assert false; return }
+    assert phone.role == .Switch && (phone.flags & ui.CHECKED) != 0
+    assert links(s) == 0
+    setup_click(mut s,mut w,body.child("linkNew"))
+    assert s.setup.page == .Loading && link_asks(s,"pair") == 1
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    setup_click(mut s,mut w,body.child("setupBack"))
+    assert s.setup.page == .Phone
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    setup_return(mut s,mut w,body.child("linkNew"))
+    link_event(mut s,"qr","")
+    w.invalidate()
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    assert s.setup.page == .QR && w.surface(COMPOSER_SLOT) is .None
+    w.input(mut s,.Key { key:.Escape, mods:ui.Mods {} })
+    assert s.setup.page == .Phone
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    setup_return(mut s,mut w,body.child("linkNew"))
+    link_event(mut s,"qr","")
+    w.invalidate()
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    setup_click(mut s,mut w,body.child("scan").child("guide").child("setupBack"))
+    assert s.setup.page == .Phone && link_asks(s,"cancel") == 1 && links(s) == 0
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    setup_click(mut s,mut w,steps.child("bar").child("setupBack"))
+    assert s.setup.page == .Welcome && s.jobs.is_empty() && s.prefs.launch.is_empty()
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    setup_click(mut s,mut w,body.child("others").child("samples"))
     assert !s.jobs.is_empty() && s.setup.page == .Sample
 }
 
-test "holding Return on the welcome stops at the tour" {
-    for focused in [false, true] {
-        let s = first_run(false)
-        let w = ui.Scene.new<Msg>(s.w,s.h)
-        let sh = ui.FakeShell {}
+test "setup defaults to Lagoon and keeps language and appearance separate from startup" {
+    let s = Inbox.new(look_of(1, false))
+    s.launch(Options {})
+    assert s.setup.landscape == 1 && s.setup.moving(0) && !s.setup.moving(880)
+    s.act(action("languagePt"))
+    s.act(action("themeDark"))
+    assert s.prefs.language == "pt" && s.prefs.theme == "dark"
+    assert s.acts.len() == 2 && s.prefs.launch == "" && s.jobs.is_empty()
+    s.ms = 650
+    s.act(action("pair"))
+    assert s.setup.moving(650) && !s.setup.moving(890)
+    s.setup.reduced = true
+    s.act(action("linkNew"))
+    assert !s.setup.moving(650) && s.setup.page == .Loading
+    link_event(mut s,"qr","")
+    assert !s.setup.moving(650) && s.setup.page == .QR
+    s.act(.Escape)
+    assert s.setup.page == .Phone && s.prefs.launch == ""
+}
+
+test "profile menu starts setup and an unknown launch choice opens the welcome" {
+    let s = at_home()
+    s.act(action("nav"))
+    s.act(action("setup"))
+    assert s.setup.page == .Welcome && !s.menu.up() && s.jobs.is_empty()
+    s.act(action("samples"))
+    assert s.setup.page == .Sample && asked(s, "resume") == 0
+    answer(mut s, .Chats, listing(false, 5))
+    assert s.open == 1
+    let later = Inbox.new(look_of(1, false))
+    later.prefs.launch = "unknown"
+    later.launch(Options {})
+    assert later.setup.page == .Welcome && later.jobs.is_empty() && links(later) == 0
+}
+
+test "holding Return never links by itself, and one press on a button links once" {
+    let s = at_welcome(820.0,520.0,false,false)
+    let w = ui.Scene.new<Msg>(s.w,s.h)
+    let sh = ui.FakeShell {}
+    let body = setup_body()
+    for last in [false, true] {
+        s.device.last = last
+        w.invalidate()
+        for _ in 0..6 {
+            let _ = w.step(s,mut sh,ui.OutlineText {})
+            w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+        }
+        assert s.setup.page == .Phone && s.acts.is_empty() && s.jobs.is_empty() && links(s) == 0
+        // The same when the welcome button had the keyboard.
+        s.act(.Escape)
+        w.invalidate()
         let _ = w.step(s,mut sh,ui.OutlineText {})
-        if focused { w.input(mut s,.Focus { id:steps_id().child("body").child("tour") }) }
+        w.input(mut s,.Focus { id:body.child("pair") })
         for _ in 0..6 {
             w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
             let _ = w.step(s,mut sh,ui.OutlineText {})
         }
-        assert s.setup.page == .Tour && s.acts.is_empty() && s.jobs.is_empty()
+        assert s.setup.page == .Phone && s.acts.is_empty() && links(s) == 0
+        s.act(.Escape)
+    }
+    s.device.last = false
+    s.act(action("pair"))
+    w.invalidate()
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    w.input(mut s,.Focus { id:body.child("linkNew") })
+    // Still held through the wait, a failure and the retry it leads to.
+    for _ in 0..4 {
+        w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+    }
+    assert s.setup.page == .Loading && links(s) == 1
+    link_event(mut s,"error","failed")
+    let failed = s.device.gen
+    for _ in 0..4 {
+        w.invalidate()
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+    }
+    assert s.setup.page == .Failed && s.device.gen == failed && links(s) == 0
+    w.input(mut s,.Focus { id:body.child("retryLink") })
+    w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+    assert s.setup.page == .Loading && links(s) == 1
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    link_event(mut s,"error","failed")
+    failed = s.device.gen
+    for _ in 0..4 {
+        w.invalidate()
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        w.input(mut s,.Key { key:.Enter, mods:ui.Mods {} })
+    }
+    assert s.setup.page == .Failed && s.device.gen == failed && links(s) == 0
+}
+
+test "linking takes the samples off the start page and keeps the chosen scene" {
+    let s = at_home()
+    s.prefs.launch = "sample"
+    s.act(action("setup"))
+    s.act(.Menu { name:"landscape", chat:0, id:3 })
+    s.act(action("pair"))
+    s.act(action("linkNew"))
+    link_event(mut s,"qr","")
+    link_event(mut s,"online","")
+    assert s.setup.page == .Live && s.prefs.launch == "" && s.setup.landscape == 3
+    // The account's own inbox takes over, with nothing of setup left behind it.
+    s.w = 820.0
+    s.h = 520.0
+    let w = ui.Scene.new<Msg>(s.w,s.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    // No chat is open yet, so there is a list and nowhere to write.
+    assert w.rect_of(setup_steps()) is .None && whole(s,w,ui.key("root").child("cols").child("list"))
+    assert w.surface(COMPOSER_SLOT) is .None
+    // Another window changed the start page in the meantime. Saving the scene leaves that alone.
+    s.prefs.landscape = 3
+    let latest = Preferences { launch:"", name:"Lucia" }
+    latest.update_field("landscape", s.prefs)
+    assert latest.launch == "" && latest.landscape == 3 && latest.name == "Lucia"
+}
+
+test "the last account is offered only when there is one, and reopens only when asked" {
+    let body = setup_body()
+    for last in [false, true] {
+        let s = at_welcome(820.0,520.0,false,true)
+        s.device.last = last
+        s.act(action("pair"))
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert links(s) == 0
+        assert w.rect_of(body.child("others").child("linkExisting")) is .Some(_)
+        if !last {
+            assert w.rect_of(body.child("linkResume")) is .None && w.rect_of(body.child("linkNew")) is .Some(_)
+            continue
+        }
+        // One filled button. The new code moves to the quiet row.
+        assert w.rect_of(body.child("linkNew")) is .None && w.rect_of(body.child("others").child("linkNew")) is .Some(_)
+        setup_click(mut s,mut w,body.child("linkResume"))
+        assert s.setup.page == .Loading && link_asks(s,"resume") == 1 && links(s) == 1
     }
 }
 
-test "both pages fit the smallest window in both languages, with a problem to report too" {
-    for pt in [false, true] {
-        for unsaved in [false, true] {
-            let s = first_run(pt)
-            s.setup.unsaved = unsaved
-            let w = ui.Scene.new<Msg>(s.w,s.h)
-            let sh = ui.FakeShell {}
-            let body = steps_id().child("body")
-            let _ = w.step(s,mut sh,ui.OutlineText {})
-            assert w.rect_of(steps_id().child("error")).is_none() != unsaved
-            for name in ["tour", "samples"] {
-                let .Some(button) = w.rect_of(body.child(name)) else { assert false; return }
-                let .Some(label) = w.rect_of(body.child(name).child("label")) else { assert false; return }
-                assert label.x >= button.x && label.x+label.w <= button.x+button.w && label.h <= 22.0
-            }
-            let .Some(second) = w.rect_of(body.child("samples")) else { assert false; return }
-            let .Some(scenes) = w.rect_of(steps_id().child("scenes")) else { assert false; return }
-            assert second.y+second.h <= scenes.y && scenes.y+scenes.h <= s.h
-            s.act(action("tour"))
-            w.invalidate()
-            let _ = w.step(s,mut sh,ui.OutlineText {})
-            let .Some(bar) = w.rect_of(steps_id().child("bar")) else { assert false; return }
-            let .Some(title) = w.rect_of(body.child("title")) else { assert false; return }
-            let .Some(button) = w.rect_of(body.child("samples")) else { assert false; return }
-            let .Some(label) = w.rect_of(body.child("samples").child("label")) else { assert false; return }
-            assert title.y >= bar.y+bar.h && button.y+button.h <= s.h
-            assert label.x >= button.x+16.0 && label.x+label.w <= button.x+button.w-16.0 && label.h <= 22.0
-            let last = title.y+title.h
-            for name in ["group", "search", "reply"] {
-                let .Some(row) = w.rect_of(body.child("rows").child(name)) else { assert false; return }
-                assert row.y >= last && row.h < 60.0
-                last = row.y+row.h
-            }
-            assert last < button.y
-        }
+test "a folder is asked for before anything opens, and a wrong one leads to another folder" {
+    let s = at_welcome(820.0,520.0,false,false)
+    s.act(action("pair"))
+    let w = ui.Scene.new<Msg>(s.w,s.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    setup_click(mut s,mut w,setup_body().child("others").child("linkExisting"))
+    // Only the folder panel is asked for. Cancelling it leaves everything as it was.
+    assert s.setup.page == .Phone && links(s) == 0
+    s.begin_link("existing","/tmp/made-up")
+    assert s.setup.page == .Loading && link_asks(s,"existing") == 1 && link_asks(s,"pair") == 0
+    link_event(mut s,"error","invalid")
+    assert s.setup.page == .Failed && s.setup_problem().key == "linkExisting"
+    w.invalidate()
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    assert w.rect_of(setup_body().child("retryLink")) is .None
+    setup_click(mut s,mut w,setup_body().child("linkExisting"))
+    assert links(s) == 0 && !s.device.online
+}
+
+test "a lost or refused session never turns into a new link by itself" {
+    for code in ["revoked", "invalid"] {
+        let s = at_welcome(820.0,520.0,false,false)
+        s.device.last = true
+        s.act(action("pair"))
+        s.act(action("linkResume"))
+        assert link_asks(s,"resume") == 1
+        link_event(mut s,"error",code)
+        assert s.setup.page == .Failed && s.setup_problem().key == "setupBack" && links(s) == 0
+        s.act(action("setupBack"))
+        assert s.setup.page == .Phone && links(s) == 0
     }
+}
+
+test "without a worker the failure page says to reopen the app and offers the samples, not a retry" {
+    for pt in [false, true] {
+        let s = at_welcome(820.0,520.0,false,pt)
+        s.act(action("pair"))
+        s.act(action("linkNew"))
+        s.device_lost()
+        assert s.setup.page == .Failed && s.device.code == "unavailable" && s.setup_problem().key == "samples"
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert w.rect_of(setup_body().child("retryLink")) is .None && pressable(s,w,setup_body().child("samples"))
+        assert whole(s,w,setup_body().child("why")) && whole(s,w,setup_body().child("fix"))
+    }
+}
+
+test "a version WhatsApp no longer accepts is told to update, not to try again" {
+    for op in ["pair", "existing", "resume"] { for pt in [false, true] { for size in [(820.0f32,520.0f32), (1180.0f32,760.0f32)] {
+        let s = at_welcome(size.0,size.1,false,pt)
+        s.act(action("pair"))
+        s.begin_link(op,if op == "existing" { "/tmp/made-up" } else { "" })
+        link_event(mut s,"error","outdated")
+        let t = s.setup_problem()
+        assert s.setup.page == .Failed && t.key == "samples" && find_word(t.title,if pt { "Atualize" } else { "Update" }) is .Some(_)
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert w.rect_of(setup_body().child("retryLink")) is .None && pressable(s,w,setup_body().child("samples"))
+        assert whole(s,w,setup_body().child("title")) && whole(s,w,setup_body().child("why")) && whole(s,w,setup_body().child("fix"))
+        assert pressable(s,w,setup_steps().child("bar").child("setupBack"))
+    } } }
+}
+
+test "a pairing the phone can't finish leads back to the choices and never offers another code" {
+    for code in ["passkey", "phone_unsupported"] { for pt in [false, true] { for size in [(820.0f32,520.0f32), (1180.0f32,760.0f32)] {
+        let s = at_welcome(size.0,size.1,false,pt)
+        s.act(action("pair"))
+        s.act(action("linkNew"))
+        link_event(mut s,"qr","")
+        link_event(mut s,"error",code)
+        assert s.setup.page == .Failed && s.device.code == code && s.setup_problem().key == "setupBack"
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert w.rect_of(setup_body().child("retryLink")) is .None && pressable(s,w,setup_body().child("samples"))
+        assert whole(s,w,setup_body().child("title")) && whole(s,w,setup_body().child("why")) && whole(s,w,setup_body().child("fix"))
+        let asked = link_asks(s,"pair")
+        setup_click(mut s,mut w,setup_body().child("setupBack"))
+        assert s.setup.page == .Phone && s.device.code.is_empty() && link_asks(s,"pair") == asked
+    } } }
+}
+
+/// Whether `id` was drawn whole inside the window.
+priv fn whole(s:Inbox, w:ui.Scene<Msg>, id:ui.Id) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    r.w > 0.0 && r.h > 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.x+r.w <= s.w && r.y+r.h <= s.h
+}
+
+/// Whether `b` starts at or under the end of `a`.
+priv fn below(w:ui.Scene<Msg>, a:ui.Id, b:ui.Id) -> bool {
+    let .Some(p) = w.rect_of(a) else { return false }
+    let .Some(q) = w.rect_of(b) else { return false }
+    p.y+p.h <= q.y
+}
+
+/// A button with its whole label inside it.
+priv fn pressable(s:Inbox, w:ui.Scene<Msg>, id:ui.Id) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    let .Some(words) = w.rect_of(id.child("label")) else { return false }
+    whole(s,w,id) && r.h >= 36.0 && words.x >= r.x && words.x+words.w <= r.x+r.w && words.h <= r.h
+}
+
+test "the risk and where chats are kept come before any linking button, even in the smallest window" {
+    let body = setup_body()
+    for size in [(820.0f32,520.0f32), (820.0f32,639.0f32), (1180.0f32,760.0f32)] { for dark in [false, true] { for pt in [false, true] { for last in [false, true] { for unsaved in [false, true] {
+        let s = at_welcome(size.0,size.1,dark,pt)
+        s.device.last = last
+        s.act(action("pair"))
+        // The line under the bar that says a setting was not saved takes room too.
+        s.setup.unsaved = unsaved
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        let notice = body.child("notice")
+        for row in ["risk", "store"] { for part in ["title", "text"] { assert whole(s,w,notice.child(row).child("words").child(part)) } }
+        assert below(w,notice.child("risk"),notice.child("store"))
+        // The keys are named beside the chats, on one line inside the card.
+        let heading = notice.child("store").child("words").child("title")
+        let named = w.a11y.speak(heading)
+        for word in (if pt { ["Conversas", "chaves do dispositivo"] } else { ["chats", "device keys"] }) { assert named.contains(word) }
+        let (.Some(line), .Some(card)) = (w.rect_of(heading), w.rect_of(notice)) else { assert false; return }
+        assert line.h <= 20.0 && line.x+line.w <= card.x+card.w-16.0
+        let kept = w.a11y.speak(notice.child("store").child("words").child("text"))
+        for word in (if pt { ["exemplos", "criptografia", "Mensagens", "respostas"] } else { ["samples", "encrypted", "Disappearing", "replies"] }) { assert find_word(kept,word) is .Some(_) }
+        let first = body.child(if last { "linkResume" } else { "linkNew" })
+        let others = body.child("others")
+        assert below(w,setup_steps().child("bar"),body.child("title")) && below(w,body.child("title"),notice)
+        assert below(w,notice,body.child("device")) && below(w,body.child("device"),first) && below(w,first,others)
+        assert pressable(s,w,first) && pressable(s,w,others.child("linkExisting"))
+        if last { assert pressable(s,w,others.child("linkNew")) }
+        assert pressable(s,w,setup_steps().child("bar").child("setupBack"))
+    } } } } }
+}
+
+test "the code is a 224 point square beside its steps, with a tile that is plainly empty until then" {
+    let scan = setup_body().child("scan")
+    for dark in [false, true] { for pt in [false, true] { for android in [false, true] {
+        let s = at_welcome(820.0,520.0,dark,pt)
+        s.act(action("pair"))
+        s.act(action(if android { "android" } else { "iphone" }))
+        s.act(action("linkNew"))
+        link_event(mut s,"qr","")
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert w.rect_of(scan.child("tile").child("code")) is .None
+        assert whole(s,w,scan.child("tile")) && whole(s,w,scan.child("tile").child("preparing"))
+        let guide = scan.child("guide")
+        for step in ["step1", "step2", "step3"] { assert whole(s,w,guide.child("list").child(step).child("words").child("text")) }
+        assert below(w,guide.child("list"),guide.child("hint")) && below(w,guide.child("hint"),guide.child("setupBack"))
+        assert pressable(s,w,guide.child("setupBack"))
+        let .Some(tile) = w.rect_of(scan.child("tile")) else { assert false; return }
+        let .Some(words) = w.rect_of(guide) else { assert false; return }
+        assert tile.w == QR_PT+32.0 && tile.h == tile.w && tile.x+tile.w < words.x
+        assert !s.device.online && s.setup.page == .QR
+    } } }
+}
+
+test "a drawn code is a labelled picture, and what it holds is never shown or spoken" {
+    let tile = setup_body().child("scan").child("tile")
+    for dark in [false, true] {
+        let s = at_welcome(820.0,520.0,dark,false)
+        s.act(action("pair"))
+        s.act(action("linkNew"))
+        link_event(mut s,"qr","")
+        s.device.qr_image = ui.ImageId { raw:1 }
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        let .Some(code) = w.rect_of(tile.child("code")) else { assert false; return }
+        assert code.w == QR_PT && code.h == QR_PT && whole(s,w,tile.child("code"))
+        assert w.rect_of(tile.child("preparing")) is .None
+        assert w.a11y.speak(tile.child("code")) == "QR code to link this Mac, image"
+        // Everything VoiceOver could read on the page.
+        let nodes: Vec<ui.engine.A11yNode> = []
+        let removed: Vec<u64> = []
+        let bytes: Vec<u8> = []
+        let _ = w.a11y.pack_full(mut nodes,mut removed,mut bytes)
+        let spoken = std.text.from_utf8(bytes) ?? "?"
+        assert spoken.len() > 60 && find_word(spoken,"MADE") is .None && find_word(spoken,"scan") is .Some(_)
+    }
+}
+
+test "every failure says what to do and always has a way back and the samples" {
+    let body = setup_body()
+    for dark in [false, true] { for pt in [false, true] { for op in ["pair", "existing", "resume"] { for code in LINK_CODES {
+        let s = at_welcome(820.0,520.0,dark,pt)
+        s.act(action("pair"))
+        s.begin_link(op,if op == "existing" { "/tmp/made-up" } else { "" })
+        s.device.code = code.clone()
+        s.setup.go(.Failed,s.ms)
+        let t = s.setup_problem()
+        // The codes are for the program. Nobody should read one.
+        for text in [t.title.clone(), t.why.clone(), t.fix.clone(), t.label.clone()] {
+            assert !text.is_empty() && std.text.find_byte_from(text,0,{ b => b == 95 }) is .None
+        }
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert whole(s,w,body.child("title")) && whole(s,w,body.child("why")) && whole(s,w,body.child("fix"))
+        assert below(w,body.child("title"),body.child("why")) && below(w,body.child("why"),body.child("fix"))
+        assert below(w,body.child("fix"),body.child(t.key)) && pressable(s,w,body.child(t.key))
+        assert pressable(s,w,body.child("setupBack")) && pressable(s,w,body.child("samples"))
+        assert pressable(s,w,setup_steps().child("bar").child("setupBack"))
+        setup_click(mut s,mut w,body.child("samples"))
+        assert s.setup.page == .Sample && s.prefs.launch == "sample"
+    } } } }
+}
+
+test "a wait can always be cancelled and draws the same still ring with Reduce Motion" {
+    for dark in [false, true] { for op in ["pair", "existing", "resume"] { for busy in [false, true] {
+        let s = at_welcome(820.0,520.0,dark,true)
+        s.act(action("pair"))
+        s.begin_link(op,if op == "existing" { "/tmp/made-up" } else { "" })
+        if busy { s.device.code = "busy" }
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert whole(s,w,setup_body().child("title")) && whole(s,w,setup_body().child("line")) && pressable(s,w,setup_body().child("setupBack"))
+        for ms in [0u64, 40, 700, 5000] { s.ms = ms; assert !s.setup.moving(ms) }
+        setup_click(mut s,mut w,setup_body().child("setupBack"))
+        assert s.setup.page == .Phone && s.jobs.is_empty()
+    } } }
+}
+
+/// The buttons, switches and radios in the tree VoiceOver gets, in reading order, with an asterisk on
+/// the chosen one. A name the package keeps out of that tree is missing here too.
+priv fn spoken_controls(w:ui.Scene<Msg>) -> str {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes,mut removed,mut bytes)
+    let out = ""
+    for n in nodes {
+        let radio = n.role == ui.engine.Role.RadioButton.raw()
+        let switch = n.role == ui.engine.Role.Switch.raw()
+        if !radio && !switch && n.role != ui.engine.Role.Button.raw() { continue }
+        if !out.is_empty() { out.push(" | ") }
+        out.push(if radio { "radio " } else if switch { "switch " } else { "button " })
+        out.push(std.text.from_utf8_lossy(bytes.view_of()[n.label_at.to_u64()..(n.label_at+n.label_len).to_u64()]))
+        if (n.flags & ui.CHECKED) != 0 { out.push("*") }
+    }
+    out
+}
+
+priv fn spoken_page(s:Inbox, mut w:ui.Scene<Msg>) -> str {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step(s,mut sh,ui.OutlineText {})
+    spoken_controls(w)
+}
+
+test "VoiceOver gets a name for every setup control and hears which scene and phone are chosen" {
+    let s = at_welcome(820.0,520.0,false,false)
+    let w = ui.Scene.new<Msg>(s.w,s.h)
+    let bar = "button Português | button Dark mode | "
+    let start = "${bar}button Connect WhatsApp | button Take a tour | button Explore sample chats | "
+    assert spoken_page(s,mut w) == "${start}switch Lagoon* | switch Dunes | switch Summit | switch Orbit | switch Blood"
+    // A swatch is one stop, with nothing unnamed inside it.
+    let scene = setup_steps().child("scenes").child("scene5")
+    let swatch = scene.child("swatch5")
+    assert named(w,"Blood") == swatch && w.a11y.node(scene.child("middle")) is .None && w.a11y.node(scene.child("middle").child("dot")) is .None
+    setup_click(mut s,mut w,swatch)
+    assert spoken_page(s,mut w) == "${start}switch Lagoon | switch Dunes | switch Summit | switch Orbit | switch Blood*"
+    s.act(action("tour"))
+    assert spoken_page(s,mut w) == "button Back | ${bar}button Explore sample chats"
+    s.act(action("setupBack"))
+    s.act(action("pair"))
+    assert spoken_page(s,mut w) == "button Back | ${bar}switch iPhone* | switch Android | button Link with a QR code | button Choose a wacli folder"
+    s.act(action("linkNew"))
+    assert spoken_page(s,mut w) == "${bar}button Cancel"
+    link_event(mut s,"qr","")
+    assert spoken_page(s,mut w) == "${bar}button Cancel"
+    link_event(mut s,"error","expired")
+    assert spoken_page(s,mut w) == "button Back | ${bar}button Get a new code | button See linking options | button Explore sample chats"
+}
+
+test "setup names follow the language in an open window" {
+    let s = at_welcome(820.0,520.0,true,false)
+    let w = ui.Scene.new<Msg>(s.w,s.h)
+    assert find_word(spoken_page(s,mut w),"Lagoon") is .Some(_)
+    s.pt = true
+    let bar = "button English | button Modo claro | "
+    let start = "${bar}button Conectar o WhatsApp | button Fazer um tour | button Explorar conversas de exemplo | "
+    assert spoken_page(s,mut w) == "${start}switch Lagoa* | switch Dunas | switch Serra | switch Órbita | switch Blood"
+    setup_click(mut s,mut w,named(w,"Órbita"))
+    assert spoken_page(s,mut w) == "${start}switch Lagoa | switch Dunas | switch Serra | switch Órbita* | switch Blood"
+    s.device.last = true
+    s.act(action("pair"))
+    s.act(action("android"))
+    assert spoken_page(s,mut w) == "button Voltar | ${bar}switch iPhone | switch Android* | button Reabrir a última conta | button Conectar com código QR | button Escolher pasta do wacli"
+    s.act(action("linkNew"))
+    assert spoken_page(s,mut w) == "${bar}button Cancelar"
+    link_event(mut s,"qr","")
+    assert spoken_page(s,mut w) == "${bar}button Cancelar"
+    link_event(mut s,"error","expired")
+    assert spoken_page(s,mut w) == "button Voltar | ${bar}button Gerar outro código | button Ver opções de conexão | button Explorar conversas de exemplo"
+}
+
+test "the welcome and the tour fit the smallest window in both languages, with a problem to report too" {
+    let body = setup_body()
+    let others = body.child("others")
+    for size in [(820.0f32,520.0f32), (820.0f32,639.0f32), (1180.0f32,760.0f32)] { for pt in [false, true] { for unsaved in [false, true] { for back in [false, true] {
+        let s = at_welcome(size.0,size.1,false,pt)
+        s.setup.unsaved = unsaved
+        s.setup.sample_started = back
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert whole(s,w,setup_steps().child("error")) == unsaved
+        // Connecting stays the one filled button, over two quiet ones side by side.
+        assert pressable(s,w,body.child("pair")) && below(w,body.child("title"),body.child("pair")) && below(w,body.child("pair"),others)
+        assert pressable(s,w,others.child("tour")) && pressable(s,w,others.child("samples"))
+        let .Some(first) = w.rect_of(others.child("tour")) else { assert false; return }
+        let .Some(second) = w.rect_of(others.child("samples")) else { assert false; return }
+        assert first.y == second.y && first.h == 36.0 && second.h == 36.0 && first.x+first.w+8.0 <= second.x
+        assert below(w,others,setup_steps().child("scenes")) && whole(s,w,setup_steps().child("scenes"))
+        s.act(action("tour"))
+        w.invalidate()
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        assert below(w,setup_steps().child("bar"),body.child("title")) && below(w,body.child("sub"),body.child("rows"))
+        let last = body.child("sub")
+        for name in ["group", "search", "reply"] {
+            let row = body.child("rows").child(name)
+            let .Some(r) = w.rect_of(row) else { assert false; return }
+            assert whole(s,w,row) && below(w,last,row) && r.h < 60.0
+            last = row
+        }
+        assert below(w,last,body.child("samples")) && pressable(s,w,body.child("samples"))
+        assert pressable(s,w,setup_steps().child("bar").child("setupBack"))
+    } } } }
 }
 
 test "changing language or appearance keeps the keyboard on the same control" {
-    let s = first_run(false)
+    let s = at_welcome(820.0,520.0,false,false)
     let w = ui.Scene.new<Msg>(s.w,s.h)
     let sh = ui.FakeShell {}
-    for page in [SetupPage.Welcome, SetupPage.Tour] {
-        if page == .Tour { s.act(action("tour")); w.invalidate() }
+    for (name, page) in [("", SetupPage.Welcome), ("tour", SetupPage.Tour), ("pair", SetupPage.Phone)] {
+        if !name.is_empty() { s.setup.go(.Welcome,s.ms); s.act(action(name)); w.invalidate() }
         let _ = w.step(s,mut sh,ui.OutlineText {})
         let language = named(w,if s.pt { "English" } else { "Português" })
         let theme = named(w,if s.pt { "Modo escuro" } else { "Dark mode" })
@@ -271,7 +849,7 @@ test "changing language or appearance keeps the keyboard on the same control" {
     }
 }
 
-test "a reopened tour offers the way back to the chats and Escape takes it" {
+test "a reopened welcome offers the way back to the chats and Escape takes it" {
     for pt in [false, true] { for click in [false, true] {
         let back = if pt { "Voltar às conversas" } else { "Back to chats" }
         let s = at_home()
@@ -293,7 +871,7 @@ test "a reopened tour offers the way back to the chats and Escape takes it" {
         w.input(mut s,.Key { key:.Escape, mods:ui.Mods {} })
         assert s.setup.page == .Welcome
         let _ = w.step(s,mut sh,ui.OutlineText {})
-        if click { setup_click(mut s,mut w,steps_id().child("body").child("samples")) }
+        if click { setup_click(mut s,mut w,setup_body().child("others").child("samples")) }
         else { w.input(mut s,.Key { key:.Escape, mods:ui.Mods {} }) }
         // The chats wait for a fresh list, and nothing is read or saved to get it.
         assert s.setup.page == .Sample && s.open == 0 && s.chats.is_empty() && s.acts.is_empty()
@@ -303,7 +881,7 @@ test "a reopened tour offers the way back to the chats and Escape takes it" {
         assert asked(s, "read") == 0 && asked(s, "manage") == 0
     } }
     // Nothing is behind a first launch, so Escape stays and the button keeps its name.
-    let first = first_run(false)
+    let first = at_welcome(820.0,520.0,false,false)
     first.act(.Escape)
     assert first.setup.page == .Welcome && first.jobs.is_empty() && first.acts.is_empty()
     let w = ui.Scene.new<Msg>(first.w,first.h)
@@ -314,18 +892,13 @@ test "a reopened tour offers the way back to the chats and Escape takes it" {
 
 test "captions stay in the calm middle of the backdrop" {
     // Past these edges the ridges and the sun of the dark scenes come too close to the text color.
-    for pt in [false, true] {
-        for wide in [820.0f32, 1180.0] {
-            for page in [SetupPage.Welcome, SetupPage.Tour] {
-                let s = first_run(pt)
-                s.w = wide
-                s.setup.page = page
-                let w = ui.Scene.new<Msg>(s.w,s.h)
-                let sh = ui.FakeShell {}
-                let _ = w.step(s,mut sh,ui.OutlineText {})
-                let .Some(r) = w.rect_of(steps_id().child("body").child("sub")) else { assert false; return }
-                assert r.w <= 340.0 && r.h <= 24.0
-            }
-        }
-    }
+    for pt in [false, true] { for wide in [820.0f32, 1180.0] { for page in [SetupPage.Welcome, SetupPage.Tour] {
+        let s = at_welcome(wide,520.0,false,pt)
+        s.setup.page = page
+        let w = ui.Scene.new<Msg>(s.w,s.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step(s,mut sh,ui.OutlineText {})
+        let .Some(r) = w.rect_of(setup_body().child("sub")) else { assert false; return }
+        assert r.w <= 340.0 && r.h <= 24.0
+    } } }
 }

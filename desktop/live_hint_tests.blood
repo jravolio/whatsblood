@@ -1,0 +1,45 @@
+namespace desktop
+
+test "an empty reply says what goes in it, names nobody and calls it a draft while offline" {
+    for pt in [false, true] {
+        let s = live_shown(820.0, 520.0, false, pt, false)
+        assert s.live_hint() == (if pt { "Mensagem" } else { "Message" })
+        live_tell(mut s, DeviceEvent { event: "offline" })
+        assert s.live_gate() == .Offline && s.live_hint() == (if pt { "Rascunho de mensagem" } else { "Draft message" })
+        live_tell(mut s, DeviceEvent { event: "online" })
+        assert s.live_hint() == (if pt { "Mensagem" } else { "Message" })
+        // The hint is never the person's words.
+        assert s.live_draft() == "" && s.live_gate() == .Empty
+    }
+}
+
+test "the hint can be read in the reply's field in light and dark" {
+    for id in 0..5 { for dark in [false, true] {
+        let l = look_of(id, dark)
+        assert contrast(l.faint, l.slot) >= 4.5
+    } }
+}
+
+test "a question over an empty reply keeps its hint, out of VoiceOver's way" {
+    for size in [(820.0f32, 520.0f32), (1180.0f32, 760.0f32)] { for dark in [false, true] {
+        let s = live_shown(size.0, size.1, dark, true, true)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let still = live_talk_id().child("reply").child("composer").child("well").child("t").child("still")
+        assert w.surface(COMPOSER_SLOT) is .Some(_) && w.rect_of(still) is .None
+        assert !std.text.from_utf8_lossy(w.slab.v.decl.bytes.view_of()).contains(s.live_hint())
+        live_do(mut s, "liveDisconnect")
+        live_draw(mut s, mut w, mut sh)
+        assert w.surface(COMPOSER_SLOT) is .None && live_inside_window(s, w, still)
+        assert std.text.from_utf8_lossy(w.slab.v.decl.bytes.view_of()).contains(s.live_hint())
+        assert state_read(w, still) == ""
+    } }
+}
+
+test "the made-up list shows the last message of the chat it opens" {
+    let now = LIVE_NOW.to_u64()
+    let (chats, rows) = (preview_chats(now), preview_messages(now))
+    let last = rows.len() - 1
+    assert chats[0].ts == rows[last].ts && chats[0].preview == "${rows[last].sender}: ${rows[last].body}"
+}

@@ -1,0 +1,75 @@
+#!/bin/sh
+# Build the private WhatsApp helper from the pinned openclaw/wacli release. It writes
+# wblood-wacli, connector-NOTICES.txt and connector-source.tar.gz to build/.
+# `connector-build test` runs our unit tests instead. Upstream's tests never run.
+set -eu
+umask 022
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+go=$root/scripts/connector-go
+here=$root/packaging/connector
+module=github.com/openclaw/wacli
+version=0.31.0
+# The sum is the one in sum.golang.org's log. Tag v0.31.0 is commit 4172f544a0fc2e9308c18b1bf44a4c82eb370be8.
+module_sum=h1:updPPtTKo3QMpFBxfv2pcnndBn1ZgSmhQtmcqJxxO7E=
+zip_sha=097a4cdcce279e9c3ab8690ba29313edfb750de5a49dd91f460704413d73a001
+
+mode=${1:-build}
+case "$#:$mode" in 0:build | 1:test) ;; *) echo "usage: connector-build [test]" >&2; exit 64 ;; esac
+
+export MACOSX_DEPLOYMENT_TARGET=15.0
+strip=-w
+[ "$(uname -s)" != Darwin ] || strip='-s -w'
+
+"$go" version >&2
+work=$(mktemp -d "$root/.tools/connector/build.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 130' HUP INT TERM
+
+(cd "$work" && "$go" mod download -json "$module@v$version") > "$work/module.json"
+field() { sed -n "s/^[[:space:]]*\"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" "$work/module.json"; }
+[ "$(field Sum)" = "$module_sum" ] || { echo "connector-build: the module sum changed" >&2; exit 1; }
+printf '%s  %s\n' "$zip_sha" "$(field Zip)" | shasum -a 256 -c - >&2
+unzip -q "$(field Zip)" -d "$work/source"
+source=$work/source/$module@v$version
+
+# Two lines of upstream change. The hash is of the whole changed file, so nothing else can differ.
+change() {
+    changed=$work/${1##*/}
+    sed "$3" "$source/$1" > "$changed"
+    printf '%s  %s\n' "$2" "$changed" | shasum -a 256 -c - >&2 ||
+        { echo "connector-build: $1 did not change as expected" >&2; exit 1; }
+    cp "$changed" "$source/$1"
+}
+# Where main() gets its arguments.
+change cmd/wacli/main.go c14d680e3b452ef383bcfd5de6df503c9d45432da52ea48df30733cd70a2ddfa \
+    's/execute(os\.Args\[1:\])/execute(privateArguments())/'
+# When a read-only open takes locks.
+change internal/sqliteutil/files.go 3b820c1facabbccd018bfd16cda95679f4eb13de7aea8e80c6a5973caac51c0a \
+    's/if _, err := os\.Stat(path + suffix); err == nil {/if inUse(path, suffix) {/'
+cp "$here/private_arguments.go" "$source/cmd/wacli/"
+cp "$here/in_use.go" "$source/internal/sqliteutil/"
+if [ "$mode" = test ]; then
+    cp "$here/private_arguments_test.go" "$source/cmd/wacli/"
+    cp "$here/in_use_test.go" "$source/internal/sqliteutil/"
+fi
+
+cd "$source"
+if [ "$mode" = test ]; then
+    "$go" test -buildvcs=false -tags sqlite_fts5 -count=1 -run '^Test(PrivateArguments|InUse)' -v ./cmd/wacli ./internal/sqliteutil
+    exit
+fi
+
+"$go" list -mod=readonly -buildvcs=false -tags sqlite_fts5 -deps -json=Dir,Standard,Module ./cmd/wacli > "$work/packages.json"
+"$go" mod verify >&2
+# The tag and linker flags are upstream's release settings. Its version check needs both -X values.
+"$go" build -mod=readonly -buildvcs=false -trimpath -tags sqlite_fts5 \
+    -ldflags "$strip -X main.version=$version -X main.releaseLinkerSetting=wacli-release-linker-version=[$version]" \
+    -o "$work/wblood-wacli" ./cmd/wacli
+/usr/bin/python3 -IB "$here/materials.py" "$root" "$("$go" env GOROOT)" "$work" "$source"
+
+mkdir -p "$root/build"
+chmod 755 "$work/wblood-wacli"
+for name in connector-source.tar.gz connector-NOTICES.txt wblood-wacli; do
+    mv "$work/$name" "$root/build/$name"
+done
+echo "Built wblood-wacli, connector-NOTICES.txt and connector-source.tar.gz in build/ (wacli $version)"

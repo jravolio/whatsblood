@@ -1,0 +1,624 @@
+/// Quitting, disconnecting or unlinking with a linked reply that would be lost. Made-up chats only.
+namespace desktop
+
+priv fn quit_card() -> ui.Id { ui.key("root").child("leave").child("card") }
+
+priv fn quit_event(kind: u32, t_ns: u64) -> ui.engine.HostEvent { ui.engine.HostEvent { kind, mods: 0, a: 0, b: 0, t_ns } }
+
+/// Ana's chat with `text` in the reply.
+priv fn quit_writing(pt: bool, text: str) -> Inbox {
+    let s = live_shown(820.0, 520.0, false, pt, false)
+    live_do(mut s, "liveOpen:$ANA")
+    s.live_edit(text.clone())
+    s.acts.clear()
+    s
+}
+
+/// `outs` messages still being sent and `unsures` never confirmed, each in its own chat, and a draft in one more.
+priv fn quit_sends(mut s: Inbox, outs: u64, unsures: u64) {
+    let chats = ["5531900001111@s.whatsapp.net", ANA, OTHER_ANA, TRAIL]
+    for i in 0..outs + unsures {
+        live_do(mut s, "liveOpen:${chats[i]}")
+        s.live_edit("On my way")
+        live_press_send(mut s)
+        if i >= outs { live_answered(mut s, "error", "uncertain", chats[i], s.device.seq) }
+    }
+    live_do(mut s, "liveOpen:$LEO")
+    s.live_edit("Not sent yet")
+}
+
+/// The stand-in font with two columns for W and most Asian characters and three for emoji. A rough guess on the
+/// wide side, not the Mac's real widths. Layout may not allocate, so this goes by each character's first bytes.
+/// ﷽ and ⸻ get as many as it takes to put 6 and 7 on a line of the warning. Those are cautious estimates too: the Mac
+/// fits 8 ⸻ on a full line.
+@derive(Copy)
+priv struct WideText {}
+
+priv fn wide_cells(bytes: Vec<u8>, at: u64) -> u64 {
+    let first = bytes[at]
+    if first == 0xEF && bytes[at + 1] == 0xB7 { return 7 }
+    if first == 0xE2 && bytes[at + 1] == 0xB8 { return 6 }
+    if first >= 0xF0 { 3 } else if first == 'W' || first >= 0xE3 { 2 } else { 1 }
+}
+
+impl ui.engine.TextSystem for WideText {
+    fn line(t: WideText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let (i, to, cells) = (at.to_u64(), (at + len).to_u64(), 0u64)
+        while i < to {
+            cells += wide_cells(bytes, i)
+            i = std.text.next_grapheme_bytes(bytes.view_of(), i)
+        }
+        ui.engine.GlyphMetrics { w: 7.0 * font.effective_scale() * cells.to_f32(), ..ui.engine.TextSystem.line(ui.OutlineText {}, font, bytes, at, len) }
+    }
+    fn wrap(t: WideText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        let room = std.num.max((width / (7.0 * font.effective_scale())).to_u64(), 1)
+        let (i, to) = (at.to_u64(), (at + len).to_u64())
+        let (lines, cur, word) = (1u64, 0u64, 0u64)
+        loop {
+            if i < to && bytes[i] != ' ' {
+                word += wide_cells(bytes, i)
+                i = std.text.next_grapheme_bytes(bytes.view_of(), i)
+                continue
+            }
+            // A word that does not fit starts a line, and one longer than a line fills as many as it needs.
+            if cur > 0 && cur + word > room { lines += 1; cur = 0 }
+            while word > room { lines += 1; word -= room }
+            cur += word + 1
+            word = 0
+            if i >= to { break }
+            i += 1
+        }
+        let one = ui.engine.TextSystem.line(ui.OutlineText {}, font, bytes, at, len)
+        ui.engine.GlyphMetrics { w: width, h: one.h * lines.to_f32(), ..one }
+    }
+    fn empty(t: WideText, font: ui.Font) -> ui.engine.GlyphMetrics { ui.engine.TextSystem.empty(ui.OutlineText {}, font) }
+}
+
+/// `live_draw` with `WideText`. False when it never settles.
+priv fn quit_draw_wide(mut s: Inbox, mut w: ui.Scene<Msg>) -> bool {
+    let sh = ui.FakeShell {}
+    for _ in 0..6 {
+        w.invalidate()
+        let _ = w.step(s, mut sh, WideText {})
+        if !s.fit_live(w) { return true }
+    }
+    false
+}
+
+/// `quit_fits` with `WideText`.
+priv fn quit_fits_wide(mut s: Inbox, lost: str) -> bool {
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    quit_draw_wide(mut s, mut w) && quit_whole(s, w, lost)
+}
+
+/// The whole question is in the window, and its warning is `lost` to a screen reader too.
+priv fn quit_fits(mut s: Inbox, lost: str) -> bool {
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_draw(mut s, mut w, mut sh)
+    quit_whole(s, w, lost)
+}
+
+priv fn quit_whole(s: Inbox, w: ui.Scene<Msg>, lost: str) -> bool {
+    for id in [quit_card(), quit_card().child("title"), quit_card().child("what"), quit_card().child("lost").child("t"), quit_card().child("do").child("stay"), quit_card().child("do").child("go")] {
+        if !live_inside_window(s, w, id) { return false }
+    }
+    state_read(w, quit_card().child("lost").child("t")) == lost
+}
+
+test "quitting asks only when a linked reply would be lost" {
+    let s = quit_writing(false, " \n ")
+    assert !s.live_quit() && s.live.leave == .No
+    s.live_edit("Not sent yet")
+    assert s.live_quit() && s.live.leave == .Quit && !s.live_editor()
+    // A draft in a chat that is not on screen counts too.
+    s = quit_writing(false, "Not sent yet")
+    live_do(mut s, "liveOpen:$OTHER_ANA")
+    assert s.live_draft().is_empty() && s.live_quit()
+    // The person already said yes to losing it.
+    for name in ["liveDisconnect", "liveLogout"] {
+        s = quit_writing(false, "Not sent yet")
+        live_do(mut s, name)
+        live_do(mut s, "liveGo")
+        assert !s.live_quit() && s.live.leave != .Quit
+    }
+    // An open question about leaving is not a yes.
+    s = quit_writing(false, "Not sent yet")
+    live_do(mut s, "liveDisconnect")
+    assert s.live_quit() && s.live.leave == .Quit && s.device.leaving.is_empty()
+}
+
+test "a sample draft never makes quitting ask" {
+    let s = Inbox.new(look_of(1, false))
+    s.launch(Options {})
+    s.act(action("samples"))
+    s.set_draft(1, "See you tonight")
+    assert !s.live_quit() && s.live.leave == .No
+    s = quit_writing(false, "Not sent yet")
+    s.setup.page = .Sample
+    assert !s.live_quit()
+}
+
+test "quitting asks about a message that is out or was never confirmed, until it is accepted" {
+    for code in ["", "uncertain"] {
+        let s = quit_writing(false, "On my way")
+        live_press_send(mut s)
+        if !code.is_empty() { live_answered(mut s, "error", code, ANA, s.device.seq) }
+        assert s.live_left() == (false, true) && s.live_quit() && live_asks(s, "send").len() == 1
+    }
+    let s = quit_writing(false, "On my way")
+    live_press_send(mut s)
+    live_answered(mut s, "sent", "", ANA, s.device.seq)
+    assert !s.live_quit()
+}
+
+test "asking to quit again never answers the question, and only Quit does" {
+    let s = quit_writing(false, "Not sent yet")
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    s.device.last = true
+    for _ in 0..5 { assert s.live_quit() }
+    live_draw(mut s, mut w, mut sh)
+    for _ in 0..5 { w.input(mut s, .Key { key: .Enter, mods: ui.Mods {} }) }
+    live_click(mut s, mut w, live_chats_id().index(3).child("row"))
+    assert !s.live.quitting && s.live.leave == .Quit && s.live.selected == ANA
+    live_click(mut s, mut w, quit_card().child("do").child("go"))
+    assert s.live.quitting && !s.live.leaving && s.device.leaving.is_empty() && s.device.last
+    for op in ["send", "disconnect", "logout", "cancel"] { assert live_asks(s, op).is_empty() }
+}
+
+test "Tab stays in the question, and starts at Cancel" {
+    let s = quit_writing(false, "Not sent yet")
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_draw(mut s, mut w, mut sh)
+    assert s.live_quit()
+    live_draw(mut s, mut w, mut sh)
+    let (stay, go) = (quit_card().child("do").child("stay"), quit_card().child("do").child("go"))
+    for want in [stay, go, stay] {
+        w.input(mut s, .Key { key: .Tab, mods: ui.Mods {} })
+        live_draw(mut s, mut w, mut sh)
+        assert w.focused() == want
+    }
+    w.input(mut s, .Key { key: .Enter, mods: ui.Mods {} })
+    assert s.live.leave == .No && !s.live.quitting
+}
+
+test "Cancel and Escape give back the words and the keyboard, and nothing pressed meanwhile is sent" {
+    for escape in [false, true] { for finding in [false, true] {
+        let s = quit_writing(false, "Not sent yet")
+        if finding { s.act(.FindAnywhere) }
+        s.acts.clear()
+        assert s.live_quit()
+        s.live_message(.Send)
+        if escape { s.act(.Escape) } else { live_do(mut s, "liveStay") }
+        assert s.live.leave == .No && s.live_editor() && s.live_draft() == "Not sent yet" && s.live.finding == finding
+        assert s.acts.len() == 1 && (if finding { s.acts[0] is .FocusFind } else { s.acts[0] is .FocusComposer })
+        assert live_asks(s, "send").is_empty()
+        assert s.live_quit()
+    } }
+}
+
+test "losing or getting back the connection leaves the question to the person" {
+    let s = quit_writing(false, "On my way")
+    live_press_send(mut s)
+    assert s.live_quit()
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    assert s.live.leave == .Quit
+    live_tell(mut s, DeviceEvent { event: "error", code: "failed" })
+    assert s.live.leave == .Quit && s.live.down
+    live_tell(mut s, DeviceEvent { event: "online" })
+    assert s.live.leave == .Quit && !s.live.down
+    s.device_lost()
+    assert s.live.leave == .Quit && s.live_left() == (false, true) && !s.live.quitting
+    live_do(mut s, "liveStay")
+    assert s.live_draft() == "On my way" && live_asks(s, "send").is_empty()
+    // A removed account takes the question with it and says what was lost.
+    s = quit_writing(false, "Not sent yet")
+    assert s.live_quit()
+    live_tell(mut s, DeviceEvent { event: "error", code: "revoked" })
+    assert s.setup.page == .Failed && s.device.lost_drafts && s.live.leave == .No && !s.live.quitting && !s.live_quit()
+}
+
+test "a message accepted behind the question leaves it open with nothing to lose" {
+    let s = quit_writing(false, "On my way")
+    live_press_send(mut s)
+    assert s.live_quit() && !s.live_lost().is_empty()
+    live_answered(mut s, "sent", "", ANA, s.device.seq)
+    assert s.live_quit() && s.live.leave == .Quit && s.live_lost().is_empty()
+}
+
+test "the question before quitting fits, names what is lost and says what quitting can do to it" {
+    for size in [(820.0f32, 520.0f32), (1180.0f32, 760.0f32)] { for dark in [false, true] { for pt in [false, true] {
+        let s = live_shown(size.0, size.1, dark, pt, false)
+        for (chat, code) in [(ANA, "uncertain"), (OTHER_ANA, ""), (TRAIL, "draft")] {
+            live_do(mut s, "liveOpen:$chat")
+            s.live_edit("Not sent yet")
+            if code == "draft" { continue }
+            live_press_send(mut s)
+            if !code.is_empty() { live_answered(mut s, "error", code, chat, s.device.seq) }
+        }
+        assert s.live_quit()
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        assert live_inside_window(s, w, quit_card()) && live_inside_window(s, w, quit_card().child("do").child("go")) && w.surface(COMPOSER_SLOT) is .None
+        assert w.a11y.speak(quit_card().child("title")).contains(if pt { "Encerrar o WhatsBlood?" } else { "Quit WhatsBlood?" })
+        assert w.a11y.speak(quit_card().child("do").child("go")).contains(if pt { "Encerrar" } else { "Quit" })
+        // The buttons someone sees on the next launch, in the order they come.
+        let nodes: Vec<ui.engine.A11yNode> = []
+        let gone: Vec<u64> = []
+        let bytes: Vec<u8> = []
+        let _ = w.a11y.pack_full(mut nodes, mut gone, mut bytes)
+        let all = std.text.from_utf8(bytes) ?? ""
+        assert all.contains(if pt { "escolha Conectar o WhatsApp e depois Reabrir a última conta." } else { "choose Connect WhatsApp, then Reopen last account." })
+        assert w.a11y.speak(quit_card().child("lost").child("t")).contains("4321)")
+        let lost = s.live_lost()
+        for part in ["4321)", "8765)", "Trilha de sábado"] { assert lost.contains(part) }
+        // One message is out and another may be. Each sentence follows the message it is about.
+        assert lost.starts_with(if pt { "Uma mensagem para Ana Souza (…8765) ainda está sendo enviada. Encerrar agora pode interromper o envio. O envio de uma mensagem para Ana Souza (…4321) não foi confirmado. Ela pode já ter sido enviada. Confira no celular antes de enviar de novo. " }
+            else { "A message to Ana Souza (…8765) is still being sent. Quitting now may stop it. A message to Ana Souza (…4321) was never confirmed. It may already have been sent. Check your phone before sending again. " })
+    } } }
+}
+
+test "the question before quitting never promises that a message goes out, one or many" {
+    for (outs, unsures) in [(1u64, 0u64), (0u64, 1u64), (2u64, 0u64), (0u64, 2u64), (2u64, 2u64), (1u64, 2u64), (2u64, 1u64)] { for pt in [false, true] {
+        let s = live_shown(820.0, 520.0, false, pt, false)
+        quit_sends(mut s, outs, unsures)
+        assert s.live_quit()
+        let lost = s.live_lost()
+        let stops = if outs == 0 { "" } else if outs == 1 { s.tr("Encerrar agora pode interromper o envio.", "Quitting now may stop it.") } else { s.tr("Encerrar agora pode interromper os envios.", "Quitting now may stop them.") }
+        let maybe = if unsures == 0 { "" } else if unsures == 1 { s.tr("Ela pode já ter sido enviada.", "It may already have been sent.") } else { s.tr("Elas podem já ter sido enviadas.", "They may already have been sent.") }
+        assert lost.contains(stops) && lost.contains(maybe)
+        assert (outs > 0) == lost.contains(s.tr("interromper", "Quitting now")) && (unsures > 0) == lost.contains(s.tr("já ter sido", "already have been"))
+        assert lost.contains(s.tr("Confira no celular antes de enviar de novo.", "Check your phone before sending again."))
+        for promise in ["não cancela", "doesn’t cancel", "automatic"] { assert !lost.contains(promise) }
+        assert quit_fits(mut s, lost)
+        // Only asking changes nothing: no send goes out again and none is taken back.
+        assert live_asks(s, "send").len() == outs + unsures && live_asks(s, "cancel").is_empty()
+    } }
+}
+
+test "disconnecting and unlinking say what they can do to a message, one or many, and send nothing" {
+    for logout in [false, true] { for pt in [false, true] { for (outs, unsures) in [(1u64, 0u64), (2u64, 0u64), (0u64, 1u64), (0u64, 2u64), (1u64, 1u64), (2u64, 1u64), (1u64, 2u64), (2u64, 2u64)] {
+        let s = live_shown(820.0, 520.0, logout == pt, pt, false)
+        quit_sends(mut s, outs, unsures)
+        let asked = s.device.out.len()
+        live_do(mut s, if logout { "liveLogout" } else { "liveDisconnect" })
+        let now = if logout { s.tr("Remover este Mac agora", "Unlinking now") } else { s.tr("Desconectar agora", "Disconnecting now") }
+        let first = "Dr. Maximiliano Albuquerque de Vasconcelos e Silva"
+        // The first chats hold what is out, so the first unconfirmed one comes right after them.
+        let doubt = if outs == 0 { first } else if outs == 1 { "Ana Souza (…4321)" } else { "Ana Souza (…8765)" }
+        let parts: Vec<str> = []
+        if outs == 1 { parts.push(s.tr("Uma mensagem para $first ainda está sendo enviada. $now pode interromper o envio.", "A message to $first is still being sent. $now may stop it.")) }
+        if outs > 1 { parts.push(s.tr("2 mensagens ainda estão sendo enviadas. $now pode interromper os envios.", "2 messages are still being sent. $now may stop them.")) }
+        if unsures == 1 { parts.push(s.tr("O envio de uma mensagem para $doubt não foi confirmado. Ela pode já ter sido enviada.", "A message to $doubt was never confirmed. It may already have been sent.")) }
+        if unsures > 1 { parts.push(s.tr("O envio de 2 mensagens não foi confirmado. Elas podem já ter sido enviadas.", "2 messages were never confirmed. They may already have been sent.")) }
+        parts.push(s.tr("Confira no celular antes de enviar de novo. Você vai perder o rascunho para Leo.", "Check your phone before sending again. You’ll lose your draft to Leo."))
+        let want = std.text.join(parts, " ")
+        assert s.live_lost() == want && quit_fits(mut s, want)
+        assert s.device.out.len() == asked
+        live_do(mut s, "liveGo")
+        assert s.device.out.len() == asked + 1 && s.device.out[asked].op == (if logout { "logout" } else { "disconnect" })
+    } } }
+}
+
+test "leaving with only a draft says nothing about messages or the phone" {
+    for name in ["liveDisconnect", "liveLogout"] { for pt in [false, true] {
+        let s = quit_writing(pt, "Not sent yet")
+        live_do(mut s, name)
+        assert s.live_lost() == s.tr("Você vai perder o rascunho para Ana Souza (…4321).", "You’ll lose your draft to Ana Souza (…4321).")
+    } }
+}
+
+test "three of the longest names still leave both buttons in the smallest window" {
+    for name in ["quit", "liveDisconnect", "liveLogout"] { for pt in [false, true] {
+        let s = live_shown(820.0, 520.0, false, pt, false)
+        quit_sends(mut s, 1, 1)
+        // As long as the worker lets a name get.
+        for c in mut s.live.chats { c.title = "Condomínio ".repeat(11).trim().clone() }
+        if name == "quit" { assert s.live_quit() } else { live_do(mut s, name) }
+        assert quit_fits(mut s, s.live_lost())
+    } }
+}
+
+/// The made-up chats, with the message still going out, the unconfirmed one and the draft in chats with these names.
+priv fn quit_named(pt: bool, names: [str; 3]) -> Inbox {
+    let s = live_shown(820.0, 520.0, pt, pt, false)
+    let chats = preview_chats(LIVE_NOW.to_u64())
+    for c in mut chats {
+        if c.id == "5531900001111@s.whatsapp.net" { c.title = names[0].clone() }
+        if c.id == ANA { c.title = names[1].clone() }
+        if c.id == LEO { c.title = names[2].clone() }
+    }
+    live_tell(mut s, DeviceEvent { event: "chats", chats: move chats })
+    quit_sends(mut s, 1, 1)
+    s
+}
+
+/// `text` over and over, `most` characters in all. The worker lets a name have 120.
+priv fn quit_long(text: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    while n < most { for c in text.chars() { if n < most { std.text.push_char(mut out, c); n += 1 } } }
+    out.trim().clone()
+}
+
+test "three long names in any script leave the title, every warning and both buttons in the smallest window" {
+    let names: Vec<(u64, [str; 3])> = [
+        (120, ["山岳部の合宿に参加する全員のための持ち物と集合時刻の確認", "海辺の町で週末に開かれる朝市の実行委員会と出店者の連絡用グループ", "商店街の夏祭りを準備する係の皆さんへのお知らせと相談の場"])
+        (120, ["W", "WW WWW ", "WWWWWWWWWWWW "])
+        (120, ["👋", "👨‍👩‍👧‍👦", "🇧🇷"])
+        (120, ["Condomínio", "Straßenbahnhaltestelle", "ГруппаЖильцов"])
+        // One name for all three, so each also has the end of its number: cut, and as wide as a whole one gets.
+        (120, ["山", "山", "山"])
+        (50, ["W", "W", "W"])
+    ]
+    for (most, of) in names { for name in ["quit", "liveDisconnect", "liveLogout"] { for pt in [false, true] {
+        let s = quit_named(pt, [quit_long(of[0], most), quit_long(of[1], most), quit_long(of[2], most)])
+        if name == "quit" { assert s.live_quit() } else { live_do(mut s, name) }
+        let lost = s.live_lost()
+        for risk in [s.tr("ainda está sendo enviada. ", "is still being sent. "), s.tr("agora pode interromper o envio.", "now may stop it."), s.tr("não foi confirmado. Ela pode já ter sido enviada.", "was never confirmed. It may already have been sent."), s.tr("Confira no celular antes de enviar de novo.", "Check your phone before sending again."), s.tr("Você vai perder o rascunho para ", "You’ll lose your draft to ")] { assert lost.contains(risk) }
+        assert quit_fits_wide(mut s, lost)
+    } } }
+}
+
+/// Asks to leave in one of the three ways.
+priv fn quit_ask(mut s: Inbox, name: str) { if name == "quit" { assert s.live_quit() } else { live_do(mut s, name) } }
+
+test "names drawn far wider than their columns are cut shorter, and every warning and both buttons stay in the window" {
+    for (wide, most) in [("﷽", 50u64), ("﷽", 120u64), ("⸻", 50u64), ("⸻", 120u64)] { for name in ["quit", "liveDisconnect", "liveLogout"] { for pt in [false, true] {
+        let long = wide.repeat(most)
+        let s = quit_named(pt, [long.clone(), long.clone(), long.clone()])
+        quit_ask(mut s, name)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        assert quit_draw_wide(mut s, mut w)
+        let now = if name == "quit" { s.tr("Encerrar agora", "Quitting now") } else if name == "liveLogout" { s.tr("Remover este Mac agora", "Unlinking now") } else { s.tr("Desconectar agora", "Disconnecting now") }
+        let cut = "${wide.repeat(11)}…"
+        let want = s.tr("Uma mensagem para $cut (…1111) ainda está sendo enviada. $now pode interromper o envio. O envio de uma mensagem para $cut (…4321) não foi confirmado. Ela pode já ter sido enviada. Confira no celular antes de enviar de novo. Você vai perder o rascunho para $cut (…4444).",
+            "A message to $cut (…1111) is still being sent. $now may stop it. A message to $cut (…4321) was never confirmed. It may already have been sent. Check your phone before sending again. You’ll lose your draft to $cut (…4444).")
+        assert quit_whole(s, w, s.live_lost())
+        assert s.live_lost() == want
+    } } }
+}
+
+test "names cut shorter stay so until the question closes, and the next one starts over" {
+    let long = "﷽".repeat(120)
+    let s = quit_named(false, [long.clone(), long.clone(), "Trilha de sábado"])
+    s.live_edit("Not sent yet")
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    live_do(mut s, "liveDisconnect")
+    let first = s.live_lost()
+    assert quit_draw_wide(mut s, mut w)
+    let short = s.live_lost()
+    assert short != first && quit_whole(s, w, short)
+    // Room for the longer names again would only make them come and go.
+    s.w = 1440.0
+    s.h = 900.0
+    let big = ui.Scene.new<Msg>(s.w, s.h)
+    for _ in 0..3 { assert quit_draw_wide(mut s, mut big) && s.live_lost() == short }
+    live_click(mut s, mut big, quit_card().child("do").child("stay"))
+    assert s.live.leave == .No && s.live_editor() && s.live_draft() == "Not sent yet"
+    live_do(mut s, "liveDisconnect")
+    assert s.live_lost() == first && quit_draw_wide(mut s, mut big) && s.live_lost() == first
+    // ⌘Q over another question is a new one too.
+    s.w = 820.0
+    s.h = 520.0
+    assert quit_draw_wide(mut s, mut w) && s.live_lost() == short
+    assert s.live_quit() && s.live_lost() == first.replace("Disconnecting now", "Quitting now")
+}
+
+test "a name that only looks like one character is cut to its number when the question needs the room" {
+    let long = "﷽".repeat(120)
+    // The Mac draws every hand, and no name may be cut inside a character.
+    let s = quit_named(false, [long.clone(), long.clone(), quit_long("👋\u{200D}", 120)])
+    live_do(mut s, "liveDisconnect")
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    assert quit_draw_wide(mut s, mut w) && quit_whole(s, w, s.live_lost())
+    assert s.live_lost().ends_with("You’ll lose your draft to … (…4444).")
+}
+
+test "only a name too long for the question is cut, and never inside a character" {
+    let whole = "Dr. Maximiliano Albuquerque de Vasconcelos e Silva"
+    let families = "👨‍👩‍👧‍👦".repeat(16)
+    let s = quit_named(false, [whole.clone(), "$whole!", families.clone()])
+    live_do(mut s, "liveDisconnect")
+    let lost = s.live_lost()
+    assert lost.contains("A message to $whole is still being sent.") && lost.contains("A message to Dr. Maximiliano Albuquerque de Vasconcelos e Silv… (…4321) was never confirmed.")
+    assert lost.ends_with("You’ll lose your draft to $families.")
+    s = quit_named(false, ["山".repeat(26), "👋".repeat(120), "🇧🇷".repeat(60)])
+    live_do(mut s, "liveDisconnect")
+    lost = s.live_lost()
+    for cut in ["山".repeat(24), "👋".repeat(24), "🇧🇷".repeat(24)] { assert lost.contains("to $cut…") }
+}
+
+test "a name is cut before marks pile up on its letters, and every warning and the end of its number stay" {
+    // Accents above and below, vowel signs and tone marks.
+    for pile in ["a${"\u{301}\u{323}".repeat(10)}", "ب${"\u{64E}".repeat(20)}", "ก${"\u{E47}".repeat(20)}"] { for name in ["quit", "liveDisconnect", "liveLogout"] { for pt in [false, true] {
+        let s = quit_named(pt, [quit_long(pile, 120), "Ana ${quit_long(pile, 100)}", "Nguye\u{302}\u{303}n $pile"])
+        quit_ask(mut s, name)
+        let now = if name == "quit" { s.tr("Encerrar agora", "Quitting now") } else if name == "liveLogout" { s.tr("Remover este Mac agora", "Unlinking now") } else { s.tr("Desconectar agora", "Disconnecting now") }
+        let want = s.tr("Uma mensagem para … (…1111) ainda está sendo enviada. $now pode interromper o envio. O envio de uma mensagem para Ana… (…4321) não foi confirmado. Ela pode já ter sido enviada. Confira no celular antes de enviar de novo. Você vai perder o rascunho para Nguye\u{302}\u{303}n… (…4444).",
+            "A message to … (…1111) is still being sent. $now may stop it. A message to Ana… (…4321) was never confirmed. It may already have been sent. Check your phone before sending again. You’ll lose your draft to Nguye\u{302}\u{303}n… (…4444).")
+        assert s.live_lost() == want
+        assert quit_fits_wide(mut s, want)
+    } } }
+    // Characters that draw nothing between the accents do not hide the pile.
+    let s = quit_named(false, ["a${"\u{301}\u{200B}".repeat(10)}", "Bia", "Leo"])
+    live_do(mut s, "liveDisconnect")
+    assert s.live_lost().starts_with("A message to a\u{301}\u{200B}… (…1111) is still being sent. ")
+}
+
+test "a name with the marks its language uses stays whole" {
+    // Portuguese, Vietnamese and Greek typed as letters and separate accents, then Korean, Arabic, Hebrew, Hindi,
+    // Thai, Burmese and Tibetan, and emoji held together by characters that draw nothing.
+    for name in ["Joa\u{303}o da Conceic\u{327}a\u{303}o", "Nguye\u{302}\u{303}n Thi\u{323} Vie\u{323}\u{302}t", "\u{3C9}\u{314}\u{342}\u{345}", "\u{1112}\u{1161}\u{11AB}", "مُحَمَّد عَبْدُ ٱللَّٰه", "שָּׁלוֹם", "लक्ष्\u{200D}मी राष्ट्रीय", "น้ำที่", "လျှို့ဝှက်မြို့", "བསྒྲུབས", "👨‍👩‍👧‍👦 👩🏽‍❤️‍💋‍👨🏿", "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} England"] {
+        let s = quit_named(false, [name.clone(), "Bia", "Leo"])
+        live_do(mut s, "liveDisconnect")
+        assert s.live_lost().starts_with("A message to $name is still being sent. ")
+    }
+}
+
+test "a name that was cut always has the end of its number, so long ones that start alike are told apart" {
+    let long = "Condomínio Residencial Parque das Palmeiras Imperiais, "
+    for (a, b, c) in [("", "", ""), ("Bloco A", "Bloco B", "Bloco C"), ("Bloco A", "", "Bloco A")] {
+        let s = quit_named(false, ["$long$a", "$long$b", "$long$c"])
+        live_do(mut s, "liveLogout")
+        let lost = s.live_lost()
+        for end in ["… (…1111) is still", "… (…4321) was never", "… (…4444)."] { assert lost.contains(end) }
+        assert quit_fits_wide(mut s, lost)
+    }
+    // The same once the chat has left the list. A whole name nobody shares needs no number.
+    let s = quit_named(false, ["${long}Bloco A", "Ana", "Leo"])
+    live_tell(mut s, DeviceEvent { event: "chats", chats: [] })
+    live_do(mut s, "liveLogout")
+    assert s.live_lost().contains("… (…1111) is still") && s.live_lost().ends_with("You’ll lose your draft to Leo.")
+}
+
+test "words that are part of a message still out are not called a lost draft" {
+    let s = quit_writing(false, "On my way")
+    live_press_send(mut s)
+    assert s.live_unsent() == 0
+    assert s.live_quit() && s.live_lost() == "A message to Ana Souza (…4321) is still being sent. Quitting now may stop it. Check your phone before sending again."
+    s.live_edit("On my way, 5 minutes")
+    assert s.live_unsent() == 1 && s.live_lost().contains("You’ll lose your draft")
+}
+
+test "the first request to quit ends the turn's events" {
+    let ev: Vec<ui.engine.HostEvent> = [quit_event(7, 1), quit_event(8, 2)]
+    assert take_quit(mut ev) is .None && ev[0].kind == 7 && ev[1].kind == 8
+    ev = [quit_event(7, 1), quit_event(10, 5), quit_event(7, 6), quit_event(10, 9)]
+    assert take_quit(mut ev) == .Some(5) && ev[0].kind == 7
+    for i in 1..4 { assert ev[i].kind == 0 }
+    assert take_quit(mut ev) is .None
+}
+
+test "VoiceOver hears the question once, without a name or a word of the reply" {
+    for pt in [false, true] {
+        let s = quit_writing(pt, "Not sent yet")
+        s.active = true
+        let said = Said {}
+        assert s.news(mut said, false).is_empty() && s.live_quit()
+        let words = s.news(mut said, false)
+        assert words.starts_with(if pt { "Encerrar o WhatsBlood?" } else { "Quit WhatsBlood?" }) && !words.contains("Ana") && !words.contains("Not sent yet")
+        assert s.live_quit() && s.news(mut said, false).is_empty()
+    }
+}
+
+
+test "VoiceOver hears that leaving can lose a reply, once and without a name or a word of it" {
+    for (name, pt) in [("liveDisconnect", false), ("liveDisconnect", true), ("liveLogout", false), ("liveLogout", true)] { for sent in [false, true] {
+        let s = quit_writing(pt, "Private words")
+        if sent { live_press_send(mut s) }
+        s.active = true
+        let said = Said {}
+        let _ = s.news(mut said, false)
+        live_do(mut s, name)
+        let title = if name == "liveLogout" { s.tr("Remover este Mac do WhatsApp?", "Unlink this Mac from WhatsApp?") } else { s.tr("Desconectar o WhatsBlood?", "Disconnect WhatsBlood?") }
+        assert s.news(mut said, false) == "$title ${s.tr("Há uma resposta não enviada ou não confirmada.", "A reply was not sent or not confirmed.")}"
+        assert s.news(mut said, false).is_empty()
+        // Saying yes is news of its own, and does not bring the question back.
+        live_do(mut s, "liveGo")
+        assert s.news(mut said, false) == s.live_leaving_words()
+    } }
+}
+
+test "VoiceOver hears which question is up with nothing to lose, once each time it opens" {
+    for (name, pt) in [("liveDisconnect", false), ("liveDisconnect", true), ("liveLogout", false), ("liveLogout", true)] {
+        let s = quit_writing(pt, "")
+        s.active = true
+        let said = Said {}
+        let _ = s.news(mut said, false)
+        let title = if name == "liveLogout" { s.tr("Remover este Mac do WhatsApp?", "Unlink this Mac from WhatsApp?") } else { s.tr("Desconectar o WhatsBlood?", "Disconnect WhatsBlood?") }
+        for escape in [false, true] {
+            live_do(mut s, name)
+            assert s.live_left() == (false, false) && s.news(mut said, false) == title && s.news(mut said, false).is_empty()
+            // Going to another app and coming back, or reading it in the other language, is not a new question.
+            s.active = false
+            assert s.news(mut said, false).is_empty()
+            s.active = true
+            s.pt = !pt
+            assert s.news(mut said, false).is_empty()
+            s.pt = pt
+            if escape { s.act(.Escape) } else { live_do(mut s, "liveStay") }
+            assert s.live.leave == .No && s.news(mut said, false).is_empty()
+        }
+        live_do(mut s, name)
+        let _ = s.news(mut said, false)
+        live_do(mut s, "liveGo")
+        assert s.news(mut said, false) == s.live_leaving_words() && s.news(mut said, false).is_empty()
+    }
+}
+
+test "a question whose last reply was accepted is not read again, and warns of nothing if first heard then" {
+    for (name, pt) in [("quit", false), ("quit", true), ("liveDisconnect", false), ("liveDisconnect", true), ("liveLogout", false), ("liveLogout", true)] { for away in [false, true] {
+        let s = quit_writing(pt, "On my way")
+        live_press_send(mut s)
+        s.active = true
+        let said = Said {}
+        let _ = s.news(mut said, false)
+        s.active = !away
+        if name == "quit" { assert s.live_quit() } else { live_do(mut s, name) }
+        let title = s.live_leave_title()
+        assert s.news(mut said, false) == (if away { "" } else { "$title ${s.tr("Há uma resposta não enviada ou não confirmada.", "A reply was not sent or not confirmed.")}" })
+        live_answered(mut s, "sent", "", ANA, s.device.seq)
+        s.active = true
+        assert s.live_left() == (false, false) && s.live.leave != .No
+        assert s.news(mut said, false) == (if away { title } else { "" }) && s.news(mut said, false).is_empty()
+    } }
+}
+
+test "an accepted unlink says how long it can take, on one whole line, and VoiceOver hears the same" {
+    for size in [(820.0f32, 520.0f32), (1180.0f32, 760.0f32)] { for dark in [false, true] { for pt in [false, true] { for logout in [false, true] {
+        let s = live_shown(size.0, size.1, dark, pt, false)
+        s.active = true
+        let said = Said {}
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_do(mut s, if logout { "liveLogout" } else { "liveDisconnect" })
+        live_draw(mut s, mut w, mut sh)
+        let _ = s.news(mut said, false)
+        let row = quit_card().child("do")
+        assert state_read(w, row.child("go")) == (if logout { s.tr("Remover este Mac", "Unlink this Mac") } else { s.tr("Desconectar", "Disconnect") })
+        live_click(mut s, mut w, row.child("go"))
+        live_draw(mut s, mut w, mut sh)
+        let words = if logout { s.tr("Removendo… Pode levar até 2 minutos.", "Unlinking… This can take up to 2 minutes.") } else { s.tr("Desconectando…", "Disconnecting…") }
+        assert state_read(w, row.child("busy")) == words && s.news(mut said, false) == words
+        let (.Some(line), .Some(room)) = (w.rect_of(row.child("busy")), w.rect_of(row)) else { assert false; return }
+        // Unwrapped and unclipped. The stand-in font takes 7 points a character, more than most real ones.
+        assert line.h <= 18.01 && line.w > 0.0 && line.x >= room.x && line.x + line.w <= room.x + room.w + 0.01
+        assert live_inside_window(s, w, quit_card())
+    } } } }
+}
+
+test "while leaving, nothing says the reply can be sent once the connection is back" {
+    for pt in [false, true] { for logout in [false, true] { for offline in [false, true] {
+        let s = quit_writing(pt, "Not sent yet")
+        let advice = s.tr("Você pode escrever agora e enviar quando a conexão voltar.", "You can write now and send once the connection is back.")
+        if offline { live_tell(mut s, DeviceEvent { event: "offline" }) }
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        assert state_read(w, live_note_id().child("t")) == (if offline { advice.clone() } else { "" })
+        live_do(mut s, if logout { "liveLogout" } else { "liveDisconnect" })
+        live_do(mut s, "liveGo")
+        live_draw(mut s, mut w, mut sh)
+        assert !s.device.leaving.is_empty() && w.rect_of(live_note_id()) is .None && w.rect_of(live_send_id()) is .Some(_)
+        // Still linked after all, and offline: the advice is true again.
+        s.device.leaving = ""
+        s.live.leave = .No
+        live_tell(mut s, DeviceEvent { event: "offline" })
+        live_draw(mut s, mut w, mut sh)
+        assert s.device.leaving.is_empty() && state_read(w, live_note_id().child("t")) == advice
+    } } }
+    // A message that was never confirmed still says so.
+    let s = quit_writing(false, "On my way")
+    live_press_send(mut s)
+    live_answered(mut s, "error", "uncertain", ANA, s.device.seq)
+    live_do(mut s, "liveDisconnect")
+    live_do(mut s, "liveGo")
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_draw(mut s, mut w, mut sh)
+    assert !s.device.leaving.is_empty() && w.rect_of(live_note_id().child("settle")) is .Some(_)
+}

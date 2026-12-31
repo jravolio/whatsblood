@@ -15,7 +15,7 @@ import time
 
 from harness import BUILD, ART, ROOT, isolated, wait_until
 
-SCENES = ('setup-welcome','setup-tour',
+SCENES = ('setup-welcome','setup-tour','setup-phone','setup-android','setup-loading','setup-failed','setup-live','setup-offline',
           'inbox','picker','unread','groups','group','history','search','voice','draft',
           'restricted','gap','offline','help','nav','row','settings','moreSettings',
           'settingsSearch','profile','privacy','appearance','contact','new','media',
@@ -25,6 +25,10 @@ SCENES = ('setup-welcome','setup-tour',
           'picture','pictureZoom','groupPicture','myPicture','reviewVoice','holdVoice','noMic',
           'poll','event','eventDays','cards','pollCard','eventCard','eventCancel',
           'chatTheme','chatBubble','chatWall','chatThemeHere','days','daysYear','daysEmpty')
+# setup-qr stays out, so no picture of a pairing page is ever kept.
+SETUP_PAGES = ('setup-phone','setup-android','setup-loading','setup-failed','setup-live','setup-offline')
+# These cover the landscape, so they have no shader clock to set.
+SETUP_CHATS = ('setup-live','setup-offline')
 PNG = b'\x89PNG\r\n\x1a\n'
 SETUP_LOOP_MS = 24000
 SETUP_STEP_MS = 100
@@ -95,7 +99,10 @@ def gallery():
             for scene in ('inbox','draft'):
                 with isolated() as app:
                     hashes.add(snapshot(app,folder,i,theme,scene))
-    assert len(hashes) == 16, 'two identical windows across four variants, themes and states'
+    for theme in ('light','dark'):
+        for scene in ('setup-welcome','setup-phone','setup-live'):
+            hashes.add(setup_page(folder,theme,scene,language='en'))
+    assert len(hashes) == 22, 'two identical windows across four variants, themes, states and setup pages'
 
 
 def readme():
@@ -124,6 +131,11 @@ def setup_snapshot(folder, variant, theme, scene='setup-welcome', **options):
         except BlockingIOError:
             return digest
         raise AssertionError(('setup contacted the archive', variant, theme, scene))
+
+
+def setup_page(folder, theme, scene, **options):
+    """Lagoon behind one page, or made-up live chats. A timed frame fails without the shader, so the still sky never stands in."""
+    return setup_snapshot(folder,1,theme,scene,setup_ms=None if scene in SETUP_CHATS else 0,**options)
 
 
 def cells_tool(folder):
@@ -197,7 +209,7 @@ def tour_facts(seed=BUILD / 'seed.sqlite'):
 
 
 def setup():
-    """The welcome loop for every landscape, no variant, drags in Lagoon and Blood, then the tour and the smallest window."""
+    """The welcome loop for every landscape, no variant, drags in Lagoon and Blood, then the other pages and the smallest window."""
     folder = ART / 'setup'
     folder.mkdir(exist_ok=True,parents=True)
     tour_facts()
@@ -210,8 +222,10 @@ def setup():
             for variant in (1,5):
                 setup_drag(folder,pool,variant,theme,starts[variant][0])
             # Evidence only. Nothing compares these.
+            for scene in SETUP_PAGES:
+                setup_page(folder,theme,scene)
             for scene, size, language in (('setup-tour','1180x760','en'),('setup-welcome','820x520','pt'),('setup-tour','820x520','pt')):
-                setup_snapshot(folder,1,theme,scene,size=size,language=language,setup_ms=0)
+                setup_page(folder,theme,scene,size=size,language=language)
 
 
 def setup_smoke():
@@ -259,7 +273,8 @@ def check_entitlements():
         manifest = (ROOT / package / 'package.blood').read_text()
         assert f'version: "{version}"' in manifest, (package, version)
     assert (contents/'Resources/Contacts.png').read_bytes().startswith(PNG)
-    for binary in ('MacOS/WhatsBlood','MacOS/WhatsBloodUI','Helpers/wblood','Helpers/wblood-engine','Helpers/wblood-supervisor'):
+    for binary in ('MacOS/WhatsBlood','MacOS/WhatsBloodUI','Helpers/wblood','Helpers/wblood-engine','Helpers/wblood-supervisor',
+                   'Helpers/wblood-connector','Helpers/wblood-wacli'):
         info = subprocess.run(['/usr/bin/codesign','--display','--entitlements','-','--xml',
                                contents/binary], check=True, capture_output=True, timeout=10)
         actual = plistlib.loads(info.stdout) if info.stdout else {}

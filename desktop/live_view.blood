@@ -1,0 +1,994 @@
+/// What the linked inbox shows: the same list and conversation as the sample, with only what a
+/// linked device can really do.
+namespace desktop
+
+pub fn live_find_id() -> ui.Id { ui.key("root").child("cols").child("list").child("box").child("field") }
+pub fn live_chats_id() -> ui.Id { ui.key("root").child("cols").child("list").child("chats") }
+pub fn live_log_id() -> ui.Id { ui.key("root").child("cols").child("talk").child("pane").child("log") }
+
+/// The shortcuts that mean something here.
+priv fn live_answers(m: Msg) -> bool {
+    match m {
+        .StepChat(_) | .PickChat(_) | .NextUnread | .FindAnywhere | .FindHere | .ToLatest | .PickMessage(_) | .Page(_) => true
+        _ => false
+    }
+}
+
+/// The look without the open sample chat's own theme.
+priv fn Inbox.live_look(s: Inbox) -> Look {
+    let worn = s.worn(0)
+    let p = s.palette(worn.tint)
+    Look { canvas: s.palette(worn.wall).canvas, mine: p.mine, mine_soft: p.mine_soft, on_mine: p.on_mine, played: p.played, paper: worn.paper && !s.look.plain, ..s.look.clone() }
+}
+
+/// Call directly inside the window's `root`. The ids above depend on it.
+pub fn Inbox.live_view(s: Inbox, mut v: ui.View<Msg>) {
+    let l = s.live_look()
+    for k in s.shortcuts() { if live_answers(k.msg) { v.key(k.key, k.mods, k.msg.clone()) } }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    live_ground(s, mut v, l)
+    v.row("cols", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if !l.side_right { live_list(s, mut v) }
+        v.col("talk", ui.Box { w: .Fill, h: .Fill }) { mut v => live_talk(s, mut v, l) }
+        if l.side_right { live_list(s, mut v) }
+    }
+    if s.live.menu { live_menu(s, mut v) }
+    if s.live.leave != LiveLeave.No { live_sheet(s, mut v) }
+}
+
+priv fn live_ground(s: Inbox, mut v: ui.View<Msg>, l: Look) {
+    let wall = v.style(ui.Style { bg: paint(l.canvas), clip_children: true })
+    let ink = v.style(ui.Style { opacity: l.paper_ink })
+    v.row("ground", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if !l.side_right { v.spacer("list", .Fixed { pt: s.side_w() }, .Fill) }
+        v.stack("wall", ui.Box { w: .Fill, h: .Fill, style: wall }) { mut v =>
+            if l.paper { v.stack("ink", ui.Box { style: ink }) { mut v => draw_paper(mut v, s.paper, s.main_w(), s.h) } }
+        }
+        if l.side_right { v.spacer("list", .Fixed { pt: s.side_w() }, .Fill) }
+    }
+    v.decorative()
+}
+
+// Words
+
+pub fn Inbox.live_name(s: Inbox, c: DeviceChat) -> str {
+    if !c.title.trim().is_empty() { return one_line(c.title) }
+    if c.group { s.tr("Grupo sem nome", "Unnamed group") } else { s.tr("Contato sem nome", "Unnamed contact") }
+}
+
+/// The name, and the end of its number when another chat has the same name.
+pub fn Inbox.live_full(s: Inbox, c: DeviceChat) -> str {
+    let mark = s.live_mark(c.id)
+    if mark.is_empty() { s.live_name(c) } else { "${s.live_name(c)} (…$mark)" }
+}
+
+/// The same for a chat that may have left the list since.
+priv fn Inbox.live_whom(s: Inbox, t: LiveThread) -> str { if s.live_chat(t.chat) is .Some(c) { s.live_full(c) } else { t.title.clone() } }
+
+/// The most columns a name takes in the question about leaving, where three can come at once. A wide character takes two.
+priv const LEAVE_NAME: u64 = 50
+
+/// The most code points a name takes there once the question did not fit. Some characters, such as ﷽, draw far wider
+/// than their columns, and a joined one can draw as many as it has code points.
+priv const LEAVE_TIGHT: u64 = 12
+
+/// Where marks pile up in `name` enough to risk covering the lines around it, or its end. Allowing two accents in a
+/// row, and four marks counting vowel signs, is a guess that suits this warning's line height, not a rule of any
+/// language. A rare real spelling can be cut too.
+priv fn live_pile(name: str) -> u64 {
+    let (marks, accents) = (0u64, 0u64)
+    for (i, c) in std.text.char_indices(name) {
+        // The letters inside a flag such as Scotland's draw nothing.
+        if c >= 0xE0000 { continue }
+        if std.text.char_width(c) > 0 { marks = 0; accents = 0; continue }
+        marks += 1
+        if !std.text.is_alphanumeric(c) { accents += 1 }
+        if marks > 4 || accents > 2 { return i }
+    }
+    name.len()
+}
+
+/// `name`, or as many whole characters of it as there is room for and an ellipsis.
+priv fn live_cut(name: str, tight: bool) -> str {
+    let most = if tight { LEAVE_TIGHT } else { LEAVE_NAME }
+    let pile = live_pile(name)
+    let (at, end, size) = (0u64, 0u64, 0u64)
+    while end < name.len() {
+        let c = std.text.cluster_at(name, end)
+        if tight { for _ in name[end..c.end].chars() { size += 1 } } else { size += c.width }
+        if size > most || c.end > pile { return "${name[0..at].trim_end()}…" }
+        end = c.end
+        // The ellipsis needs room too.
+        if size < most { at = end }
+    }
+    name.clone()
+}
+
+/// `live_whom` for the question about leaving. What tells two names apart can be in the part that is cut, so a cut
+/// one always has the end of its number.
+priv fn Inbox.live_whom_cut(s: Inbox, t: LiveThread) -> str {
+    let (name, mark) = if s.live_chat(t.chat) is .Some(c) { (s.live_name(c), s.live_mark(c.id)) } else { (t.title.clone(), "") }
+    let cut = live_cut(name, s.live.tight)
+    if mark.is_empty() && cut != name { mark = id_end(t.chat, 4) }
+    if mark.is_empty() { cut } else { "$cut (…$mark)" }
+}
+
+/// Under the name in the header: which one of several with this name it is, or that it is a group.
+priv fn Inbox.live_which(s: Inbox, c: DeviceChat) -> str {
+    let mark = s.live_mark(c.id)
+    if mark.is_empty() { return if c.group { s.label(.Group) } else { "" } }
+    if c.group { return s.tr("Grupo com final $mark", "Group ending in $mark") }
+    if c.id.ends_with("@s.whatsapp.net") { s.tr("Número com final $mark", "Number ending in $mark") } else { s.tr("Contato com final $mark", "Contact ending in $mark") }
+}
+
+/// What an attachment is, and its symbol. Empty for plain words.
+priv fn Inbox.live_kind(s: Inbox, kind: str) -> (str, str) {
+    match kind {
+        "" | "text" => ("", "")
+        "image" => (s.tr("Foto", "Photo"), "photo")
+        "video" => (s.tr("Vídeo", "Video"), "video")
+        "gif" => ("GIF", "photo")
+        "audio" => (s.tr("Áudio", "Audio"), "mic.fill")
+        "document" => (s.tr("Documento", "Document"), "doc")
+        "sticker" => (s.tr("Figurinha", "Sticker"), "face.smiling")
+        "location" => (s.tr("Localização", "Location"), "mappin.and.ellipse")
+        "contact" => (s.tr("Contato", "Contact"), "person.crop.circle")
+        "call" => (s.tr("Ligação", "Call"), "phone")
+        "unavailable" => (s.tr("Mensagem indisponível neste Mac", "Message unavailable on this Mac"), "eye.slash")
+        _ => (s.tr("Mensagem não reconhecida", "Unsupported message"), "exclamationmark.triangle")
+    }
+}
+
+/// A message on one line, for a quote or VoiceOver.
+pub fn Inbox.live_words(s: Inbox, m: DeviceMessage) -> str {
+    let (name, _) = s.live_kind(m.kind)
+    if name.is_empty() { return one_line(m.body) }
+    if m.body.trim().is_empty() { name } else { "$name: ${one_line(m.body)}" }
+}
+
+/// Whether trying again could bring the connection back.
+priv fn Inbox.live_can_retry(s: Inbox) -> bool { !s.device.trying && !s.device.gone && !s.device_outdated() }
+
+/// Which account this is, by the end of its number. In a narrow column the digits stand alone.
+priv fn live_account(s: Inbox, mut v: ui.View<Msg>) -> str {
+    if s.device.account.is_empty() { return "" }
+    let end = "…${s.device.account}"
+    let full = s.tr("Sua conta $end", "Your account $end")
+    if v.measure_text(full, small(ui.FACE_REGULAR)) <= s.top_room() { full } else { end }
+}
+
+/// Where the connection stands, in a few words.
+pub fn Inbox.live_state(s: Inbox) -> str {
+    if s.device.trying { return s.tr("Reconectando…", "Reconnecting…") }
+    if s.device_outdated() { return s.tr("Atualize o WhatsBlood", "Update WhatsBlood") }
+    if s.device.gone || s.live.down { return s.tr("Desconectado", "Disconnected") }
+    if s.device_busy() { return s.tr("Sessão em uso", "Session in use") }
+    if s.live.met { s.tr("Sem conexão", "Offline") } else { s.tr("Conectando ao WhatsApp…", "Connecting to WhatsApp…") }
+}
+
+pub fn Inbox.live_state_why(s: Inbox) -> str {
+    if s.device.gone { return s.tr("Encerre e abra o WhatsBlood para conectar de novo.", "Quit and reopen WhatsBlood to connect again.") }
+    if s.device_outdated() { return s.tr("O WhatsApp não aceita mais esta versão. Instale a mais recente para conectar.", "WhatsApp no longer accepts this version. Install the latest one to connect.") }
+    if s.device_busy() { return s.tr("Outro programa está com ela aberta. Feche-o e reconecte.", "Another program has it open. Close it, then reconnect.") }
+    if !s.live.ready { return "" }
+    if s.live.met && !s.live.down && !s.device.managed && !s.device.trying { return s.tr("Se outro programa sincronizava esta sessão e foi fechado, reconecte.", "If another program was syncing this session and has closed, reconnect.") }
+    s.tr("Mostrando as conversas salvas neste Mac.", "Showing chats saved on this Mac.")
+}
+
+priv fn Inbox.live_say_row(s: Inbox, c: DeviceChat, line: LiveLine) -> str {
+    let who = if s.live_mark(c.id).is_empty() { s.live_name(c) } else { "${s.live_name(c)}, ${s.live_which(c)}" }
+    let kind = if c.group && s.live_mark(c.id).is_empty() { s.tr(", grupo", ", group") } else { "" }
+    let unread = if c.unread == 0 { "" } else if c.unread == 1 { s.tr(", 1 não lida", ", 1 unread") } else { s.tr(", ${c.unread} não lidas", ", ${c.unread} unread") }
+    let send = if line.told { "" } else {
+        match line.mark {
+            .Some(.Unsure) => s.tr(", envio não confirmado", ", send not confirmed")
+            .Some(_) => s.tr(", enviando uma mensagem", ", sending a message")
+            .None => ""
+        }
+    }
+    let when = if c.ts == 0 { "" } else { ", ${s.brief(c.ts)}" }
+    // A look without that line may be there to keep it from others.
+    let below = if !s.rail.row_gist { "" } else if line.lead.is_empty() { " ${line.gist.text}" } else { " ${line.lead} ${line.gist.text}" }
+    "$who$kind$unread$send$when.$below"
+}
+
+// Chat list
+
+priv fn live_list(s: Inbox, mut v: ui.View<Msg>) {
+    let l = s.rail
+    let bg = v.style(ui.Style { bg: paint(l.panel) })
+    let covered = s.live.menu || s.live.leave != LiveLeave.No
+    v.col("list", ui.Box { w: .Fixed { pt: s.side_w() }, h: .Fill, style: bg }) { mut v =>
+        let account = live_account(s, mut v)
+        side_top(s, mut v, s.label(.Chats), account) { mut v => live_refresh_disc(s, mut v) }
+        live_search(s, mut v)
+        v.col("kinds", ui.Box { h: .Fixed { pt: 44.0 }, pad: ui.Insets.xy(GUTTER, 8.0) }) { mut v =>
+            chips(mut v, l, "row", s.side_w() - 2.0 * GUTTER, [
+                Chip { key: "all", label: s.tr("Todas", "All"), on: s.live.filter == InboxFilter.All, msg: .Filter(.All) }
+                Chip { key: "unread", label: s.label(.Unread), on: s.live.filter == InboxFilter.Unread, msg: .Filter(.Unread) }
+                Chip { key: "groups", label: s.label(.Groups), on: s.live.filter == InboxFilter.Groups, msg: .Filter(.Groups) }
+            ])
+        }
+        rule(mut v, "edge", l.line)
+        if s.live.ready && !s.device.online { live_offline_strip(s, mut v) }
+        if s.live.stuck != LiveLeave.No { live_stuck(s, mut v) }
+        if !s.live.ready { live_waiting_rows(s, mut v); return }
+        let order = s.live_order()
+        if order.is_empty() { live_none(s, mut v); return }
+        v.list("chats", ui.Box { h: .Fill }, s.live.side.shown()) { mut v =>
+            let at = s.live.side.shown()
+            for i in at.first..std.num.min(at.end, order.len()) {
+                live_row(s, mut v, i, order[i], if i + 1 < order.len() { s.live.chats[order[i + 1]].id.clone() } else { "" })
+            }
+        }
+    }
+    v.on_input({ move e => match e.kind { .Wheel { dy, .. } if !covered => .Send(.ListWheel(dy)), _ => .Pass } })
+}
+
+priv fn live_refresh_disc(s: Inbox, mut v: ui.View<Msg>) {
+    let label = s.tr("Atualizar conversas", "Refresh chats")
+    if !s.live.refreshing && !s.live.down && !s.device.gone { disc(mut v, s.rail, "refresh", "arrow.clockwise", label, .Grey, DISC, action("liveRefresh")); return }
+    live_still_disc(mut v, s.rail, "refresh", "arrow.clockwise", if s.live.refreshing { s.tr("Atualizando conversas", "Refreshing chats") } else { label })
+}
+
+/// A round button that can't be pressed now. `label` says what it is or what it waits for, and VoiceOver
+/// says it is dimmed.
+priv fn live_still_disc(mut v: ui.View<Msg>, l: Look, key: str, symbol: str, label: str) {
+    let off = v.style(ui.Style { bg: paint(l.button), corners: .Capsule })
+    v.stack(key, ui.Box { w: .Fixed { pt: DISC }, h: .Fixed { pt: DISC }, style: off }) { mut v =>
+        v.system_symbol("s", symbol, DISC, 16.0, 1, .Color { color: ui.Color.from_rgb(l.idle, 1.0) })
+        unseen_name(mut v, label, DISC)
+    }
+    v.on_click(.Nothing)
+    v.describe(ui.DISABLED, "")
+}
+
+priv fn live_search(s: Inbox, mut v: ui.View<Msg>) {
+    let l = s.rail
+    let words = s.tr("Pesquisar conversas", "Search chats")
+    if !s.live.finding {
+        v.col("tools", ui.Box { h: .Fixed { pt: DISC }, pad: ui.Insets.xy(GUTTER, 0.0) }) { mut v =>
+            let st = v.style(ui.Style { bg: paint(l.well), hover_bg: paint(l.well), pressed_bg: paint(l.button), corners: .Capsule })
+            v.row("open", ui.Box { h: .Fixed { pt: DISC }, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, right: 14.0 }, style: st }) { mut v =>
+                v.system_symbol("s", "magnifyingglass", 18.0, 13.0, 1, .Color { color: ui.Color.from_rgb(l.faint, 1.0) })
+                say_fill(mut v, "t", words, plain(ui.FACE_REGULAR), l.faint)
+            }
+            v.on_click(.FindAnywhere)
+            v.describe_click_label(words)
+        }
+        return
+    }
+    v.row("box", ui.Box { h: .Fixed { pt: DISC }, align: .Center, gap: 2.0, pad: ui.Insets { left: GUTTER + 10.0, right: GUTTER + 4.0 } }) { mut v =>
+        v.paint_rect(ui.PaintRect { at: ui.Rect { x: GUTTER, y: 0.0, w: s.side_w() - 2.0 * GUTTER, h: DISC }, fill: ui.Color.from_rgb(l.well, 1.0), radius: DISC / 2.0, border_w: 1.0, border_color: ui.Color.from_rgb(l.accent, 1.0) })
+        v.system_symbol("s", "magnifyingglass", 18.0, 13.0, 1, .Color { color: ui.Color.from_rgb(l.faint, 1.0) })
+        let clear = wash(l.ink, 0.0)
+        let field = v.style(ui.Style { bg: clear, hover_bg: clear, pressed_bg: clear, font: plain(ui.FACE_REGULAR), color: paint(if s.live.field.value.is_empty() { l.faint } else { l.ink }), caret_ink: paint(l.accent), pad: ui.Insets.xy(4.0, 6.0) })
+        v.text_field("field", words, s.live.field, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: field }, { move c => Msg.FindEdit(move c) })
+        v.on_key(.Up, ui.Mods {}, .FindStep(-1))
+        v.on_key(.Down, ui.Mods {}, .FindStep(1))
+        v.on_key(.Enter, ui.Mods {}, .FindOpen)
+        v.on_key(.Escape, ui.Mods {}, .Escape)
+        disc(mut v, l, "done", "xmark", s.label(.CloseSearch), .Bare, 28.0, .Escape)
+    }
+}
+
+/// Under the filters while WhatsApp can't be reached: where things stand and the way back.
+priv fn live_offline_strip(s: Inbox, mut v: ui.View<Msg>) {
+    let l = s.rail
+    let st = v.style(ui.Style { bg: paint(l.mark) })
+    v.row("offline", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: GUTTER + ROW_PAD, right: GUTTER, top: 8.0, bottom: 8.0 }, style: st }) { mut v =>
+        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            say_fill(mut v, "state", s.live_state(), plain(ui.FACE_SEMIBOLD), l.ink)
+            v.describe_live_polite()
+            let why = s.live_state_why()
+            if !why.is_empty() { say_fill(mut v, "why", why, loose(11.5, ui.FACE_REGULAR), l.on_chosen) }
+        }
+        if (s.live.met || s.live.down || s.device_busy() || !s.device.managed) && s.live_can_retry() { push(mut v, l, "again", s.tr("Reconectar", "Reconnect"), .Tinted, action("liveReconnect")) }
+    }
+}
+
+/// Leaving did not work. What that means for the account, and what to do.
+pub fn Inbox.live_stuck_words(s: Inbox) -> str {
+    if s.live.stuck == LiveLeave.Logout { s.tr("Este Mac continua conectado à sua conta. Tente de novo ou remova pelo celular, em Dispositivos conectados.", "This Mac is still linked. Try again, or remove it on your phone in Linked Devices.") }
+    else { s.tr("Não deu para desconectar. Tente de novo ou encerre o WhatsBlood.", "Couldn’t disconnect. Try again, or quit WhatsBlood.") }
+}
+
+priv fn live_stuck(s: Inbox, mut v: ui.View<Msg>) {
+    let l = s.rail
+    let words = s.live_stuck_words()
+    let st = v.style(ui.Style { bg: paint(l.mark) })
+    v.row("stuck", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets { left: GUTTER + ROW_PAD, right: GUTTER, top: 8.0, bottom: 8.0 }, style: st }) { mut v =>
+        say_fill(mut v, "t", words, loose(12.0, ui.FACE_REGULAR), l.ink)
+        v.describe_live_polite()
+        disc(mut v, l, "hush", "xmark", s.label(.Close), .Bare, 28.0, action("liveHush"))
+    }
+}
+
+/// Where the chats will be, until the first list comes.
+priv fn live_waiting_rows(s: Inbox, mut v: ui.View<Msg>) {
+    let l = s.rail
+    let bone = v.style(ui.Style { bg: wash(l.ink, 0.07), corners: .Capsule })
+    let face = v.style(ui.Style { bg: wash(l.ink, 0.07), corners: .Circle })
+    let n = std.num.min(((s.h - 180.0) / l.row_h()).to_u64(), 8)
+    v.col("waiting", ui.Box { h: .Fill }) { mut v =>
+        for i in 0..n {
+            v.row_ix(i, ui.Box { h: .Fixed { pt: l.row_h() }, gap: 10.0, align: .Center, pad: ui.Insets.xy(l.row_margin + ROW_PAD, 0.0) }) { mut v =>
+                v.rect("face", ui.Box { w: .Fixed { pt: l.face }, h: .Fixed { pt: l.face }, style: face })
+                v.col("words", ui.Box { gap: 8.0 }) { mut v =>
+                    v.rect("name", ui.Box { w: .Fixed { pt: 96.0 + (i * 37 % 64).to_f32() }, h: .Fixed { pt: 10.0 }, style: bone })
+                    v.rect("gist", ui.Box { w: .Fixed { pt: 140.0 + (i * 53 % 72).to_f32() }, h: .Fixed { pt: 8.0 }, style: bone })
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+priv fn live_none(s: Inbox, mut v: ui.View<Msg>) {
+    let l = s.rail
+    let query = s.live.field.value.trim()
+    v.col("none", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { top: 32.0, left: GUTTER + ROW_PAD, right: GUTTER + ROW_PAD } }) { mut v =>
+        let words = if s.live.finding && !query.is_empty() { s.tr("Nenhuma conversa com “$query”", "No chats match “$query”") }
+            else if s.live.chats.is_empty() { s.tr("Nenhuma conversa neste Mac ainda", "No chats on this Mac yet") } else { s.say_none(s.live.filter) }
+        say(mut v, "t", fit(mut v, words, plain(ui.FACE_MEDIUM), s.side_w() - 2.0 * (GUTTER + ROW_PAD)), plain(ui.FACE_MEDIUM), l.ink)
+        v.describe_live_polite()
+        if s.live.filter != InboxFilter.All { push(mut v, l, "all", s.label(.ShowAll), .Tinted, .Filter(.All)) }
+        else if s.live.truncated { say(mut v, "scope", s.live_scope(), small(ui.FACE_REGULAR), l.soft) }
+    }
+}
+
+priv fn Inbox.live_scope(s: Inbox) -> str { s.tr("Só as ${s.live.chats.len()} conversas mais recentes estão aqui", "Only your ${s.live.chats.len()} most recent chats are here") }
+
+pub fn Inbox.live_gist(s: Inbox, c: DeviceChat) -> Gist {
+    if c.id != s.live.selected && s.live_at(c.id) is .Some(i) {
+        let draft = s.live.threads[i].unsent()
+        if !draft.is_empty() { return Gist { text: one_line(draft), draft: true } }
+        for x in s.live.threads[i].sends { if x.step != LiveStep.Accepted { return Gist { text: one_line(x.body) } } }
+    }
+    let (kind, _) = s.live_kind(c.preview_kind)
+    let words = one_line(c.preview)
+    Gist { text: if kind.is_empty() { words } else if words.trim().is_empty() { kind } else { "$words: $kind" } }
+}
+
+/// The line under a name. `lead` says what the person's own words there are, and `told` that it says what
+/// became of a send. `mark` is that send's symbol.
+priv struct LiveLine { gist: Gist, lead: str, told: bool, mark: Option<LiveStep> }
+
+/// A reply that is out is not a draft. Under that word, someone would send it again.
+priv fn Inbox.live_line(s: Inbox, c: DeviceChat) -> LiveLine {
+    let gist = s.live_gist(c)
+    let open = c.id == s.live.selected
+    let step: Option<LiveStep> = if s.live_at(c.id) is .Some(i) { s.live.threads[i].pending() } else { .None }
+    let told = s.rail.row_gist && !gist.draft && !open && step is .Some(_)
+    let lead = if gist.draft { s.label(.Draft) } else if !told { "" }
+        else if step == .Some(LiveStep.Unsure) { s.tr("Não confirmada:", "Unconfirmed:") } else { s.tr("Enviando…", "Sending…") }
+    // The open chat's reply shows by itself that one is on its way.
+    let mark: Option<LiveStep> = if step == .Some(LiveStep.Sending) && (told || open) { .None } else { step }
+    LiveLine { gist: move gist, lead: move lead, told, mark }
+}
+
+priv fn Inbox.live_hue(s: Inbox, c: DeviceChat) -> u64 { if s.live_mark(c.id).is_empty() { hue_of(c.title) } else { hue_of(c.id) } }
+
+/// A person's initials, or the group symbol in the same circle.
+priv fn live_face(s: Inbox, mut v: ui.View<Msg>, l: Look, c: DeviceChat, size: f32) {
+    let hue = s.live_hue(c)
+    if !c.group && !initials(c.title).is_empty() { portrait(mut v, l, "p", c.title, hue, size); return }
+    let st = v.style(ui.Style { bg: paint(if l.dark { FACE_DARK_BG[hue % 8] } else { FACE_LIGHT_BG[hue % 8] }), corners: .Circle })
+    v.stack("p", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st }) { mut v =>
+        v.system_symbol("s", if c.group { "person.2.fill" } else { "person.fill" }, size, size * 0.38, 1, .Color { color: ui.Color.from_rgb(name_ink(l, hue), 1.0) })
+        if c.group { v.describe_image(s.label(.Group)) } else { v.decorative() }
+    }
+}
+
+/// The name, with the end of its id when another chat has the same one.
+priv fn live_name_line(s: Inbox, mut v: ui.View<Msg>, l: Look, c: DeviceChat, font: ui.Font, room: f32, quiet: u32) {
+    let end = s.live_mark(c.id)
+    let mark = if end.is_empty() { "" } else { "…$end" }
+    let tag = small(ui.FACE_REGULAR)
+    let kept = std.num.min(v.measure_text(mark, tag), room * 0.5)
+    let name = fit(mut v, s.live_name(c), font, if mark.is_empty() { room } else { room - kept - 6.0 })
+    v.row("name", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        say(mut v, "t", name, font, l.ink)
+        if !mark.is_empty() { say(mut v, "id", fit(mut v, mark, tag, kept + 1.0), tag, quiet) }
+    }
+}
+
+priv fn live_badge_w(n: u64) -> f32 { if n > 999 { 48.0 } else if n > 99 { 40.0 } else if n > 9 { 32.0 } else if n > 0 { 24.0 } else { 0.0 } }
+
+/// `next` is the chat under this one, empty at the end. No line is drawn beside the open chat's card.
+priv fn live_row(s: Inbox, mut v: ui.View<Msg>, at: u64, c: u64, next: str) {
+    let l = s.rail
+    let .Some(chat) = s.live.chats.get_view(c) else { return }
+    let open = chat.id == s.live.selected
+    let cursor = s.live.finding && chat.id == s.live.cursor
+    let lit = open || cursor
+    let quiet = if lit { l.on_chosen } else { l.soft }
+    let room = s.side_w() - 2.0 * (l.row_margin + ROW_PAD) - l.face - 10.0
+    let gist_font = l.type(l.gist_pt, l.row_line, ui.FACE_MEDIUM)
+    let line = std.num.max(l.row_line, 20.0)
+    let under = s.live_line(chat)
+    let said = s.live_say_row(chat, under)
+    let marks = live_badge_w(chat.unread) + (if under.mark is .Some(_) { MARK + MARK_GAP } else { 0.0 })
+    let last = next.is_empty()
+    let scoped = last && s.live.truncated && s.live.filter == InboxFilter.All
+    v.col_ix(at, ui.Box { h: .Fixed { pt: l.row_h() + (if scoped { 40.0 } else if last { 8.0 } else { 0.0 }) }, pad: ui.Insets.xy(l.row_margin, 0.0) }) { mut v =>
+        let st = v.style(row_style(l, lit))
+        v.row("row", ui.Box { h: .Fixed { pt: l.row_h() - 1.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0), style: st }) { mut v =>
+            v.stack("face", ui.Box { w: .Fixed { pt: l.face }, h: .Fixed { pt: l.face } }) { mut v =>
+                unseen_name(mut v, said, l.face)
+                live_face(s, mut v, l, chat, l.face)
+                v.decorative()
+            }
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                v.row("a", ui.Box { h: .Fixed { pt: line }, gap: 8.0, align: .Center }) { mut v =>
+                    let when = s.brief(chat.ts)
+                    let left = room - v.measure_text(when, gist_font) - 10.0 - (if l.row_gist { 0.0 } else { marks + 4.0 })
+                    live_name_line(s, mut v, l, chat, l.type(l.name_pt, l.row_line, ui.FACE_BOLD), left, quiet)
+                    if !l.row_gist { live_marks(s, mut v, chat, under.mark, quiet) }
+                    say(mut v, "when", when, gist_font, if chat.unread > 0 && !lit { l.accent } else { quiet })
+                }
+                if l.row_gist { v.row("b", ui.Box { h: .Fixed { pt: line }, gap: MARK_GAP, align: .Center }) { mut v =>
+                    let left = room - marks
+                    if !under.lead.is_empty() {
+                        let lead = fit(mut v, under.lead, gist_font, left)
+                        left -= v.measure_text(lead, gist_font) + MARK_GAP
+                        // The accent is too faint on the lit row.
+                        say(mut v, "lead", lead, gist_font, if lit { l.ink } else { l.accent })
+                    }
+                    let words = fit(mut v, under.gist.text, gist_font, left)
+                    say_fill(mut v, "gist", words, gist_font, quiet)
+                    live_marks(s, mut v, chat, under.mark, quiet)
+                } }
+            }
+            v.decorative()
+        }
+        v.on_click(.Menu { name: "liveOpen:${chat.id}", chat: 0, id: 0 })
+        v.describe_click_label(said)
+        if l.row_rules && !last && !lit && next != s.live.selected {
+            v.row("line", ui.Box { h: .Fixed { pt: 1.0 }, pad: ui.Insets { left: ROW_PAD + l.face + 10.0, right: ROW_PAD } }) { mut v => rule(mut v, "r", l.line) }
+        }
+        // A short list must not pass for all of them.
+        if scoped {
+            v.row("scope", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }) { mut v => say(mut v, "t", s.live_scope(), small(ui.FACE_REGULAR), l.soft) }
+        }
+    }
+}
+
+/// For the eye only. `live_say_row` has the words.
+priv fn live_marks(s: Inbox, mut v: ui.View<Msg>, chat: DeviceChat, step: Option<LiveStep>, quiet: u32) {
+    let l = s.rail
+    if step == .Some(LiveStep.Unsure) { v.system_symbol("unsure", "exclamationmark.triangle", MARK, 12.0, 1, .Color { color: ui.Color.from_rgb(l.accent, 1.0) }) }
+    else if step is .Some(_) { v.system_symbol("sending", "clock", MARK, 12.0, 1, .Color { color: ui.Color.from_rgb(quiet, 1.0) }) }
+    if chat.unread > 0 { count_badge(mut v, l, "n", chat.unread) }
+}
+
+// Conversation
+
+priv fn live_talk(s: Inbox, mut v: ui.View<Msg>, l: Look) {
+    let .Some(i) = s.live_at(s.live.selected) else { live_no_chat(s, mut v, l); return }
+    let .Some(t) = s.live.threads.get_view(i) else { return }
+    let .Some(chat) = s.live_chat(s.live.selected) else {
+        let why = if t.draft.trim().is_empty() { s.tr("Ela saiu da lista deste Mac.", "It left the list on this Mac.") } else { s.tr("Ela saiu da lista deste Mac. Seu rascunho continua guardado.", "It left the list on this Mac. Your draft is still here.") }
+        middle(mut v, l, "bubble.left", s.tr("${t.title} não está mais aqui", "${t.title} isn’t here anymore"), why) { _ => }
+        return
+    }
+    live_header(s, mut v, l, chat)
+    live_pages(s, mut v, l, t)
+    let covered = s.live.menu || s.live.leave != LiveLeave.No
+    v.stack("pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if !t.rows.is_empty() { live_log(s, mut v, l, chat, t); live_floats(s, mut v, l, t) } else { live_blank(s, mut v, l, t) }
+    }
+    v.on_input({ move e => match e.kind { .Wheel { dy, .. } if !covered => .Send(.Wheel(dy)), _ => .Pass } })
+    v.col("reply", ui.Box {}) { mut v =>
+        live_note(s, mut v, l, t)
+        if chat.can_send { live_composer(s, mut v, l, t) } else {
+            let bar = v.style(ui.Style { bg: paint(l.bar) })
+            rule(mut v, "edge", l.line)
+            v.row("closed", ui.Box { h: .Fixed { pt: 43.0 }, align: .Center, justify: .Center, style: bar }) { mut v =>
+                say(mut v, "t", s.tr("Você não pode enviar mensagens aqui.", "You can’t send messages here."), plain(ui.FACE_REGULAR), l.soft)
+            }
+        }
+    }
+}
+
+/// Nothing opens by itself, so a chat is only read when someone chooses it.
+priv fn live_no_chat(s: Inbox, mut v: ui.View<Msg>, l: Look) {
+    if s.live.ready {
+        if s.live.chats.is_empty() { middle(mut v, l, "bubble.left", s.tr("Nenhuma conversa neste Mac ainda", "No chats on this Mac yet"), s.tr("Elas aparecem aqui quando o celular as enviar.", "They show up here as your phone sends them.")) { _ => } }
+        else { middle(mut v, l, "bubble.left", s.tr("Escolha uma conversa", "Choose a chat"), s.tr("Pressione ⌘K para pesquisar pelo nome.", "Press ⌘K to search by name.")) { _ => } }
+        return
+    }
+    if s.live.down || s.device.gone || s.device_busy() {
+        middle(mut v, l, "exclamationmark.triangle", s.live_state(), if s.device.gone || s.device_outdated() || s.device_busy() { s.live_state_why() } else { s.tr("Suas conversas não puderam ser carregadas.", "Your chats couldn’t be loaded.") }) { mut v =>
+            if s.live_can_retry() { push(mut v, l, "again", s.tr("Reconectar", "Reconnect"), .Tinted, action("liveReconnect")) }
+        }
+        return
+    }
+    middle(mut v, l, "bubble.left", s.tr("Carregando suas conversas…", "Loading your chats…"), s.tr("Na primeira vez, pode demorar um pouco.", "The first time can take a while.")) { _ => }
+}
+
+priv fn live_header(s: Inbox, mut v: ui.View<Msg>, l: Look, chat: DeviceChat) {
+    let under = s.live_which(chat)
+    let bar = v.style(ui.Style { bg: paint(l.bar) })
+    let lead = if l.side_right { LIGHTS } else { GUTTER }
+    v.row("header", ui.Box { h: .Fixed { pt: l.header }, gap: 10.0, align: .Center, pad: ui.Insets { left: lead, right: GUTTER }, style: bar }) { mut v =>
+        live_face(s, mut v, l, chat, DISC)
+        v.col("name", ui.Box {}) { mut v =>
+            let room = s.main_w() - lead - GUTTER - DISC - 18.0
+            let font = l.type(l.title_pt, l.title_line, ui.FACE_SEMIBOLD)
+            say(mut v, "t", fit(mut v, s.live_name(chat), font, room), font, l.ink)
+            v.describe_heading()
+            if !under.is_empty() { say(mut v, "u", fit(mut v, under, small(ui.FACE_REGULAR), room), small(ui.FACE_REGULAR), l.soft) }
+        }
+    }
+}
+
+/// In the messages' place while there are none, and why.
+priv fn live_blank(s: Inbox, mut v: ui.View<Msg>, l: Look, t: LiveThread) {
+    if t.failed {
+        middle(mut v, l, "exclamationmark.triangle", s.tr("As mensagens não carregaram", "Couldn’t load the messages"), s.tr("A conversa continua no seu celular.", "The chat is still on your phone.")) { mut v =>
+            push(mut v, l, "retry", s.tr("Tentar de novo", "Try again"), .Tinted, action("liveAgain"))
+        }
+        return
+    }
+    if t.loaded && t.earlier && !t.later {
+        middle(mut v, l, "bubble.left", s.tr("Nada recente para mostrar", "Nothing recent to show"), s.tr("Há mensagens anteriores neste Mac.", "There are earlier messages on this Mac.")) { mut v => live_earlier(s, mut v, l, t) }
+        return
+    }
+    if t.loaded { middle(mut v, l, "bubble.left", s.tr("Nenhuma mensagem neste Mac ainda", "No messages on this Mac yet"), s.tr("O histórico pode estar só no celular.", "Earlier history may only be on your phone.")) { _ => }; return }
+    if t.stale { middle(mut v, l, "bubble.left", s.live_state(), s.tr("As mensagens carregam quando a conexão voltar.", "Messages load once the connection is back.")) { _ => }; return }
+    v.col("loading", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        plaque(mut v, l, s.tr("Carregando mensagens…", "Loading messages…"), small(ui.FACE_REGULAR), l.raised, l.ink)
+        v.describe_live_polite()
+    }
+}
+
+priv fn LiveThread.starts(t: LiveThread, s: Inbox, i: u64) -> bool {
+    if i == 0 || t.rows[i].id == t.divider { return true }
+    let .Some(a) = t.rows.get_view(i - 1) else { return true }
+    let .Some(b) = t.rows.get_view(i) else { return true }
+    a.sender != b.sender || a.mine != b.mine || b.ts > a.ts + 300 || !s.same_day(a.ts, b.ts)
+}
+
+priv fn live_log(s: Inbox, mut v: ui.View<Msg>, l: Look, chat: DeviceChat, t: LiveThread) {
+    let at = t.list.shown()
+    v.list("log", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+        for row in at.first..std.num.min(at.end, t.rows.len()) { live_message(s, mut v, l, chat, t, row) }
+    }
+}
+
+priv fn live_message(s: Inbox, mut v: ui.View<Msg>, l: Look, chat: DeviceChat, t: LiveThread, row: u64) {
+    let .Some(m) = t.rows.get_view(row) else { return }
+    let starts = t.starts(s, row)
+    let ends = row + 1 == t.rows.len() || t.starts(s, row + 1)
+    let day = m.ts > 0 && (if row == 0 { true } else { !s.same_day(t.rows[row - 1].ts, m.ts) })
+    let picked = !m.id.is_empty() && m.id == t.picked
+    let held = picked || v.hover_within(live_log_id().index(row).child("m"))
+    let fresh = !m.id.is_empty() && m.id == t.divider
+    v.col_ix(row, ui.Box {}) { mut v =>
+        if row == 0 { live_origin(s, mut v, l, t) }
+        if day { v.row("day", ui.Box { justify: .Center, pad: ui.Insets { top: 12.0, bottom: 8.0 } }) { mut v => plaque(mut v, l, s.day(m.ts), small(ui.FACE_SEMIBOLD), l.raised, l.ink) } }
+        if fresh { v.row("fresh", ui.Box { justify: .Center, pad: ui.Insets { top: 8.0, bottom: 8.0 } }) { mut v => plaque(mut v, l, s.say_fresh(t.fresh), small(ui.FACE_SEMIBOLD), l.chip, l.on_chip) } }
+        if starts && !day && !fresh { gap_h(mut v, "air", l.apart - l.near) }
+        let st = v.style(ui.Style { bg: if picked { wash(l.thread, if l.dark { 0.12 } else { 0.16 }) } else { wash(l.ink, 0.0) } })
+        v.stack("m", ui.Box { pad: ui.Insets.xy(s.margin() - TAIL, l.near / 2.0), style: st }) { mut v =>
+            unseen_name(mut v, s.live_say_before(m, chat, t.just_sent(m.id)), DISC)
+            live_bubble(s, mut v, l, m, LiveBubble { faces: chat.group && !m.mine, starts, ends, reply: held && chat.can_send && !m.id.is_empty() && !m.no_reply, sent: t.just_sent(m.id) })
+        }
+        if !m.id.is_empty() {
+            v.on_click(.Menu { name: "livePick:${m.id}", chat: 0, id: 0 })
+            v.describe_click_label(s.live_say_message(m, chat))
+        }
+        if row + 1 == t.rows.len() { gap_h(mut v, "end", 8.0) }
+    }
+}
+
+/// Who wrote it. In a chat with one person that is the name on top, whatever came with the message.
+priv fn Inbox.live_who(s: Inbox, m: DeviceMessage, chat: DeviceChat) -> str {
+    if m.mine { return s.label(.You) }
+    if !chat.group { return s.live_name(chat) }
+    if m.sender.trim().is_empty() { s.tr("Participante sem nome", "Unnamed member") } else { one_line(m.sender) }
+}
+
+/// The start of `text`, so the message itself still fits in a name. The toolkit cuts one at 512 bytes.
+priv fn live_start(text: str, most: u64) -> str {
+    let line = one_line(text)
+    if line.len() <= most { line } else { "${line[0..std.text.floor_char_boundary(line, most)].trim_end()}…" }
+}
+
+/// What VoiceOver hears before a message's own words: who, when and what it answers.
+priv fn Inbox.live_say_before(s: Inbox, m: DeviceMessage, chat: DeviceChat, sent: bool) -> str {
+    let time = if m.ts == 0 { "" } else { s.clock(m.ts) }
+    let when = if time.is_empty() { "" } else if sent { s.tr(", enviada às $time", ", sent at $time") } else { ", $time" }
+    let said = live_start(m.quote, 160)
+    let quote = if said.is_empty() { "" } else { s.tr(" Responde a: $said.", " Replying to: $said.") }
+    "${live_start(s.live_who(m, chat), 120)}$when.$quote"
+}
+
+priv fn Inbox.live_say_message(s: Inbox, m: DeviceMessage, chat: DeviceChat) -> str {
+    let who = s.live_who(m, chat)
+    let quote = if m.quote.is_empty() { "" } else { s.tr(" Responde a: ${one_line(m.quote)}.", " Replying to: ${one_line(m.quote)}.") }
+    let when = if m.ts == 0 { "" } else { ", ${s.clock(m.ts)}" }
+    "$who$when.$quote ${s.live_words(m)}"
+}
+
+@derive(Copy)
+priv struct LiveBubble { faces: bool, starts: bool, ends: bool, reply: bool, sent: bool }
+
+/// The most quoted lines a bubble shows.
+priv const LIVE_QUOTE: u64 = 3
+
+/// How wide the words in a bubble may be.
+priv fn Inbox.live_room(s: Inbox, l: Look, faces: bool) -> f32 {
+    std.f32.floor(std.num.min(l.message_w, (s.main_w() - 2.0 * s.margin()) * 0.8) - (if faces { FACE + TAIL } else { 0.0 }) - 2.0 * l.bubble_x)
+}
+
+/// How wide `text` is on its own lines, or `room` once it has to wrap.
+priv fn live_wide(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> f32 {
+    let wide: f32 = 0.0
+    for part in std.text.split(text, "\n") {
+        // Longer than any line that fits, so there is nothing to measure.
+        if part.len() > 2000 { return room }
+        wide = std.num.max(wide, v.measure_text(part, font))
+        if wide > room { return room }
+    }
+    wide
+}
+
+priv fn live_bubble(s: Inbox, mut v: ui.View<Msg>, l: Look, m: DeviceMessage, b: LiveBubble) {
+    let shape = Bubble { bg: if m.mine { l.mine } else { l.raised }, mine: m.mine, pointed: b.ends && l.tails }
+    v.col("b", ui.Box { align: if m.mine { .End } else { .Start } }) { mut v =>
+        v.row("line", ui.Box { w: .Hug, align: .End }) { mut v =>
+            if b.reply && m.mine { live_answer_disc(s, mut v, l, m.id) }
+            if b.faces {
+                v.spacer("by", .Fixed { pt: TAIL }, .Fixed { pt: 1.0 })
+                if b.ends { portrait(mut v, l, "face", m.sender, hue_of(m.sender), FACE); v.decorative() } else { v.spacer("face", .Fixed { pt: FACE }, .Fixed { pt: 1.0 }) }
+            }
+            if !m.mine { shape.hang(mut v) }
+            let st = v.style(shape.style(l))
+            v.col("in", ui.Box { w: .Hug, pad: ui.Insets.xy(l.bubble_x, l.bubble_y), style: st }) { mut v => live_inside(s, mut v, l, m, b) }
+            if m.mine { shape.hang(mut v) }
+            if b.reply && !m.mine { live_answer_disc(s, mut v, l, m.id) }
+        }
+    }
+}
+
+priv fn live_answer_disc(s: Inbox, mut v: ui.View<Msg>, l: Look, id: str) {
+    v.row("answer_at", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
+        disc(mut v, l, "answer", "arrowshape.turn.up.left", s.tr("Responder", "Reply"), .Float, 28.0, .Menu { name: "liveReply:$id", chat: 0, id: 0 })
+    }
+}
+
+/// Who, what it answers, what it is, the words and the time. The time shares a single line when both fit.
+/// VoiceOver has all but what it is and the words from `live_say_before`.
+priv fn live_inside(s: Inbox, mut v: ui.View<Msg>, l: Look, m: DeviceMessage, b: LiveBubble) {
+    let room = s.live_room(l, b.faces)
+    let who = l.prose(l.body_pt - 1.0, l.body_line - 1.0, ui.FACE_SEMIBOLD)
+    let body = body_font(l)
+    let quiet = if m.mine { l.mine_soft } else { l.soft }
+    let faint = if m.mine { l.mine_soft } else { l.faint }
+    let name = if b.faces && b.starts { fit(mut v, if m.sender.trim().is_empty() { s.tr("Participante sem nome", "Unnamed member") } else { m.sender }, who, room) } else { "" }
+    let (kind, symbol) = s.live_kind(m.kind)
+    let text = m.body.trim()
+    let time = if m.ts == 0 { "" } else { s.clock(m.ts) }
+    // Accepted by WhatsApp. Nothing here knows whether it was delivered or read.
+    let stamp = if b.sent { s.tr("Enviada $time", "Sent $time") } else { time }
+    let stamp_w = v.measure_text(stamp, stamp_font())
+    let quote = if m.quote.is_empty() { [] } else { wrap(mut v, m.quote, said_font(l), room - QUOTE_TRIM, LIVE_QUOTE) }
+    let words_w = if text.is_empty() { 0.0 } else { live_wide(mut v, text, body, room) }
+    let one = !text.is_empty() && !text.contains("\n") && words_w + 12.0 + stamp_w <= room
+    let wide = std.num.max(if one { words_w + 12.0 + stamp_w } else { words_w }, stamp_w)
+    wide = std.num.max(wide, v.measure_text(name, who))
+    if !kind.is_empty() { wide = std.num.max(wide, 22.0 + v.measure_text(kind, body)) }
+    for q in quote { wide = std.num.max(wide, QUOTE_TRIM + v.measure_text(q, said_font(l))) }
+    let wide = std.num.min(std.f32.ceil(wide) + 1.0, room + 1.0)
+    v.col("words", ui.Box { w: .Fixed { pt: wide } }) { mut v =>
+        if !name.is_empty() { say(mut v, "who", name, who, name_ink(l, hue_of(m.sender))); v.decorative() }
+        if !name.is_empty() && !quote.is_empty() { gap_h(mut v, "over", 3.0) }
+        if !quote.is_empty() { live_quote(mut v, l, "quote", "", quote, wide, l.accent, quiet); v.decorative(); gap_h(mut v, "under", 4.0) }
+        if !kind.is_empty() {
+            v.row("kind", ui.Box { h: .Fixed { pt: 20.0 }, gap: 4.0, align: .Center }) { mut v =>
+                v.system_symbol("s", symbol, 18.0, 13.0, 1, .Color { color: ui.Color.from_rgb(quiet, 1.0) })
+                say(mut v, "t", fit(mut v, kind, body, wide - 22.0), body, quiet)
+            }
+        }
+        let st = v.style(ui.Style { font: if one { body } else { live_loose(l) }, color: paint(l.ink) })
+        if !text.is_empty() && !one { v.text_box("t", text, .Fixed { pt: wide }, .Hug, st) }
+        v.row("last", ui.Box { align: .End, justify: .End }) { mut v =>
+            if one {
+                v.text_box("t", text, .Hug, .Fixed { pt: body.line_height }, st)
+                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+            }
+            if !stamp.is_empty() { say(mut v, "when", stamp, stamp_font(), faint); v.decorative() }
+        }
+    }
+}
+
+/// Body text at the face's own line height, which wrapped text needs on the Mac.
+priv fn live_loose(l: Look) -> ui.Font { ui.Font.sized(l.body_pt, l.prose(l.body_pt, l.body_line, ui.FACE_REGULAR).face) }
+
+priv fn live_quote(mut v: ui.View<Msg>, l: Look, key: str, who: str, lines: Vec<str>, w: f32, edge: u32, soft: u32) {
+    let (name, said) = (l.prose(l.body_pt - 1.0, l.body_line, ui.FACE_SEMIBOLD), said_font(l))
+    let h = lines.len().to_f32() * said.line_height + (if who.is_empty() { 0.0 } else { name.line_height }) + 12.0
+    let st = v.style(ui.Style { bg: wash(l.ink, if l.dark { 0.07 } else { 0.05 }), radius: 8.0, clip_children: true })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
+        let bar = v.style(ui.Style { bg: paint(edge) })
+        v.rect("edge", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: bar })
+        v.col("in", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+            if !who.is_empty() { say(mut v, "who", fit(mut v, who, name, w - QUOTE_TRIM), name, edge) }
+            for i in 0..lines.len() { say(mut v, "l$i", lines[i], said, soft) }
+        }
+    }
+}
+
+/// The way back to the newest message, with how many arrived meanwhile.
+priv fn live_floats(s: Inbox, mut v: ui.View<Msg>, l: Look, t: LiveThread) {
+    // In history the bar on top leads back.
+    if t.later || t.stick || t.below == 0 && t.room_below() <= ui.engine.units(120.0) { return }
+    v.col("corner", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: s.margin(), bottom: 10.0 } }) { mut v =>
+        if t.below == 0 { disc(mut v, l, "down", "chevron.down", s.label(.Latest), .Float, DISC, .ToLatest); return }
+        let st = v.style(ui.Style { hover_bg: paint(l.chosen), pressed_bg: paint(l.line), ..floating(l) })
+        v.row("down", ui.Box { w: .Hug, h: .Fixed { pt: DISC }, gap: 4.0, align: .Center, pad: ui.Insets { left: 9.0, right: 8.0 }, style: st }) { mut v =>
+            v.stack("to", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 } }) { mut v =>
+                unseen_name(mut v, s.say_below(t.below), 18.0)
+                v.system_symbol("s", "chevron.down", 18.0, 14.0, 1, .Color { color: ui.Color.from_rgb(l.ink, 1.0) })
+            }
+            count_badge(mut v, l, "n", t.below)
+            v.decorative()
+        }
+        v.on_click(.ToLatest)
+        v.describe_click_label(s.say_below(t.below))
+    }
+}
+
+// Writing
+
+/// Above the reply when there is something to know before sending. One at a time, the most serious first.
+priv fn live_note(s: Inbox, mut v: ui.View<Msg>, l: Look, t: LiveThread) {
+    let gate = s.live_gate()
+    let unsure = t.pending() == .Some(LiveStep.Unsure)
+    let kept = s.tr("Seu texto continua aqui.", "Your text is still here.")
+    let whom = s.live_whom(t)
+    let words = if unsure { s.tr("Não deu para confirmar se sua mensagem para $whom foi enviada. Confira no celular.", "We couldn’t confirm your message to $whom was sent. Check your phone.") }
+        else if !t.refused.is_empty() {
+            match t.refused {
+                "offline" => s.tr("Não enviada para $whom: sem conexão. $kept", "Not sent to $whom: there was no connection. $kept")
+                "busy" => s.tr("Não enviada para $whom: há envios demais na fila. $kept", "Not sent to $whom: too many messages are waiting. $kept")
+                "invalid" => s.tr("Não enviada para $whom: o WhatsBlood não aceitou esta mensagem. $kept", "Not sent to $whom: WhatsBlood couldn’t accept this message. $kept")
+                _ => s.tr("Não enviada para $whom. $kept", "Not sent to $whom. $kept")
+            }
+        }
+        else if gate == LiveGate.Orphan && t.later { s.tr("A mensagem citada não está nesta página. Volte até ela ou remova a citação para enviar só o texto.", "The quoted message isn’t on this page. Go back to it, or remove the quote to send your text by itself.") }
+        else if gate == LiveGate.Orphan { s.tr("A mensagem citada não pode mais ser respondida aqui. Remova a citação para enviar só o texto.", "The quoted message can no longer be answered here. Remove the quote to send your text by itself.") }
+        else if t.copy_missing() { s.tr("O WhatsApp aceitou sua mensagem para $whom, mas a cópia deste Mac pode estar faltando. Confira no celular. Não precisa enviar de novo.", "WhatsApp accepted your message to $whom, but this Mac’s copy may be missing. Check your phone. There’s no need to send it again.") }
+        else if t.failed && !t.rows.is_empty() { s.tr("Não deu para atualizar esta conversa.", "Couldn’t update this chat.") }
+        else if gate == LiveGate.Offline && s.device_outdated() { s.tr("Para enviar, atualize o WhatsBlood. Rascunhos se perdem ao encerrar o app.", "To send, update WhatsBlood. Drafts are lost when you quit the app.") }
+        else if gate == LiveGate.Offline && s.device.leaving.is_empty() { s.tr("Você pode escrever agora e enviar quando a conexão voltar.", "You can write now and send once the connection is back.") }
+        else { "" }
+    if words.is_empty() { return }
+    let st = v.style(ui.Style { bg: paint(l.mark), radius: 12.0 })
+    v.col("above", ui.Box { pad: ui.Insets { left: s.margin(), right: s.margin(), top: 4.0, bottom: 8.0 } }) { mut v =>
+        if unsure {
+            v.col("note", ui.Box { gap: 8.0, pad: ui.Insets { left: 16.0, right: 8.0, top: 10.0, bottom: 8.0 }, style: st }) { mut v =>
+                say_fill(mut v, "t", words, loose(13.0, ui.FACE_REGULAR), l.ink)
+                v.describe_live_polite()
+                v.row("settle", ui.Box { gap: 8.0, align: .Center, justify: .End }) { mut v =>
+                    push(mut v, l, "didnt", s.tr("Não foi enviada", "It wasn’t sent"), .Tinted, .Menu { name: "liveDidnt:${t.chat}", chat: 0, id: 0 })
+                    push(mut v, l, "went", s.tr("Foi enviada", "It was sent"), .Tinted, .Menu { name: "liveWent:${t.chat}", chat: 0, id: 0 })
+                }
+            }
+            return
+        }
+        v.row("note", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, right: 8.0, top: 8.0, bottom: 8.0 }, style: st }) { mut v =>
+            say_fill(mut v, "t", words, loose(13.0, ui.FACE_REGULAR), l.ink)
+            v.describe_live_polite()
+            if !t.refused.is_empty() {
+                if gate == LiveGate.Ready { push(mut v, l, "resend", s.tr("Enviar de novo", "Send again"), .Tinted, .Send) }
+            } else if gate == LiveGate.Orphan { push(mut v, l, "unquote", s.tr("Remover citação", "Remove quote"), .Tinted, action("liveNoReply")) }
+            else if t.copy_missing() { disc(mut v, l, "noted", "xmark", s.label(.Close), .Bare, 28.0, .Menu { name: "liveNoted:${t.chat}", chat: 0, id: 0 }) }
+            else if t.failed { push(mut v, l, "retry", s.tr("Tentar de novo", "Try again"), .Tinted, action("liveAgain")) }
+        }
+    }
+}
+
+/// The message being answered, on the same edges as the reply.
+priv fn live_reply_strip(s: Inbox, mut v: ui.View<Msg>, l: Look, t: LiveThread) {
+    if t.reply.id.is_empty() { return }
+    let bar = v.style(ui.Style { bg: paint(l.bar) })
+    let w = s.main_w() - 2.0 * s.margin() - DISC - 8.0
+    let who = if t.reply.mine { s.label(.You) } else if t.reply.who.is_empty() { if s.live_chat(t.chat) is .Some(c) { s.live_name(c) } else { t.title.clone() } } else { t.reply.who.clone() }
+    let ink = if t.reply.mine { l.accent } else { name_ink(l, hue_of(who)) }
+    v.row("answering", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: s.margin(), right: s.margin(), top: 8.0, bottom: 4.0 }, style: bar }) { mut v =>
+        live_quote(mut v, l, "to", who, [fit(mut v, t.reply.text, said_font(l), w - QUOTE_TRIM)], w, ink, l.soft)
+        disc(mut v, l, "cancel", "xmark", s.tr("Cancelar resposta", "Cancel reply"), .Bare, DISC, action("liveNoReply"))
+    }
+}
+
+/// What an empty reply shows, and what VoiceOver calls the editor. It names nobody.
+pub fn Inbox.live_hint(s: Inbox) -> str {
+    if s.device.online && s.device.leaving.is_empty() { s.tr("Mensagem", "Message") } else { s.tr("Rascunho de mensagem", "Draft message") }
+}
+
+priv fn live_composer(s: Inbox, mut v: ui.View<Msg>, l: Look, t: LiveThread) {
+    let line = l.body_line
+    let tall = std.num.clamp(s.composer_h, line, line * 7.0)
+    let slot = std.num.max(32.0, line + 12.0)
+    let bar = v.style(ui.Style { bg: paint(l.bar) })
+    rule(mut v, "edge", l.line)
+    live_reply_strip(s, mut v, l, t)
+    v.row("composer", ui.Box { gap: 8.0, align: .End, pad: ui.Insets { left: s.margin(), right: s.margin(), top: 3.0, bottom: 4.0 }, style: bar }) { mut v =>
+        v.col("well", ui.Box { pad: ui.Insets.xy(0.0, std.num.max((DISC - slot) / 2.0, 0.0)) }) { mut v =>
+            let box = v.style(ui.Style { bg: paint(l.slot), radius: slot / 2.0, border_w: if l.dark { 0.0 } else { 1.0 }, border: paint(l.line) })
+            v.col("t", ui.Box { pad: ui.Insets.xy(14.0, (slot - line) / 2.0), style: box }) { mut v =>
+                if s.live_editor() { v.surface("text", COMPOSER_SLOT, .Fill, .Fixed { pt: tall }) } else {
+                    // The native text would float over the question, so the scene stands in for it.
+                    let empty = t.draft.is_empty()
+                    let still = v.style(ui.Style { font: body_font(l), color: paint(if empty { l.faint } else { l.ink }) })
+                    v.text_box("still", if empty { s.live_hint() } else { t.draft.clone() }, .Fill, .Fixed { pt: tall }, still)
+                }
+            }
+        }
+        match s.live_gate() {
+            .Ready => { let whom = s.live_whom(t); disc(mut v, l, "send", "paperplane.fill", s.tr("Enviar para $whom", "Send to $whom"), .Solid, DISC, .Send) }
+            .Busy => live_still_disc(mut v, l, "send", "clock", s.tr("Enviando…", "Sending…"))
+            .Empty => live_still_disc(mut v, l, "send", "paperplane.fill", s.tr("Enviar. Escreva uma mensagem primeiro.", "Send. Write a message first."))
+            .Turning => live_still_disc(mut v, l, "send", "paperplane.fill", s.tr("Enviar. Espere as mensagens carregarem.", "Send. Wait for the messages to load."))
+            .Offline => live_still_disc(mut v, l, "send", "paperplane.fill", s.tr("Enviar. Espere a conexão voltar.", "Send. Wait for the connection."))
+            _ => live_still_disc(mut v, l, "send", "paperplane.fill", s.tr("Enviar. Resolva o aviso acima primeiro.", "Send. Settle the notice above first."))
+        }
+    }
+}
+
+// Menu and leaving
+
+/// How far a cover goes past the window. A list can end a rounding error below it, and the toolkit
+/// leaves a row to Tab and VoiceOver unless the cover reaches every bit of it.
+priv const COVER: f32 = 1.0
+
+priv fn Inbox.live_items(s: Inbox) -> Vec<Choice> {
+    let items: Vec<Choice> = []
+    if !s.live.down && !s.device.gone { items.push(item("liveRefresh", s.tr("Atualizar conversas", "Refresh chats"), "arrow.clockwise")) }
+    if !s.device.online && s.live_can_retry() { items.push(item("liveReconnect", s.tr("Reconectar", "Reconnect"), "link")) }
+    items.push(item("liveTheme", if s.look.dark { s.tr("Modo claro", "Light mode") } else { s.tr("Modo escuro", "Dark mode") }, if s.look.dark { "sun.max" } else { "moon" }))
+    items.push(item("liveLanguage", s.tr("English", "Português"), "globe"))
+    items.push(Choice { group: true, ..item("liveDisconnect", s.tr("Desconectar…", "Disconnect…"), "eject") })
+    if s.device.managed && !s.device.gone { items.push(Choice { danger: true, ..item("liveLogout", s.tr("Remover este Mac…", "Unlink this Mac…"), "trash") }) }
+    items
+}
+
+priv fn live_menu(s: Inbox, mut v: ui.View<Msg>) {
+    let l = s.look
+    let items = s.live_items()
+    let h = 10.0 + 28.0 * items.len().to_f32() + 9.0
+    // As overlays, the window behind the menu and the card itself take the click, and Tab and VoiceOver
+    // stay out of what is covered.
+    v.stack("pop", ui.Box { w: .Fixed { pt: s.w + COVER }, h: .Fixed { pt: s.h + COVER }, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        let clear = wash(l.ink, 0.0)
+        // A click anywhere else closes it. For Tab and VoiceOver that is a button, ringed as the card.
+        v.button_box("away", s.label(.Close), .Fill, .Fill, v.style(ui.Style { bg: clear, hover_bg: clear, pressed_bg: clear, color: clear }), action("close"))
+        let card = v.style(ui.Style { overlay: true, focus_for: ui.key("root").child("pop").child("away"), ..pop_style(l, 12.0) })
+        v.col("at", ui.Box { pad: ui.Insets { left: std.num.clamp(s.side_x() + s.side_lead() - 3.0, 6.0, s.w - 246.0), top: l.header - 9.0 } }) { mut v =>
+            v.col("menu", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: h }, pad: ui.Insets.all(5.0), style: card }) { mut v =>
+                // The page's own Escape is behind the menu.
+                v.key(.Escape, ui.Mods {}, .Escape)
+                for c in items {
+                    if c.group { v.col("gap", ui.Box { h: .Fixed { pt: 9.0 }, pad: ui.Insets.xy(11.0, 4.0) }) { mut v => rule(mut v, "r", l.line) } }
+                    let ink = if c.danger { live_red(l) } else { l.ink }
+                    let st = v.style(ui.Style { bg: wash(l.ink, 0.0), hover_bg: wash(l.ink, 0.08), pressed_bg: wash(l.ink, 0.14), radius: 7.0 })
+                    v.row(c.key, ui.Box { h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+                        v.system_symbol("s", c.icon, 20.0, 13.0, 1, .Color { color: ui.Color.from_rgb(ink, 1.0) })
+                        say_fill(mut v, "t", c.text, plain(ui.FACE_MEDIUM), ink)
+                    }
+                    v.on_click(action(c.key))
+                    v.describe_click_label(c.text)
+                }
+            }
+        }
+    }
+}
+
+priv fn live_red(l: Look) -> u32 { if l.dark { 0xFF8388 } else { 0xB41C35 } }
+
+/// WhatsApp gets up to `LOGOUT_WAIT_MS` to confirm an unlink. Without the limit in words, the card would look stuck.
+pub fn Inbox.live_leaving_words(s: Inbox) -> str {
+    if s.device.leaving == "logout" { s.tr("Removendo… Pode levar até 2 minutos.", "Unlinking… This can take up to 2 minutes.") } else { s.tr("Desconectando…", "Disconnecting…") }
+}
+
+pub fn Inbox.live_leave_title(s: Inbox) -> str {
+    match s.live.leave {
+        .Logout => s.tr("Remover este Mac do WhatsApp?", "Unlink this Mac from WhatsApp?")
+        .Disconnect => s.tr("Desconectar o WhatsBlood?", "Disconnect WhatsBlood?")
+        _ => s.tr("Encerrar o WhatsBlood?", "Quit WhatsBlood?")
+    }
+}
+
+priv fn live_leave_id() -> ui.Id { ui.key("root").child("leave").child("card") }
+
+/// What leaving does and what it costs, before anything happens.
+priv fn live_sheet(s: Inbox, mut v: ui.View<Msg>) {
+    let l = s.look
+    let logout = s.live.leave == LiveLeave.Logout
+    let quit = s.live.leave == LiveLeave.Quit
+    let go = if quit { s.tr("Encerrar", "Quit") } else if logout { s.tr("Remover este Mac", "Unlink this Mac") } else { s.tr("Desconectar", "Disconnect") }
+    let back = v.style(ui.Style { bg: wash(0x000000, if l.dark { 0.42 } else { 0.24 }), overlay: true })
+    v.col("leave", ui.Box { w: .Fixed { pt: s.w + COVER }, h: .Fixed { pt: s.h + COVER }, pad: ui.Insets { right: COVER, bottom: COVER }, align: .Center, justify: .Center, style: back }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Escape)
+        let st = v.style(ui.Style { bg: paint(l.raised), radius: 16.0, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.3 })
+        v.col("card", ui.Box { w: .Fixed { pt: 400.0 }, pad: ui.Insets.all(24.0), style: st }) { mut v =>
+            say_fill(mut v, "title", s.live_leave_title(), ui.Font.sized(17.0, ui.FACE_SEMIBOLD), l.ink)
+            v.describe_heading()
+            gap_h(mut v, "a", 8.0)
+            let what = if quit { s.tr("Sua conta continua conectada. Na próxima vez, escolha Conectar o WhatsApp e depois Reabrir a última conta.", "Your account stays linked. Next time, choose Connect WhatsApp, then Reopen last account.") } else { s.live_leave_words(logout) }
+            // The Mac clips wrapped text to its own height and can draw it half a point low. A line this
+            // tall leaves room under the last one for its y and g.
+            say_fill(mut v, "what", what, typed(13.0, 16.0, ui.FACE_REGULAR), l.soft)
+            let lost = s.live_lost()
+            if !lost.is_empty() {
+                gap_h(mut v, "b", 16.0)
+                let warn = v.style(ui.Style { bg: paint(l.mark), radius: 10.0 })
+                v.row("lost", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0), style: warn }) { mut v =>
+                    v.system_symbol("s", "exclamationmark.triangle", 18.0, 13.0, 1, .Color { color: ui.Color.from_rgb(l.ink, 1.0) })
+                    say_fill(mut v, "t", lost, typed(13.0, 16.0, ui.FACE_MEDIUM), l.ink)
+                }
+            }
+            gap_h(mut v, "c", 24.0)
+            v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, justify: .End }) { mut v =>
+                if !s.device.leaving.is_empty() {
+                    say(mut v, "busy", s.live_leaving_words(), plain(ui.FACE_MEDIUM), l.soft)
+                    v.describe_live_polite()
+                    return
+                }
+                live_choice(mut v, l, "stay", s.tr("Cancelar", "Cancel"), false, action("liveStay"))
+                live_choice(mut v, l, "go", go, true, action("liveGo"))
+            }
+        }
+        v.describe_dialog()
+    }
+}
+
+priv fn live_choice(mut v: ui.View<Msg>, l: Look, key: str, label: str, red: bool, move msg: Msg) {
+    let base = ui.Style { corners: .Capsule, pad: ui.Insets.xy(16.0, 6.0), font: plain(ui.FACE_SEMIBOLD) }
+    let hot = live_red(l)
+    let st = v.style(if red { ui.Style { bg: paint(hot), hover_bg: wash(hot, 0.9), pressed_bg: wash(hot, 0.78), color: paint(if l.dark { 0x2A0508 } else { 0xFFFFFF }), ..base } }
+        else { ui.Style { bg: paint(l.button), hover_bg: wash(l.button, 0.8), pressed_bg: wash(l.button, 0.6), color: paint(l.ink), ..base } })
+    v.button_box(key, label, .Hug, .Fixed { pt: 32.0 }, st, move msg)
+}
+
+priv fn Inbox.live_leave_words(s: Inbox, logout: bool) -> str {
+    if logout { return s.tr("Este Mac sai de Dispositivos conectados no seu celular. Para usar o WhatsApp aqui de novo, você vai escanear outro código. As mensagens já salvas ficam neste Mac.", "This removes the Mac from Linked Devices on your phone. To use WhatsApp here again, you’ll scan a new code. Messages already saved stay on this Mac.") }
+    if s.device.managed { return s.tr("O WhatsBlood esquece esta conta, mas este Mac continua em Dispositivos conectados no seu celular. Para voltar, você vai escanear outro código ou escolher a pasta desta conta. As mensagens já salvas ficam neste Mac.", "WhatsBlood forgets this account, but this Mac stays in Linked Devices on your phone. To come back, you’ll scan a new code or choose this account’s folder. Messages already saved stay on this Mac.") }
+    s.tr("O WhatsBlood para de usar esta sessão. Ela pertence a outro programa, que continua conectado. Para voltar, escolha a pasta dela de novo.", "WhatsBlood stops using this session. It belongs to another app, which stays linked. To come back, choose its folder again.")
+}
+
+/// What would be lost, and whose it is. Drafts live only in memory.
+pub fn Inbox.live_lost(s: Inbox) -> str {
+    let (out, outs) = ("", 0u64)
+    let (unsure, unsures) = ("", 0u64)
+    let draft = ""
+    for t in s.live.threads {
+        match t.pending() {
+            .Some(.Sending) => { out = s.live_whom_cut(t); outs += 1 }
+            .Some(.Unsure) => { unsure = s.live_whom_cut(t); unsures += 1 }
+            _ => {}
+        }
+        if !t.unsent().is_empty() { draft = s.live_whom_cut(t) }
+    }
+    // Each of these stops the worker. It gives the message it is on a moment to finish and never starts the others.
+    let now = match s.live.leave {
+        .Logout => s.tr("Remover este Mac agora", "Unlinking now")
+        .Disconnect => s.tr("Desconectar agora", "Disconnecting now")
+        _ => s.tr("Encerrar agora", "Quitting now")
+    }
+    let parts: Vec<str> = []
+    if outs == 1 { parts.push(s.tr("Uma mensagem para $out ainda está sendo enviada.", "A message to $out is still being sent.")) }
+    if outs > 1 { parts.push(s.tr("$outs mensagens ainda estão sendo enviadas.", "$outs messages are still being sent.")) }
+    if outs > 0 { parts.push(if outs == 1 { s.tr("$now pode interromper o envio.", "$now may stop it.") } else { s.tr("$now pode interromper os envios.", "$now may stop them.") }) }
+    if unsures == 1 { parts.push(s.tr("O envio de uma mensagem para $unsure não foi confirmado.", "A message to $unsure was never confirmed.")) }
+    if unsures > 1 { parts.push(s.tr("O envio de $unsures mensagens não foi confirmado.", "$unsures messages were never confirmed.")) }
+    if unsures > 0 { parts.push(if unsures == 1 { s.tr("Ela pode já ter sido enviada.", "It may already have been sent.") } else { s.tr("Elas podem já ter sido enviadas.", "They may already have been sent.") }) }
+    if outs + unsures > 0 { parts.push(s.tr("Confira no celular antes de enviar de novo.", "Check your phone before sending again.")) }
+    let n = s.live_unsent()
+    if n == 1 { parts.push(s.tr("Você vai perder o rascunho para $draft.", "You’ll lose your draft to $draft.")) }
+    if n > 1 { parts.push(s.tr("Você vai perder $n rascunhos não enviados.", "You’ll lose $n unsent drafts.")) }
+    std.text.join(parts, " ")
+}

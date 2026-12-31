@@ -1,0 +1,663 @@
+namespace desktop
+
+/// Everything here is made up. No test has a worker, an account or a code that links anything.
+priv fn unlinked() -> Inbox {
+    let s = Inbox.new(look_of(1, false))
+    s.launch(Options {})
+    s.act(action("pair"))
+    s
+}
+
+priv fn hear(mut s: Inbox, move e: DeviceEvent) { s.device_event(DeviceEvent { gen: s.device.gen, ..e }) }
+
+priv fn some_device_chats() -> Vec<DeviceChat> {
+    [DeviceChat { id: "15550100001@s.whatsapp.net", title: "Marina Costa", ts: 1700000000, can_send: true }
+     DeviceChat { id: "15550100002@s.whatsapp.net", title: "Marina Costa", ts: 1690000000, can_send: true }]
+}
+
+priv const FIRST: str = "15550100001@s.whatsapp.net"
+priv const SECOND: str = "15550100002@s.whatsapp.net"
+
+/// Linked and online, with two chats of the same name and the first one open.
+priv fn linked() -> Inbox {
+    let s = unlinked()
+    s.act(action("linkNew"))
+    hear(mut s, DeviceEvent { event: "qr", qr: "made up" })
+    hear(mut s, DeviceEvent { event: "online", managed: true })
+    hear(mut s, DeviceEvent { event: "chats", chats: some_device_chats() })
+    s.live.selected = FIRST
+    s.device.out.clear()
+    s.acts.clear()
+    s
+}
+
+priv fn ops(s: Inbox) -> Vec<str> { [r.op.clone() for r in s.device.out] }
+
+test "nothing is asked of the worker before someone chooses to link" {
+    let s = Inbox.new(look_of(1, false))
+    s.prefs.launch = "web"
+    s.launch(Options {})
+    assert s.setup.page == .Welcome && s.device.out.is_empty() && !s.device.running
+    s.act(.Send)
+    s.act(action("linkNew"))
+    assert s.setup.page == .Welcome && s.device.out.is_empty()
+    s.act(action("pair"))
+    s.act(action("android"))
+    assert s.setup.page == .Phone && s.device.out.is_empty() && s.acts.is_empty()
+}
+
+test "each connection asks once, with its own number and nothing it does not need" {
+    let s = unlinked()
+    s.act(action("linkNew"))
+    let first = s.device.gen
+    assert s.setup.page == .Loading && s.device.op == "pair" && s.device.out.len() == 1
+    assert s.device.out[0].op == "pair" && s.device.out[0].gen == first && first > 0 && s.device.out[0].path.is_empty()
+    s.act(.Escape)
+    assert s.setup.page == .Phone && s.device.gen > first && !s.device.running
+    // A request that never went out leaves only the cancel behind.
+    assert ops(s) == ["cancel"] && s.device.out[0].gen == first
+    s.device.out.clear()
+    s.act(action("linkResume"))
+    assert s.setup.page == .Loading && s.device.op == "resume" && ops(s) == ["resume"] && s.device.gen > first + 1
+}
+
+test "only the exact folder a person picks is used" {
+    let s = unlinked()
+    s.act(action("linkExisting"))
+    assert s.setup.page == .Phone && s.device.out.is_empty() && s.acts.len() == 1 && s.acts[0] is .PickSession
+    // Leaving the panel without a folder changes nothing.
+    s.begin_link("existing", "")
+    assert s.setup.page == .Phone && s.device.out.is_empty()
+    s.begin_link("existing", "/tmp/made up/ação")
+    assert s.setup.page == .Loading && s.device.out[0].path == "/tmp/made up/ação"
+    let line = std.json.encode(s.device.out[0])
+    assert !line.contains("\n") && line.contains("\"op\":\"existing\"")
+    for op in ["", "send", "cancel", "logout"] {
+        let gen = s.device.gen
+        s.begin_link(op, "")
+        assert s.device.gen == gen
+    }
+    s.begin_link("pair", "/tmp/made up")
+    assert s.device.op == "existing"
+}
+
+test "events of a cancelled connection change nothing" {
+    let s = unlinked()
+    s.act(action("linkNew"))
+    let old = s.device.gen
+    s.act(.Escape)
+    for event in ["qr", "online", "offline", "chats", "error", "closed"] {
+        s.device_event(DeviceEvent { event: event.clone(), gen: old, qr: "made up", code: "revoked", managed: true })
+        assert s.setup.page == .Phone && !s.device.online && s.device.qr_text.is_empty() && s.device.code.is_empty()
+    }
+    // The number after a cancel belongs to no connection either.
+    hear(mut s, DeviceEvent { event: "online", managed: true })
+    assert s.setup.page == .Phone && !s.device.online
+}
+
+test "a code replaces the last one and is gone once the phone answers" {
+    let s = unlinked()
+    s.act(action("linkNew"))
+    hear(mut s, DeviceEvent { event: "qr", qr: "" })
+    assert s.setup.page == .Loading
+    hear(mut s, DeviceEvent { event: "qr", qr: "first" })
+    assert s.setup.page == .QR && s.device.qr_text == "first"
+    s.device.qr = made_up_code()
+    hear(mut s, DeviceEvent { event: "qr", qr: "second" })
+    assert s.setup.page == .QR && s.device.qr_text == "second" && s.device.qr.n == 0
+    s.device.qr = made_up_code()
+    hear(mut s, DeviceEvent { event: "offline", managed: true })
+    assert s.setup.page == .Live && s.device.qr.n == 0 && s.device.qr_text.is_empty() && !s.device.online && s.device.managed
+    hear(mut s, DeviceEvent { event: "qr", qr: "late" })
+    assert s.setup.page == .Live && s.device.qr_text.is_empty()
+    for leave in ["setupBack", "samples"] {
+        let t = unlinked()
+        t.act(action("linkNew"))
+        hear(mut t, DeviceEvent { event: "qr", qr: "made up" })
+        t.device.qr = made_up_code()
+        t.act(action(leave))
+        assert t.device.qr.n == 0 && t.device.qr_text.is_empty() && !t.device.running && ops(t) == ["cancel"]
+    }
+}
+
+test "a session that asks for a code fails instead of starting a new link" {
+    for op in ["existing", "resume"] {
+        let s = unlinked()
+        s.begin_link(op, if op == "existing" { "/tmp/made up" } else { "" })
+        s.device.out.clear()
+        hear(mut s, DeviceEvent { event: "qr", qr: "made up" })
+        assert s.setup.page == .Failed && s.device.code == "revoked" && s.device.qr_text.is_empty()
+        assert !ops(s).contains("pair")
+        s.device.out.clear()
+        s.act(action("retryLink"))
+        assert s.setup.page == .Loading && s.device.op == op && ops(s) == [op.clone()]
+        assert op == "resume" || s.device.out[0].path == "/tmp/made up"
+    }
+}
+
+test "only a link made here can be logged out" {
+    let s = unlinked()
+    s.begin_link("existing", "/tmp/made up")
+    hear(mut s, DeviceEvent { event: "online", managed: true })
+    assert s.setup.page == .Live && s.device.online && !s.device.managed
+    s.device.out.clear()
+    s.act(action("deviceLogout"))
+    assert s.device.out.is_empty() && s.device.leaving.is_empty()
+    s.act(action("deviceDisconnect"))
+    assert ops(s) == ["disconnect"] && s.device.leaving == "disconnect"
+}
+
+test "the end of the linked number is known while linked, and nothing longer ever is" {
+    for (given, kept) in [("4321", "4321"), ("", ""), ("15550104321", ""), ("321", ""), ("43a1", ""), ("+432", "")] {
+        let s = unlinked()
+        s.act(action("linkNew"))
+        hear(mut s, DeviceEvent { event: "offline", account: given.clone() })
+        assert s.device.account == kept
+        hear(mut s, DeviceEvent { event: "online", account: given.clone() })
+        assert s.device.account == kept
+        s.act(action("deviceDisconnect"))
+        hear(mut s, DeviceEvent { event: "closed" })
+        assert s.device.account.is_empty()
+    }
+}
+
+test "a version WhatsApp turns away has to be updated, and nothing offers to try again" {
+    let s = linked()
+    hear(mut s, DeviceEvent { event: "error", code: "outdated" })
+    assert s.setup.page == .Live && s.device.code == "outdated" && s.device_outdated() && s.live.down
+    s.act(action("deviceReconnect"))
+    assert !s.device.trying && s.device.out.is_empty()
+    // Only WhatsApp answering again takes it back.
+    hear(mut s, DeviceEvent { event: "offline" })
+    assert s.device_outdated()
+    hear(mut s, DeviceEvent { event: "online" })
+    assert !s.device_outdated()
+}
+
+test "failures show a known code and never the worker's words" {
+    for (given, shown) in [("expired", "expired"), ("invalid", "invalid"), ("unavailable", "unavailable"), ("outdated", "outdated"), ("passkey", "passkey"), ("phone_unsupported", "phone_unsupported"), ("open /Users/x: denied", "failed"), ("", "failed")] {
+        let s = unlinked()
+        s.act(action("linkNew"))
+        s.device.out.clear()
+        hear(mut s, DeviceEvent { event: "error", code: given.clone() })
+        assert s.setup.page == .Failed && s.device.code == shown && !s.device.running && ops(s) == ["cancel"]
+        s.act(.Escape)
+        assert s.setup.page == .Phone && s.device.code.is_empty()
+    }
+}
+
+test "a busy account keeps waiting, and gives up in the end" {
+    let s = unlinked()
+    s.act(action("linkResume"))
+    s.ms = 5000
+    assert !s.device_tick()
+    s.ms = 60000
+    hear(mut s, DeviceEvent { event: "error", code: "busy" })
+    assert s.setup.page == .Loading && s.device.code == "busy" && !s.device_tick()
+    s.ms = 94999
+    assert !s.device_tick() && s.setup.page == .Loading
+    s.ms = 95000
+    assert s.device_tick() && s.setup.page == .Failed && s.device.code == "busy" && ops(s).contains("cancel")
+}
+
+test "a silent worker is not waited for forever" {
+    let s = unlinked()
+    s.act(action("linkNew"))
+    s.ms = 1000
+    assert !s.device_tick()
+    s.ms = 91000
+    assert s.device_tick() && s.setup.page == .Failed && s.device.code == "failed"
+    let t = unlinked()
+    t.act(action("linkNew"))
+    hear(mut t, DeviceEvent { event: "qr", qr: "made up" })
+    t.ms = 1000
+    assert !t.device_tick()
+    t.ms = 180999
+    assert !t.device_tick()
+    t.ms = 181000
+    assert t.device_tick() && t.setup.page == .Failed && t.device.code == "expired" && t.device.qr_text.is_empty()
+    // Nothing is being waited for on any other page.
+    assert !t.device_tick() && t.device.heard == 0
+}
+
+test "without a worker every way in says so and stays off" {
+    let s = unlinked()
+    s.act(action("linkNew"))
+    let r = s.device.out.pop() ?? DeviceRequest {}
+    s.device_refused(move r)
+    assert s.setup.page == .Failed && s.device.code == "unavailable" && s.device.gone && s.device.out.is_empty()
+    s.act(action("retryLink"))
+    assert s.setup.page == .Failed && s.device.code == "unavailable" && s.device.out.is_empty()
+    s.act(action("linkExisting"))
+    assert s.setup.page == .Failed && s.acts.is_empty() && s.device.op == "existing"
+    let other = Inbox.new(look_of(1, false))
+    other.secondary = true
+    other.launch(Options { open_chat: 7 })
+    other.show_setup()
+    other.act(action("pair"))
+    other.act(action("linkNew"))
+    assert other.setup.page == .Failed && other.device.code == "unavailable" && other.device.out.is_empty() && !other.device.gone
+}
+
+test "the worker's last session is only an offer" {
+    let s = unlinked()
+    hear(mut s, DeviceEvent { event: "available", last: true })
+    assert s.device.last && s.setup.page == .Phone && s.device.out.is_empty() && !s.device.running
+    s.device_event(DeviceEvent { event: "available", gen: s.device.gen + 1, last: false })
+    assert s.device.last
+    s.act(action("linkNew"))
+    hear(mut s, DeviceEvent { event: "available", last: false })
+    assert s.device.last && s.setup.page == .Loading
+}
+
+test "a confirmed account ends the samples' turn as the start page and keeps the samples and their drafts" {
+    let s = at_home()
+    s.prefs.launch = "sample"
+    s.set_draft(1, "See you tonight")
+    s.act(action("setup"))
+    s.act(.Menu { name: "landscape", chat: 0, id: 3 })
+    s.act(action("pair"))
+    s.act(action("linkNew"))
+    hear(mut s, DeviceEvent { event: "online", managed: true })
+    hear(mut s, DeviceEvent { event: "chats", chats: some_device_chats() })
+    assert s.setup.page == .Live && s.prefs.launch == "" && s.prefs.landscape == 3
+    assert saves(s) == ["landscape", "launch"] && s.acts.len() == 2
+    assert s.jobs.is_empty() && s.chats.len() == 5 && s.open == 1 && s.draft(1) == "See you tonight"
+    // Nothing of the linked account is in what gets saved.
+    let saved = std.json.encode(s.prefs)
+    assert !saved.contains("Marina") && !saved.contains("15550100001") && !saved.contains("pair")
+    s.act(action("deviceDisconnect"))
+    hear(mut s, DeviceEvent { event: "closed" })
+    s.act(action("samples"))
+    // The samples stay hidden until a fresh list says which of them may still be shown.
+    assert s.setup.page == .Sample && s.open == 0 && s.chats.is_empty()
+    assert asked(s, "resume") == 0 && asked(s, "directory") == 1
+    answer(mut s, .Chats, listing(false, 5))
+    assert s.open == 1 && s.draft(1) == "See you tonight"
+    // Choosing them again makes them the start page again.
+    assert s.prefs.launch == "sample" && saves(s) == ["landscape", "launch", "launch"]
+    assert reopened(s.prefs).setup.page == .Sample
+}
+
+/// The settings this window asked to save, in order.
+priv fn saves(s: Inbox) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in s.acts { if a is .Preferences(field) { out.push(field.clone()) } }
+    out
+}
+
+/// The next launch, with `prefs` read back from the settings file.
+priv fn reopened(prefs: Preferences) -> Inbox {
+    let s = Inbox.new(look_of(1, false))
+    s.prefs = decode_preferences(std.bytes.of_str(std.json.encode(prefs))) ?? Preferences { launch: "unreadable" }
+    s.launch(Options {})
+    s
+}
+
+/// Someone who has used the samples asks for a link of kind `op`.
+priv fn asking_from_samples(op: str) -> Inbox {
+    let s = unlinked()
+    s.prefs.launch = "sample"
+    s.device.last = true
+    s.begin_link(op, if op == "existing" { "/made/up" } else { "" })
+    s
+}
+
+test "each way to link, online or not, makes the next launch offer the welcome and connect nothing" {
+    for op in ["pair", "existing", "resume"] { for event in ["online", "offline"] {
+        let s = asking_from_samples(op)
+        assert s.prefs.launch == "sample" && s.acts.is_empty()
+        hear(mut s, DeviceEvent { event: event.clone(), managed: true, account: "0142" })
+        assert s.setup.page == .Live && s.prefs.launch == "" && saves(s) == ["launch"]
+        // Once is enough, however often the connection comes and goes.
+        s.acts.clear()
+        for again in ["offline", "online", "offline"] { hear(mut s, DeviceEvent { event: again.clone(), managed: true }) }
+        assert s.acts.is_empty()
+        let saved = std.json.encode(s.prefs)
+        assert !saved.contains("0142") && !saved.contains("/made/up") && saved.len() == std.json.encode(Preferences {}).len()
+        let next = reopened(s.prefs)
+        assert next.setup.page == .Welcome && next.device.out.is_empty() && next.jobs.is_empty() && next.acts.is_empty()
+        next.device.last = true
+        next.act(action("pair"))
+        assert next.device.out.is_empty()
+        next.act(action("linkResume"))
+        assert ops(next) == ["resume"]
+    } }
+}
+
+test "a link that fails, is left or is never confirmed leaves the samples as the start page" {
+    for op in ["pair", "existing", "resume"] {
+        for code in ["invalid", "expired", "revoked", "offline", "outdated", "passkey", "failed"] {
+            let s = asking_from_samples(op)
+            hear(mut s, DeviceEvent { event: "error", code: code.clone() })
+            assert s.setup.page == .Failed && s.prefs.launch == "sample" && s.acts.is_empty()
+        }
+        for end in ["cancel", "closed", "silent", "refused", "lost", "stranger", "busy"] {
+            let s = asking_from_samples(op)
+            let gen = s.device.gen
+            match end {
+                "cancel" => { s.act(.Escape); s.device_event(DeviceEvent { gen, event: "online", managed: true }) }
+                "closed" => hear(mut s, DeviceEvent { event: "closed" })
+                "silent" => { s.ms = 1000; let _ = s.device_tick(); s.ms = 91000; assert s.device_tick() }
+                "refused" => { let r = s.device.out.pop() ?? DeviceRequest {}; s.device_refused(move r) }
+                "lost" => s.device_lost()
+                "stranger" => s.device_event(DeviceEvent { gen: gen + 1, event: "online", managed: true })
+                _ => hear(mut s, DeviceEvent { event: "error", code: "busy" })
+            }
+            assert s.setup.page != .Live && s.prefs.launch == "sample" && s.acts.is_empty()
+            assert reopened(s.prefs).setup.page == .Sample
+        }
+    }
+}
+
+test "linking saves no start page when the samples were not one" {
+    for launch in ["", "web", "unknown"] {
+        let s = asking_from_samples("pair")
+        s.prefs.launch = launch.clone()
+        hear(mut s, DeviceEvent { event: "online", managed: true })
+        assert s.setup.page == .Live && s.prefs.launch == launch && s.acts.is_empty()
+    }
+}
+
+test "made-up accounts and extra windows never touch the start page" {
+    for scene in ["setup-live", "setup-offline"] {
+        for o in [Options { snapshot: "out.png", scene: scene.clone() }, Options { probe: "qa.json", scene: scene.clone() }] {
+            let s = Inbox.new(look_of(1, false))
+            s.prefs.launch = "sample"
+            s.launch(o)
+            assert s.prefs.launch == "sample" && saves(s).is_empty()
+        }
+    }
+    let other = Inbox.new(look_of(1, false))
+    other.secondary = true
+    other.prefs.launch = "sample"
+    other.launch(Options { open_chat: 7 })
+    other.show_setup()
+    other.act(action("pair"))
+    other.act(action("linkResume"))
+    hear(mut other, DeviceEvent { event: "online", managed: true })
+    assert other.setup.page == .Failed && other.prefs.launch == "sample" && saves(other).is_empty()
+}
+
+test "a start page that can't be saved behind an account changes no other setting and is tried again" {
+    let disk = Preferences { launch: "sample", name: "Lucia", theme: "dark", language: "pt", landscape: 4, read: false }
+    let s = asking_from_samples("resume")
+    s.prefs = disk.clone()
+    hear(mut s, DeviceEvent { event: "online", managed: true })
+    // The save fails, so the window goes back to what the file says.
+    s.acts.clear()
+    s.prefs = disk.clone()
+    s.not_saved("launch", "busy")
+    assert s.setup.page == .Live && s.device.online && !s.menu.up() && s.prefs.launch == "sample"
+    s.act(action("deviceDisconnect"))
+    hear(mut s, DeviceEvent { event: "closed" })
+    // The welcome says that a setting was not saved.
+    assert s.setup.page == .Welcome && s.setup.unsaved && reopened(s.prefs).setup.page == .Sample
+    s.act(action("pair"))
+    s.act(action("linkNew"))
+    hear(mut s, DeviceEvent { event: "online", managed: true })
+    assert saves(s) == ["launch"]
+    // Another window changed its own settings in the meantime.
+    disk.theme = "light"
+    disk.landscape = 2
+    disk.update_field("launch", s.prefs)
+    assert disk.launch == "" && disk.name == "Lucia" && disk.theme == "light" && disk.language == "pt" && disk.landscape == 2 && !disk.read
+}
+
+test "the linked inbox leaves sample commands alone" {
+    let s = linked()
+    let (theme, jobs) = (s.prefs.theme.clone(), s.jobs.len())
+    for msg in [Msg.Open(1), Msg.FindAnywhere, Msg.NextUnread, Msg.ProposalSend, Msg.Voice(3), action("settings"), action("samples"), action("setup"), action("setupBack"), action("linkNew")] { s.act(msg) }
+    assert s.setup.page == .Live && s.jobs.len() == jobs && s.open == 0 && !s.find.open && !s.menu.up() && s.prefs.theme == theme
+    assert !ops(s).contains("cancel") && !ops(s).contains("pair")
+    s.act(action("themeDark"))
+    s.act(action("languagePt"))
+    assert s.prefs.theme == "dark" && s.prefs.language == "pt" && s.setup.page == .Live
+}
+
+test "leaving waits for the worker, then nothing of the account is left" {
+    for (name, op) in [("deviceDisconnect", "disconnect"), ("deviceLogout", "logout")] {
+        let s = linked()
+        s.live_edit("half a thought")
+        let gen = s.device.gen
+        s.act(action(name))
+        s.act(action(name))
+        assert ops(s) == [op.clone()] && s.device.leaving == op && s.setup.page == .Live
+        // Return and Send do nothing on the way out.
+        s.act(.Send)
+        assert s.acts.is_empty() && !s.may_send(Reply { chat: FIRST, gen }, FIRST, true)
+        s.device.out.clear()
+        hear(mut s, DeviceEvent { event: "closed" })
+        assert s.setup.page == .Welcome && s.device.gen > gen && !s.device.managed && !s.device.online && !s.device.last
+        assert s.device.op.is_empty() && s.live.selected.is_empty() && s.live_draft().is_empty() && s.device.out.is_empty()
+        s.device_event(DeviceEvent { event: "chats", gen, chats: some_device_chats() })
+        assert s.setup.page == .Welcome && s.live.selected.is_empty()
+    }
+}
+
+test "a refused logout stays linked and can be tried again" {
+    let s = linked()
+    s.live_edit("half a thought")
+    s.act(action("deviceLogout"))
+    hear(mut s, DeviceEvent { event: "error", code: "logout_failed" })
+    assert s.setup.page == .Live && s.device.leaving.is_empty() && s.device.online && s.device.managed && s.live_draft() == "half a thought"
+    s.device.out.clear()
+    s.act(action("deviceLogout"))
+    assert ops(s) == ["logout"]
+    // The worker can need well over a minute, and nothing calls it failed or offers Reconnect before that.
+    s.ms = 1000
+    assert !s.device_tick()
+    s.ms = 101000
+    assert !s.device_tick() && s.device.leaving == "logout"
+    s.act(action("deviceReconnect"))
+    assert ops(s) == ["logout"] && !s.device.trying
+    s.ms = 121000
+    assert s.device_tick() && s.setup.page == .Live && s.device.leaving.is_empty() && s.device.managed
+    // An answer that comes even later still counts.
+    hear(mut s, DeviceEvent { event: "closed" })
+    assert s.setup.page == .Welcome && !s.device.managed
+}
+
+test "an account removed on the phone is cleared at once" {
+    let s = linked()
+    s.live_edit("half a thought")
+    hear(mut s, DeviceEvent { event: "error", code: "revoked" })
+    assert s.setup.page == .Failed && s.device.code == "revoked" && !s.device.online && !s.device.last
+    assert s.live.selected.is_empty() && s.live_draft().is_empty()
+}
+
+test "an error about one send or chat leaves the connection alone" {
+    let s = linked()
+    for code in ["offline", "busy", "send_failed", "uncertain", "failed", "revoked"] {
+        hear(mut s, DeviceEvent { event: "error", code: code.clone(), chat: FIRST, seq: 4 })
+        hear(mut s, DeviceEvent { event: "error", code: code.clone(), chat: FIRST })
+        assert s.setup.page == .Live && s.device.online && s.device.code.is_empty() && s.live.selected == FIRST
+    }
+    hear(mut s, DeviceEvent { event: "error", code: "failed" })
+    assert s.setup.page == .Live && !s.device.online && s.device.code == "failed"
+    let gen = s.device.gen
+    s.act(action("deviceReconnect"))
+    s.act(action("deviceReconnect"))
+    assert ops(s) == ["reconnect"] && s.device.trying && s.device.gen == gen && s.live.selected == FIRST
+    hear(mut s, DeviceEvent { event: "online", managed: true })
+    assert s.device.online && !s.device.trying && s.device.code.is_empty()
+    s.device.out.clear()
+    s.act(action("deviceReconnect"))
+    assert s.device.out.is_empty()
+}
+
+test "a dead worker leaves the chats readable and says it is gone" {
+    let s = linked()
+    s.live_edit("half a thought")
+    s.device_lost()
+    assert s.setup.page == .Live && s.device.gone && !s.device.online && s.device.code == "unavailable" && s.live_draft() == "half a thought"
+    s.act(action("deviceReconnect"))
+    s.act(action("deviceLogout"))
+    assert s.device.out.is_empty() && s.device.leaving.is_empty()
+    s.act(action("deviceDisconnect"))
+    assert s.setup.page == .Welcome && s.live.selected.is_empty()
+}
+
+test "send numbers never start over" {
+    let s = linked()
+    let a = s.next_seq()
+    let b = s.next_seq()
+    assert a == 1 && b == 2
+    hear(mut s, DeviceEvent { event: "error", code: "revoked" })
+    s.act(action("linkNew"))
+    assert s.next_seq() == 3
+}
+
+// The reply
+
+test "words stay with the chat they were typed in, whichever chat is selected by then" {
+    let s = linked()
+    let r = Reply { gen: s.device.gen }
+    assert s.follow_reply(mut r, "") is .Some(first) && first.is_empty() && r.chat == FIRST
+    // Typed, then the other chat clicked, before the window looked at either.
+    s.live.selected = SECOND
+    assert s.follow_reply(mut r, "for the first") is .Some(second) && second.is_empty() && r.chat == SECOND
+    assert s.live_draft().is_empty() && s.live.selected == SECOND
+    s.live.selected = FIRST
+    assert s.live_draft() == "for the first"
+    assert s.follow_reply(mut r, "for the second") is .Some(back) && back == "for the first"
+    s.live.selected = SECOND
+    assert s.live_draft() == "for the second"
+}
+
+test "a send goes only to the chat its words were written in" {
+    let s = linked()
+    let r = Reply { gen: s.device.gen }
+    let _ = s.follow_reply(mut r, "")
+    assert s.may_send(r, FIRST, true) && !s.may_send(r, SECOND, true) && !s.may_send(r, "", true)
+    // Return in the first chat, then a click on the second.
+    s.live.selected = SECOND
+    assert !s.may_send(r, FIRST, true)
+    // The second chat and its Send clicked while the editor still holds the first one's words.
+    s.act(.Send)
+    assert s.acts.len() == 1 && s.acts[0] is .LiveSend { chat, .. } && chat == SECOND && s.device.out.is_empty()
+    assert !s.may_send(r, SECOND, true)
+    let _ = s.follow_reply(mut r, "hello")
+    assert s.may_send(r, SECOND, true)
+    // Another connection may have a chat with the same name.
+    r.gen += 1
+    assert !s.may_send(r, SECOND, true)
+    r.gen -= 1
+    s.setup.page = .Welcome
+    assert !s.may_send(r, SECOND, true)
+}
+
+test "a draft changed by itself reaches the editor but never replaces new keys" {
+    let s = linked()
+    let r = Reply { gen: s.device.gen }
+    let _ = s.follow_reply(mut r, "")
+    s.read_reply(mut r, "hello")
+    assert s.live_draft() == "hello" && s.reply_settled(r) && s.follow_reply(mut r, "hello") is .None
+    // Accepted, so its draft is cleared and the editor follows.
+    s.live_edit("")
+    assert s.follow_reply(mut r, "hello") is .Some(text) && text.is_empty() && s.reply_settled(r)
+    s.read_reply(mut r, "again")
+    s.live_edit("")
+    assert s.follow_reply(mut r, "again and more") is .None && s.live_draft() == "again and more"
+}
+
+test "words left in the editor cannot enter another account" {
+    let s = linked()
+    let r = Reply { gen: s.device.gen }
+    let _ = s.follow_reply(mut r, "")
+    hear(mut s, DeviceEvent { event: "error", code: "revoked" })
+    s.act(action("linkNew"))
+    hear(mut s, DeviceEvent { event: "online", managed: true })
+    hear(mut s, DeviceEvent { event: "chats", chats: some_device_chats() })
+    s.live.selected = FIRST
+    s.read_reply(mut r, "for the old account")
+    assert s.live_draft().is_empty() && !s.may_send(r, FIRST, true)
+}
+
+// The code
+
+/// Looks like a code and holds nothing. The rows a scanner reads first are blank, so none can read it.
+priv fn made_up_code() -> QrCode {
+    let n: u64 = 57
+    let q = QrCode { n, dark: Vec.filled(n * n, 0) }
+    let seed: u64 = 7
+    for y in 0..n {
+        for x in 0..n {
+            seed = (seed * 1103 + 4513) % 65521
+            let kept = x < 9 && (y < 9 || y >= n - 8) || y < 9 && x >= n - 8 || x == 6 || y == 6
+            if !kept { q.dark[y * n + x] = (seed / 16 % 2).to_u8() }
+        }
+    }
+    for (cx, cy) in [(0u64, 0u64), (n - 7, 0), (0, n - 7)] {
+        for j in 0..7 {
+            for i in 0..7 {
+                let ring = i == 0 || i == 6 || j == 0 || j == 6
+                let core = i >= 2 && i <= 4 && j >= 2 && j <= 4
+                q.dark[(cy + j) * n + cx + i] = if ring || core { 1 } else { 0 }
+            }
+        }
+    }
+    move q
+}
+
+/// Puts `q` in a `w` by `w` grid with its corner at `x`, `y`, upside down when asked.
+priv fn on_grid(q: QrCode, w: u64, x: u64, y: u64, over: bool) -> Vec<u8> {
+    let grid: Vec<u8> = Vec.filled(w * w, 0)
+    for j in 0..q.n { for i in 0..q.n { grid[(y + (if over { q.n - 1 - j } else { j })) * w + x + i] = q.dark[j * q.n + i] } }
+    move grid
+}
+
+test "a code is read the right way up, whatever its margin and first row" {
+    let q = made_up_code()
+    for (w, x, y) in [(57u64, 0u64, 0u64), (59, 1, 1), (70, 3, 9)] {
+        for over in [false, true] {
+            let .Some(found) = read_qr(on_grid(q, w, x, y, over), w) else { assert false; return }
+            assert found.n == 57 && found.dark == q.dark
+        }
+    }
+    let nothing: Vec<u8> = []
+    let blank: Vec<u8> = Vec.filled(59 * 59, 0)
+    let short: Vec<u8> = Vec.filled(10, 1)
+    assert read_qr(nothing, 0) is .None && read_qr(blank, 59) is .None && read_qr(short, 59) is .None
+    // A mark too many or too few is no code.
+    let bad = on_grid(q, 57, 0, 0, false)
+    bad[3 * 57 + 3] = 0
+    assert read_qr(bad, 57) is .None
+}
+
+test "every module is the same whole number of pixels inside a white margin" {
+    let q = made_up_code()
+    for edge in [224u64, 448, 451] {
+        let px = q.pixels(edge)
+        let k = edge / 65
+        let start = (edge - 57 * k) / 2
+        assert px.len() == edge * edge * 4 && start >= 4 * k
+        for y in 0..edge {
+            for x in 0..edge {
+                let at = (y * edge + x) * 4
+                let inside = x >= start && y >= start && x < start + 57 * k && y < start + 57 * k
+                let dark = inside && q.dark[(y - start) / k * 57 + (x - start) / k] != 0
+                assert px[at] == (if dark { 0 } else { 255 }) && px[at + 1] == px[at] && px[at + 2] == px[at] && px[at + 3] == 255
+            }
+        }
+    }
+    assert q.pixels(64).is_empty() && QrCode {}.pixels(448).is_empty()
+}
+
+test "setup snapshots of a linked account use made-up chats and ask nobody" {
+    for (scene, page) in [("setup-qr", SetupPage.QR), ("setup-live", SetupPage.Live), ("setup-offline", SetupPage.Live)] {
+        let s = Inbox.new(look_of(1, false))
+        s.launch(Options { snapshot: "out.png", scene: scene.clone() })
+        assert s.setup.page == page && !s.device.running && s.device.out.is_empty() && s.jobs.is_empty() && s.acts.is_empty()
+        assert s.device.qr.n == 0 && s.device.qr_text.is_empty() && s.device.qr_image.is_none() && s.device.online == (scene == "setup-live")
+        // The same name without a snapshot is only a name.
+        let t = Inbox.new(look_of(1, false))
+        t.launch(Options { scene: scene.clone() })
+        assert t.setup.page == .Welcome && t.device.qr.n == 0 && t.live.selected.is_empty()
+    }
+}
+
+test "events survive JSON, with everything unknown or missing left out" {
+    let e = try { std.json.decode<DeviceEvent>("{\"event\":\"messages\",\"gen\":3,\"unknown\":[1],\"chat\":\"a\",\"messages\":[{\"id\":\"m\",\"body\":\"Olá \\n\\ud83c\\udf77\",\"ts\":1700000000}]}")? } catch { std.json.Bad { .. } => { assert false; return } }
+    assert e.event == "messages" && e.gen == 3 && e.messages.len() == 1 && e.messages[0].body == "Olá \n🍷" && !e.messages[0].mine && e.chats.is_empty()
+}

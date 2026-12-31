@@ -1,0 +1,389 @@
+/// One linked WhatsApp account, as a private worker reports it. Nothing here does I/O: requests wait in
+/// `out`, and `Stage.sync_device` hands them to the worker and brings its events back.
+///
+/// Every connection has its own number. An event with another number is about something that was
+/// cancelled, so it changes nothing. The sample archive, its agents and the settings file never see any
+/// of this. Only the saved start page changes, once an account is confirmed.
+namespace desktop
+
+@derive(std.Json)
+pub struct DeviceRequest {
+    pub op: str = ""
+    pub gen: u64 = 0
+    pub path: str = ""
+    pub chat: str = ""
+    pub body: str = ""
+    pub reply: str = ""
+    pub seq: u64 = 0
+}
+
+@derive(std.Json)
+pub struct DeviceChat {
+    pub id: str = ""
+    pub title: str = ""
+    /// Someone's own words, or only a sender's name when `preview_kind` says what they sent.
+    pub preview: str = ""
+    pub preview_kind: str = ""
+    pub ts: u64 = 0
+    pub unread: u64 = 0
+    pub group: bool = false
+    pub can_send: bool = false
+}
+
+@derive(std.Json)
+pub struct DeviceMessage {
+    pub id: str = ""
+    pub sender: str = ""
+    pub body: str = ""
+    pub ts: u64 = 0
+    pub mine: bool = false
+    pub kind: str = ""
+    pub quote: str = ""
+    /// WhatsApp can't be given this one as the message being answered.
+    pub no_reply: bool = false
+}
+
+@derive(std.Json)
+pub struct DeviceEvent {
+    pub event: str = ""
+    pub gen: u64 = 0
+    pub managed: bool = false
+    pub account: str = ""
+    pub last: bool = false
+    pub code: str = ""
+    pub qr: str = ""
+    pub chat: str = ""
+    pub seq: u64 = 0
+    pub unsaved: bool = false
+    pub id: str = ""
+    /// For `messages`: this Mac has some before these, and some after them.
+    pub earlier: bool = false
+    pub later: bool = false
+    /// For `chats`: a long list comes in parts, counted from 0. `more` says that another one follows.
+    pub part: u64 = 0
+    pub more: bool = false
+    /// For `chats`: the account has more than the worker lists.
+    pub truncated: bool = false
+    pub chats: Vec<DeviceChat> = []
+    pub messages: Vec<DeviceMessage> = []
+}
+
+/// How long the worker may stay silent before this window stops waiting for it.
+priv const LINK_WAIT_MS: u64 = 90000
+priv const SCAN_WAIT_MS: u64 = 180000
+priv const LEAVE_WAIT_MS: u64 = 30000
+/// The worker may take about 100 seconds to log out: it stops the sync, asks WhatsApp, and after a
+/// refusal checks whether the phone had already removed the device. Its own answer has to come first.
+priv const LOGOUT_WAIT_MS: u64 = 120000
+
+pub struct Device {
+    /// The connection on screen. Only ever goes up.
+    gen: u64 = 0
+    /// WhatsBlood made this link, so it may also end it on the phone.
+    managed: bool = false
+    /// The last four digits of the linked number, to tell two accounts apart.
+    account: str = ""
+    online: bool = false
+    /// The worker has a last confirmed session to go back to. It only says whether, never which.
+    last: bool = false
+    /// Why the connection failed or stopped, from `link_code`.
+    code: str = ""
+    lost_drafts: bool = false
+    lost_sends: bool = false
+    /// The code to scan. None until the window has drawn it.
+    qr_image: ui.ImageId = ui.ImageId.none()
+    out: Vec<DeviceRequest> = []
+    /// `pair`, `existing` or `resume`. Trying again repeats this one and never turns into another.
+    op: str = ""
+    /// The session folder the person picked, for `existing` alone.
+    path: str = ""
+    /// The page Back returns to.
+    back: SetupPage = .Phone
+    /// The worker was asked for this connection and has not ended it.
+    running: bool = false
+    /// `disconnect` or `logout` while its answer is awaited.
+    leaving: str = ""
+    /// Reconnecting was asked for and not answered.
+    trying: bool = false
+    /// The worker stopped, or was never there. Only another launch starts one.
+    gone: bool = false
+    /// When the worker was last heard from. 0 until the first turn that waits for it.
+    heard: u64 = 0
+    /// The last send's number. The worker drops one it has seen, so a new link never starts over.
+    seq: u64 = 0
+    /// What a new code says, until the window has turned it into `qr`.
+    qr_text: str = ""
+    qr: QrCode = QrCode {}
+}
+
+/// Only codes this app has words for. Whatever else the worker says stays off the screen.
+pub fn link_code(code: str) -> str {
+    match code {
+        "unavailable" | "invalid" | "busy" | "expired" | "revoked" | "offline" | "send_failed" | "uncertain" | "history" | "logout_failed" | "outdated" | "passkey" | "phone_unsupported" => code.clone()
+        _ => "failed"
+    }
+}
+
+/// Four digits, or nothing. Whatever else the worker says stays off the screen.
+priv fn account_end(text: str) -> str {
+    if text.len() == 4 && std.text.find_byte_from(text, 0, { b => b < 48 || b > 57 }) is .None { text.clone() } else { "" }
+}
+
+/// WhatsApp turned this version away, so only a newer one can connect.
+pub fn Inbox.device_outdated(s: Inbox) -> bool { s.device.code == "outdated" && !s.device.online }
+
+pub fn Inbox.device_busy(s: Inbox) -> bool { s.device.code == "busy" && !s.device.online && !s.device.trying }
+
+/// Asks the worker for a connection: a new link, the exact folder in `path`, or the last confirmed one.
+/// The only way to start one, and only something the person did leads here.
+pub fn Inbox.begin_link(mut s: Inbox, op: str, path: str) {
+    if op != "pair" && op != "existing" && op != "resume" || (op == "existing") == path.is_empty() { return }
+    let page = s.setup.page
+    if page == .Welcome || page == .Phone { s.device.back = page }
+    s.stop_link()
+    s.device.op = op.clone()
+    s.device.path = path.clone()
+    s.device.code = ""
+    // Another window's worker is not this one's to use.
+    if s.secondary || s.device.gone { s.link_failed("unavailable"); return }
+    s.device.running = true
+    s.device.out.push(DeviceRequest { op: op.clone(), gen: s.device.gen, path: path.clone() })
+    s.setup.go(.Loading, s.ms)
+}
+
+/// Stops the connection and forgets everything it showed. The next one gets another number, so
+/// nothing still on its way can arrive.
+pub fn Inbox.stop_link(mut s: Inbox) {
+    s.device.out.clear()
+    if s.device.running && !s.device.gone { s.device.out.push(DeviceRequest { op: "cancel", gen: s.device.gen }) }
+    s.device.gen += 1
+    s.device.running = false
+    s.device.managed = false
+    s.device.account = ""
+    s.device.online = false
+    s.device.leaving = ""
+    s.device.trying = false
+    s.device.heard = 0
+    s.device.lost_drafts = false
+    s.device.lost_sends = false
+    s.device.drop_qr()
+    s.live = LiveInbox {}
+}
+
+/// Leaves the picture to the window, which has to give it back to the renderer.
+priv fn Device.drop_qr(mut d: Device) {
+    d.qr_text = ""
+    d.qr.clear()
+}
+
+priv fn Inbox.link_failed(mut s: Inbox, code: str) {
+    s.stop_link()
+    s.device.code = link_code(code)
+    s.setup.go(.Failed, s.ms)
+}
+
+/// A connection of kind `op` that could not even be asked for.
+pub fn Inbox.link_unusable(mut s: Inbox, op: str, code: str) {
+    s.stop_link()
+    s.device.op = op.clone()
+    s.device.path = ""
+    s.link_failed(code)
+}
+
+/// The number for one send, never used before in this run of the app.
+pub fn Inbox.next_seq(mut s: Inbox) -> u64 {
+    s.device.seq += 1
+    s.device.seq
+}
+
+/// The account is no longer on this Mac.
+priv fn Inbox.end_live(mut s: Inbox) {
+    s.device.running = false
+    s.stop_link()
+    s.device.op = ""
+    s.device.path = ""
+    s.device.code = ""
+    s.device.last = false
+    s.setup.go(.Welcome, s.ms)
+}
+
+pub fn Inbox.device_event(mut s: Inbox, move e: DeviceEvent) {
+    if e.gen != s.device.gen { return }
+    if e.event == "available" { if !s.device.running { s.device.last = e.last }; return }
+    let page = s.setup.page
+    let live = page == .Live
+    if !s.device.running || !live && page != .Loading && page != .QR { return }
+    // A worker that keeps finding the account busy is not getting anywhere.
+    if e.code != "busy" { s.device.heard = 0 }
+    match e.event {
+        "qr" => {
+            if live || e.qr.is_empty() || e.qr.len() > QR_TEXT_MAX { return }
+            // A session that has to be scanned again is over. That is never a reason to start a new link.
+            if s.device.op != "pair" { s.link_failed("revoked"); return }
+            s.device.drop_qr()
+            s.device.qr_text = std.mem.replace(mut e.qr, "")
+            if page != .QR { s.setup.go(.QR, s.ms) }
+        }
+        "online" | "offline" => s.link_confirmed(move e)
+        // Nothing is shown before the account is confirmed.
+        "chats" | "messages" | "sent" => if live { s.live_event(move e) }
+        "closed" => if live { s.end_live() } else { s.link_failed("failed") }
+        "error" => {
+            // The worker ended its session to try, so a page that was asked for is not coming.
+            if e.code == "logout_failed" { s.live_event(DeviceEvent { event: "error", code: "history", gen: e.gen, chat: s.live.selected.clone() }) }
+            s.link_trouble(move e)
+        }
+        _ => {}
+    }
+}
+
+priv fn Inbox.link_confirmed(mut s: Inbox, move e: DeviceEvent) {
+    // A session made elsewhere is never this app's to end, whatever the worker says.
+    s.device.managed = e.managed && s.device.op != "existing"
+    s.device.account = account_end(e.account)
+    s.device.online = e.event == "online"
+    s.device.last = true
+    s.device.trying = false
+    if s.device.online || s.device.code == "busy" { s.device.code = "" }
+    s.device.drop_qr()
+    if s.setup.page != .Live {
+        s.setup.go(.Live, s.ms)
+        s.leave_samples_start()
+    }
+    s.live_event(move e)
+}
+
+/// An error with a number or a chat is about that send or that chat. `busy` keeps trying and a refused
+/// logout leaves everything as it was. Any other one ended the connection.
+priv fn Inbox.link_trouble(mut s: Inbox, move e: DeviceEvent) {
+    let code = link_code(e.code)
+    let live = s.setup.page == .Live
+    if e.seq != 0 || !e.chat.is_empty() || code == "send_failed" || code == "uncertain" || code == "history" {
+        if live { s.live_event(DeviceEvent { code: move code, ..e }) }
+        return
+    }
+    if code == "logout_failed" { s.device.leaving = "" }
+    else if code == "busy" { s.device.code = code.clone() }
+    else if !live { s.link_failed(code); return }
+    else if code == "revoked" {
+        let (drafts, sends) = s.live_left()
+        s.device.last = false
+        s.link_failed(code)
+        s.device.lost_drafts = drafts
+        s.device.lost_sends = sends
+        return
+    }
+    else {
+        s.device.code = code.clone()
+        s.device.online = false
+        s.device.leaving = ""
+        s.device.trying = false
+    }
+    if live { s.live_event(DeviceEvent { code: move code, ..e }) }
+}
+
+/// The worker is gone. What it already brought stays readable until the person leaves.
+pub fn Inbox.device_lost(mut s: Inbox) {
+    if s.device.gone { return }
+    s.device.gone = true
+    s.device.last = false
+    let running = s.device.running
+    s.device.running = false
+    s.device.out.clear()
+    if !running { return }
+    if s.setup.page != .Live { s.link_failed("unavailable"); return }
+    if s.device.leaving == "disconnect" { s.end_live(); return }
+    if s.device.leaving == "logout" { s.link_trouble(DeviceEvent { event: "error", code: "logout_failed", gen: s.device.gen }) }
+    s.link_trouble(DeviceEvent { event: "error", code: "unavailable", gen: s.device.gen })
+}
+
+/// A request that never left this window. Whatever waits for its answer has to hear that.
+pub fn Inbox.device_refused(mut s: Inbox, move r: DeviceRequest) {
+    if r.gen != s.device.gen { return }
+    match r.op {
+        // An empty channel always has room for one of these, so there is no worker behind it.
+        "pair" | "existing" | "resume" => s.device_lost()
+        "send" => s.link_trouble(DeviceEvent { event: "error", code: "send_failed", gen: r.gen, chat: r.chat.clone(), seq: r.seq })
+        "open" => s.link_trouble(DeviceEvent { event: "error", code: "failed", gen: r.gen, chat: r.chat.clone() })
+        "older" | "newer" | "latest" => s.link_trouble(DeviceEvent { event: "error", code: "history", gen: r.gen, chat: r.chat.clone() })
+        "refresh" => s.live.refreshing = false
+        "logout" => s.link_trouble(DeviceEvent { event: "error", code: "logout_failed", gen: r.gen })
+        "disconnect" => s.stay_linked()
+        "reconnect" => {
+            s.device.trying = false
+            // The worker never heard of it, so the open chat can start over in the session it still has.
+            if !s.live.down { s.live_event(DeviceEvent { event: "offline", gen: r.gen }) }
+        }
+        _ => {}
+    }
+}
+
+/// Disconnecting was not confirmed, so the account stays on screen to try again.
+priv fn Inbox.stay_linked(mut s: Inbox) {
+    s.device.leaving = ""
+    s.device.code = "failed"
+    s.live_event(DeviceEvent { event: "error", code: "failed", gen: s.device.gen })
+}
+
+/// Stops waiting for a worker that has gone quiet. True when that changed the page.
+pub fn Inbox.device_tick(mut s: Inbox) -> bool {
+    let limit = match s.setup.page {
+        .Loading => LINK_WAIT_MS
+        .QR => SCAN_WAIT_MS
+        .Live => if s.device.leaving == "logout" { LOGOUT_WAIT_MS } else if s.device.leaving.is_empty() && !s.device.trying { 0 } else { LEAVE_WAIT_MS }
+        _ => 0
+    }
+    if limit == 0 || !s.device.running { s.device.heard = 0; return false }
+    // A click can come long after the clock was last read, so the wait starts here.
+    if s.device.heard == 0 { s.device.heard = std.num.max(s.ms, 1); return false }
+    if s.ms.saturating_sub(s.device.heard) < limit { return false }
+    s.device.heard = 0
+    match s.setup.page {
+        .Live => {
+            s.device.trying = false
+            if s.device.leaving == "logout" { s.link_trouble(DeviceEvent { event: "error", code: "logout_failed", gen: s.device.gen }) }
+            else if !s.device.leaving.is_empty() { s.stay_linked() }
+        }
+        .QR => s.link_failed("expired")
+        _ => s.link_failed(if s.device.code == "busy" { "busy" } else { "failed" })
+    }
+    true
+}
+
+/// Leaves a page that is linking, or its failure.
+pub fn Inbox.leave_link(mut s: Inbox) {
+    s.stop_link()
+    s.device.op = ""
+    s.device.path = ""
+    s.device.code = ""
+}
+
+/// While the account is on screen its own inbox takes every command but these.
+pub fn Inbox.live_message(mut s: Inbox, msg: Msg) {
+    // The window asks the editor first, so what goes out is what was there, to the chat it was written in.
+    if msg is .Send {
+        // Not behind a question either, or the send would go out once the question is cancelled.
+        if s.device.leaving.is_empty() && s.live.leave == LiveLeave.No { s.acts.push(.LiveSend { chat: s.live.selected.clone(), by: std.perf.now_ns() }) }
+        return
+    }
+    let .Menu { name, .. } = msg else { s.live_action(msg); return }
+    let gen = s.device.gen
+    match name {
+        "deviceReconnect" => {
+            if s.device.online || s.device.gone || s.device.trying || s.device_outdated() || !s.device.leaving.is_empty() { return }
+            s.device.trying = true
+            s.device.heard = 0
+            s.live_start_over()
+            s.device.out.push(DeviceRequest { op: "reconnect", gen })
+        }
+        "deviceDisconnect" | "deviceLogout" => {
+            if !s.device.leaving.is_empty() || name == "deviceLogout" && (!s.device.managed || s.device.gone) { return }
+            if s.device.gone { s.end_live(); return }
+            s.device.leaving = if name == "deviceLogout" { "logout" } else { "disconnect" }
+            s.device.heard = 0
+            s.device.out.push(DeviceRequest { op: s.device.leaving.clone(), gen })
+        }
+        "languagePt" | "languageEn" | "languageAuto" | "themeLight" | "themeDark" | "themeAuto" => s.choose(name, 0, 0)
+        _ => s.live_action(msg)
+    }
+}

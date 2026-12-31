@@ -1,0 +1,310 @@
+/// What VoiceOver gets from the linked inbox when someone moves to a row, a message or a button, read from
+/// the bytes the window hands to macOS. Made-up chats only.
+namespace desktop
+
+priv struct Voiced { id: u64, parent: u64, role: u8, name: str }
+
+priv fn voice_tree(w: ui.Scene<Msg>) -> Vec<Voiced> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let out: Vec<Voiced> = []
+    for n in nodes { out.push(Voiced { id: n.id, parent: n.parent, role: n.role, name: std.text.from_utf8_lossy(bytes.view_of()[n.label_at.to_u64()..(n.label_at + n.label_len).to_u64()]) }) }
+    out
+}
+
+/// The name of a button. Anything else has none here.
+priv fn voice_name(all: Vec<Voiced>, id: ui.Id) -> str {
+    for n in all { if n.id == id.bits && n.role == ui.engine.Role.Button.raw() { return n.name.clone() } }
+    "no button"
+}
+
+/// The names of what is inside `id`, in order.
+priv fn voice_inside(all: Vec<Voiced>, id: ui.Id) -> Vec<str> {
+    let under: Vec<u64> = [id.bits]
+    let out: Vec<str> = []
+    for n in all { if under.contains(n.parent) { under.push(n.id); if !n.name.is_empty() { out.push(n.name.clone()) } } }
+    out
+}
+
+priv fn voice_count(text: str, part: str) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    loop {
+        let at = std.text.find_from(text, part, from) catch { NotFound => return n }
+        n += 1
+        from = at + part.len()
+    }
+}
+
+priv fn voice_row(i: u64) -> ui.Id { live_chats_id().index(i).child("row") }
+priv fn voice_lead(i: u64) -> ui.Id { voice_row(i).child("words").child("b").child("lead") }
+
+/// The words drawn at `id`, whether or not VoiceOver gets them.
+priv fn voice_drawn(w: ui.Scene<Msg>, id: ui.Id) -> str {
+    let .Some(node) = w.slab.v.decl.find(id) else { return "" }
+    let d = w.slab.v.decl
+    let at = d.text_at[node.to_u64()].to_u64()
+    std.text.from_utf8_lossy(d.bytes.view_of()[at..at + d.text_len[node.to_u64()].to_u64()])
+}
+
+/// A reply to `chat` that is out, with `later` typed after it, and then another chat open.
+priv fn voice_sends(mut s: Inbox, chat: str, unsure: bool, later: str) {
+    live_do(mut s, "liveOpen:$chat")
+    s.live_edit("On my way")
+    live_press_send(mut s)
+    if unsure { live_answered(mut s, "error", "uncertain", chat, s.device.seq) }
+    if !later.is_empty() { s.live_edit("On my way$later") }
+    live_do(mut s, "liveOpen:$LEO")
+}
+
+test "a message says who wrote it, when and what it answers before its own words, and nothing twice" {
+    for pt in [false, true] {
+        let s = live_shown(1180.0, 760.0, false, pt, false)
+        live_do(mut s, "liveOpen:$ANA")
+        let rows: Vec<DeviceMessage> = [
+            // The name on top is the one they know this person by.
+            DeviceMessage { id: "a", sender: "+55 11 90000-4321", body: "Lunch tomorrow?", ts: 1767000000, kind: "text" }
+            DeviceMessage { id: "b", body: "Yes, at noon", ts: 1767000060, mine: true, kind: "text", quote: "Lunch tomorrow?" }
+            DeviceMessage { id: "c", body: "The menu", ts: 1767000120, mine: true, kind: "image" }
+            DeviceMessage { id: "d", sender: "Ana Souza", body: "", ts: 1767000180, kind: "audio" }
+        ]
+        live_tell(mut s, DeviceEvent { event: "messages", chat: ANA, messages: move rows })
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let all = voice_tree(w)
+        let you = s.tr("Você", "You")
+        let (a, b, c, d) = (s.clock(1767000000), s.clock(1767000060), s.clock(1767000120), s.clock(1767000180))
+        let want = [
+            "Ana Souza, $a. Lunch tomorrow?"
+            s.tr("$you, $b. Responde a: Lunch tomorrow?. Yes, at noon", "$you, $b. Replying to: Lunch tomorrow?. Yes, at noon")
+            s.tr("$you, $c. Foto The menu", "$you, $c. Photo The menu")
+            s.tr("Ana Souza, $d. Áudio", "Ana Souza, $d. Audio")
+        ]
+        for i in 0..want.len() {
+            let m = live_log_id().index(i).child("m")
+            assert voice_name(all, m) == want[i]
+            // Going inside it finds the same pieces, once each.
+            assert std.text.join(voice_inside(all, m), " ") == want[i]
+        }
+    }
+}
+
+test "in a group a message has its sender's name, never the initials beside it" {
+    for pt in [false, true] {
+        let s = live_shown(1180.0, 760.0, false, pt, false)
+        let long = "Every word of this has to be there for someone who can’t see it. ".repeat(30).trim().clone()
+        let rows: Vec<DeviceMessage> = [
+            DeviceMessage { id: "a", sender: "Bruno Lima", body: "First", ts: 1767000000, kind: "text" }
+            DeviceMessage { id: "b", sender: "Bruno Lima", body: "Second", ts: 1767000001, kind: "text" }
+            DeviceMessage { id: "c", sender: " ", body: "Who is this?", ts: 1767000002, kind: "text" }
+            DeviceMessage { id: "d", sender: "Wolfeschlegelsteinhausen".repeat(20), body: long.clone(), ts: 1767000003, kind: "text", quote: "Long ago ".repeat(80) }
+        ]
+        live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: move rows })
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let all = voice_tree(w)
+        let at = s.clock(1767000000)
+        let ids: Vec<ui.Id> = [live_log_id().index(i).child("m") for i in 0u64..4]
+        // The second has no name on screen, and the reader can't see whose run it is in.
+        assert voice_name(all, ids[0]) == "Bruno Lima, $at. First" && voice_name(all, ids[1]) == "Bruno Lima, $at. Second"
+        assert voice_name(all, ids[2]) == s.tr("Participante sem nome, $at. Who is this?", "Unnamed member, $at. Who is this?")
+        // A long name or quote leaves room for the message, and all of it can be read inside.
+        assert voice_name(all, ids[3]).contains("$at.") && voice_name(all, ids[3]).contains("Every word of this")
+        assert voice_inside(all, ids[3]).contains(long)
+    }
+}
+
+test "a row says how many are unread, not a number by itself" {
+    for pt in [false, true] {
+        let s = live_shown(1180.0, 760.0, false, pt, false)
+        live_do(mut s, "liveOpen:$LEO")
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_tell(mut s, DeviceEvent { event: "chats", chats: preview_chats(LIVE_NOW.to_u64()) })
+        live_draw(mut s, mut w, mut sh)
+        let all = voice_tree(w)
+        for i in 0..s.live.chats.len() {
+            let .Some(c) = s.live.chats.get_view(i) else { continue }
+            if w.rect_of(voice_row(i)) is .None { continue }
+            let name = voice_name(all, voice_row(i))
+            // The sentence is all there is in it, and it is what the click label says too.
+            assert voice_inside(all, voice_row(i)) == [name.clone()] && live_label(w, voice_row(i)) == name
+            assert name.starts_with(s.live_name(c)) && voice_count(name, s.brief(c.ts)) == 1
+            let unread = if c.unread == 1 { s.tr(", 1 não lida,", ", 1 unread,") } else { s.tr(", ${c.unread} não lidas,", ", ${c.unread} unread,") }
+            assert name.contains(unread) == (c.unread > 0)
+        }
+        assert voice_name(all, voice_row(1)).contains(s.tr("Número com final 4321", "Number ending in 4321"))
+    }
+}
+
+test "the way down says how many messages arrived below" {
+    for pt in [false, true] { for n in [1u64, 5] {
+        let s = live_shown(820.0, 520.0, false, pt, false)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_do(mut s, "liveOpen:$LEO")
+        live_tell(mut s, DeviceEvent { event: "messages", chat: LEO, messages: live_lines(60, 0) })
+        live_draw(mut s, mut w, mut sh)
+        s.act(.Wheel(-900.0))
+        live_draw(mut s, mut w, mut sh)
+        live_tell(mut s, DeviceEvent { event: "messages", chat: LEO, messages: live_lines(60 + n, 0) })
+        live_draw(mut s, mut w, mut sh)
+        let down = live_talk_id().child("pane").child("corner").child("down")
+        let all = voice_tree(w)
+        assert voice_name(all, down) == s.say_below(n) && voice_inside(all, down) == [s.say_below(n)]
+        live_click(mut s, mut w, down)
+        live_draw(mut s, mut w, mut sh)
+        assert w.rect_of(down) is .None
+    } }
+}
+
+test "a reply that is out is never called a draft, and words typed after it still are" {
+    for pt in [false, true] { for unsure in [false, true] { for later in ["", " and bring ice"] {
+        let s = live_shown(1180.0, 760.0, false, pt, false)
+        voice_sends(mut s, ANA, unsure, later)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let (draft, sending, doubt) = (s.label(.Draft), s.tr("Enviando…", "Sending…"), s.tr("Não confirmada:", "Unconfirmed:"))
+        let step = if unsure { doubt } else { sending }
+        let lead = voice_drawn(w, voice_lead(1))
+        let gist = voice_drawn(w, voice_row(1).child("words").child("b").child("gist"))
+        let name = voice_name(voice_tree(w), voice_row(1))
+        if later.is_empty() {
+            assert lead == step && gist == "On my way"
+            assert name.ends_with(". $step On my way") && !name.contains(draft)
+        } else {
+            // Only the words nobody sent are a draft, and the row still says that a message is out.
+            assert lead == draft && gist == "and bring ice" && name.ends_with(". $draft and bring ice") && !name.contains("On my way")
+            assert name.contains(if unsure { s.tr(", envio não confirmado,", ", send not confirmed,") } else { s.tr(", enviando uma mensagem,", ", sending a message,") })
+        }
+        let mark = voice_row(1).child("words").child("b").child(if unsure { "unsure" } else { "sending" })
+        assert (w.rect_of(mark) is .Some(_)) == (unsure || !later.is_empty())
+        // What became of it settles what the row says.
+        if unsure { live_do(mut s, "liveDidnt:$ANA") } else { live_answered(mut s, "error", "offline", ANA, s.device.seq) }
+        live_draw(mut s, mut w, mut sh)
+        assert voice_drawn(w, voice_lead(1)) == draft && voice_name(voice_tree(w), voice_row(1)).ends_with("$draft On my way$later")
+        voice_sends(mut s, OTHER_ANA, false, later)
+        live_answered(mut s, "sent", "", OTHER_ANA, s.device.seq)
+        live_draw(mut s, mut w, mut sh)
+        assert voice_drawn(w, voice_lead(2)) == (if later.is_empty() { "" } else { draft })
+    } } }
+}
+
+test "the open chat's row keeps its last message, and says when a send was not confirmed" {
+    for pt in [false, true] {
+        let s = live_shown(1180.0, 760.0, false, pt, false)
+        live_do(mut s, "liveOpen:$ANA")
+        s.live_edit("On my way")
+        live_press_send(mut s)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        // The reply itself shows that one is on its way.
+        assert voice_name(voice_tree(w), voice_row(1)).ends_with(". See you at 9 then") && voice_drawn(w, voice_lead(1)).is_empty()
+        live_answered(mut s, "error", "uncertain", ANA, s.device.seq)
+        live_draw(mut s, mut w, mut sh)
+        let name = voice_name(voice_tree(w), voice_row(1))
+        assert name.contains(s.tr(", envio não confirmado,", ", send not confirmed,")) && name.ends_with(". See you at 9 then") && !name.contains("On my way")
+    }
+}
+
+test "a list without previews says no more than it shows" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.look.row_gist = false
+    s.rail.row_gist = false
+    voice_sends(mut s, ANA, true, "")
+    voice_sends(mut s, OTHER_ANA, false, "")
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_draw(mut s, mut w, mut sh)
+    let all = voice_tree(w)
+    for i in 0u64..4 { for words in ["On my way", "☕️", "Photo"] { assert !voice_name(all, voice_row(i)).contains(words) } }
+    assert voice_name(all, voice_row(1)).contains(", send not confirmed,") && voice_name(all, voice_row(2)).contains(", sending a message,")
+    for (i, mark) in [(1u64, "unsure"), (2u64, "sending")] { assert w.rect_of(voice_row(i).child("words").child("a").child(mark)) is .Some(_) }
+}
+
+test "what a row says about your own words can be read, on the result Return opens too" {
+    for variant in 1..5 { for dark in [false, true] { for kind in ["draft", "sending", "unsure"] {
+        let s = live_shown(1180.0, 760.0, dark, true, false)
+        s.look = look_of(variant, dark)
+        s.rail = look_of(variant, dark)
+        if kind == "draft" { live_do(mut s, "liveOpen:$ANA"); s.live_edit("On my way"); live_do(mut s, "liveOpen:$LEO") }
+        else { voice_sends(mut s, ANA, kind == "unsure", "") }
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        for lit in [false, true] {
+            s.live.finding = lit
+            s.live.cursor = if lit { ANA } else { "" }
+            live_draw(mut s, mut w, mut sh)
+            let .Some(node) = w.slab.v.decl.find(voice_lead(1)) else { assert false; return }
+            let drawn = w.slab.v.decl.styles[w.slab.v.decl.style[node.to_u64()].to_u64()].color
+            let ink = if lit { s.rail.ink } else { s.rail.accent }
+            assert drawn == paint(ink) && legibility(ink, if lit { s.rail.chosen } else { s.rail.panel }) >= 4.5
+        }
+    } } }
+}
+
+test "what became of a reply stays inside the narrowest row, beside a mark and a long count" {
+    for preview in [13.0f32, 20.0] { for unsure in [false, true] { for later in ["", " and bring ice"] {
+        let s = live_shown(820.0, 520.0, false, true, false)
+        s.look.side = 260.0
+        s.rail.side = 260.0
+        s.rail.gist_pt = preview
+        voice_sends(mut s, ANA, unsure, later)
+        let chats = preview_chats(LIVE_NOW.to_u64())
+        chats[1].unread = 5000
+        live_tell(mut s, DeviceEvent { event: "chats", chats: move chats })
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let .Some(row) = w.rect_of(voice_row(1)) else { assert false; return }
+        let line = voice_row(1).child("words").child("b")
+        let edge = row.x
+        for part in ["lead", "gist", if unsure { "unsure" } else { "sending" }, "n"] {
+            let .Some(r) = w.rect_of(line.child(part)) else { assert part == "sending" && later.is_empty(); continue }
+            // One after the other, and none past the end of the row.
+            assert r.x >= edge - 0.01 && r.x + r.w <= row.x + row.w + 0.01
+            edge = r.x + r.w
+        }
+        assert voice_drawn(w, voice_lead(1)).starts_with(if !later.is_empty() { "Rasc" } else if unsure { "Não" } else { "Envi" })
+    } } }
+}
+
+test "names for VoiceOver have no ink, take no room and are never spoken by themselves" {
+    for size in [(820.0f32, 520.0f32), (1180.0f32, 760.0f32)] { for dark in [false, true] {
+        let s = live_shown(size.0, size.1, dark, true, false)
+        voice_sends(mut s, ANA, true, " and more")
+        live_do(mut s, "liveOpen:$TRAIL")
+        live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: preview_messages(LIVE_NOW.to_u64()) })
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let d = w.slab.v.decl
+        let seen: u64 = 0
+        for i in 0u64..13 {
+            let m = live_log_id().index(i).child("m")
+            for (whole, part) in [(m, m.child("name")), (voice_row(i), voice_row(i).child("face").child("name"))] {
+                let .Some(at) = d.find(part) else { continue }
+                let .Some(color) = d.styles[d.style[at.to_u64()].to_u64()].color else { assert false; return }
+                let .Some(out) = w.rect_of(whole) else { assert false; return }
+                let .Some(r) = w.rect_of(part) else { assert false; return }
+                assert color.a == 0.0 && r.x >= out.x && r.y >= out.y && r.x + r.w <= out.x + out.w && r.y + r.h <= out.y + out.h
+                seen += 1
+            }
+            // A message is as tall as its bubble and the space around it.
+            if w.rect_of(m) is .Some(row) && w.rect_of(m.child("b")) is .Some(bubble) { assert std.f32.abs(row.h - bubble.h - s.look.near) < 0.01 }
+        }
+        assert seen > 6
+        // Nobody asked to hear these, so none may be a live region.
+        for k in d.marks {
+            if k.extra != ui.engine.MARK_LIVE_POLITE { continue }
+            let up = k.node
+            while up != ui.NO_NODE { assert d.id[up.to_u64()] != live_chats_id() && d.id[up.to_u64()] != live_log_id(); up = d.parent[up.to_u64()] }
+        }
+    } }
+}

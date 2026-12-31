@@ -38,6 +38,8 @@ pub fn Options.keeps(o: Options) -> bool { !o.offscreen() || o.probe.is_empty() 
 /// looking, and otherwise.
 priv const POLL_NS: u64 = 150_000_000
 priv const POLL_AWAY_NS: u64 = 500_000_000
+/// Events taken in one poll. The host holds one fewer, so none of them waits for the next poll.
+priv const EVENTS: u64 = 256
 
 pub struct Stage {
     home: str = ""
@@ -46,6 +48,25 @@ pub struct Stage {
     pub w: ui.Scene<Msg>
     pub app: Inbox
     offscreen: bool
+    /// This window may talk to the worker that links an account. Snapshots, probes and extra windows
+    /// may not.
+    linked: bool
+    /// Something was sent to it.
+    link_used: bool = false
+    link_in: Vec<u8> = []
+    /// The linking page was up last turn.
+    at_phone: bool = false
+    /// The size of the code on screen, in pixels.
+    qr_edge: u64 = 0
+    /// What the live editor holds.
+    reply: Reply = Reply {}
+    /// The linked chat the keyboard last went to.
+    live_shown: str = ""
+    /// When the window was asked to close, while what came before that is settled.
+    quit_ns: u64 = std.u64.MAX
+    /// No Return of this turn may send. See `Stage.live_clicks`.
+    late: bool = false
+    said: Said = Said {}
     /// Someone is reading. The probe and the resume scenes stand in for a person. Any other snapshot
     /// is nobody, so it marks nothing as read.
     attended: bool
@@ -121,8 +142,8 @@ pub fn Stage.open(o: Options) -> Option<Stage> needs { ui.WindowHost, Native, Cl
     let g = Stage {
         sample_voice: o.voice.clone()
         home:o.home.clone()
-        sh: move sh, w: move scene, app: move app, offscreen, attended: !o.probe.is_empty() || o.keeps(), variant: o.variant, follow_system: o.dark is .None && !offscreen
-        keys: move keys, ev: Vec.filled(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+        sh: move sh, w: move scene, app: move app, offscreen, linked: !offscreen && o.open_chat == 0, attended: !o.probe.is_empty() || o.keeps(), variant: o.variant, follow_system: o.dark is .None && !offscreen
+        keys: move keys, ev: Vec.filled(EVENTS, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     }
     g.refresh_custom()
     g.style_window()
@@ -194,15 +215,54 @@ priv fn zone_steps(now: i64) -> Vec<ZoneStep> needs { Native } {
     out
 }
 
+/// When the first request to close came, among one turn's events. Routing stopped there, so what is
+/// behind it goes too, or it would count as a click or a key that did something.
+priv fn take_quit(mut ev: Vec<ui.engine.HostEvent>) -> Option<u64> {
+    let at: Option<u64> = .None
+    for i in 0..ev.len() {
+        if at is .None && ev[i].kind == ui.engine.EV_QUIT { at = .Some(ev[i].t_ns) }
+        if at is .Some(_) { ev[i].kind = 0 }
+    }
+    at
+}
+
+/// Takes what the window got. False when it closes: the person said yes, or nothing would be lost.
+pub fn Stage.take_input(mut g: Stage, wait_ms: u64) -> bool needs { ui.WindowHost, Native, Clips } {
+    let open = g.sh.poll_inputs(wait_ms, mut g.ev, mut g.w, mut g.app, ui.OutlineText {})
+    if g.app.live.quitting { return false }
+    open || g.asks_to_quit()
+}
+
+/// True when closing would lose a linked reply, so the window stays and asks. A Return or a click on
+/// Send counts when it came before the request, and the words are read as they are now.
+priv fn Stage.asks_to_quit(mut g: Stage) -> bool needs { ui.WindowHost, Native, Clips } {
+    let .Some(at) = take_quit(mut g.ev) else { return false }
+    if g.app.setup.page != .Live { return false }
+    g.app.ms = std.perf.now_ns() / 1_000_000
+    g.quit_ns = at
+    g.live_clicks()
+    g.commands()
+    g.quit_ns = std.u64.MAX
+    g.acts()
+    // A full queue drops the note that the words changed.
+    if g.placed == LIVE_EDITOR { g.read_live() }
+    if !g.app.live_quit() { return false }
+    // A button that was down when the question came up does nothing when it is let go.
+    g.w.input(mut g.app, .Cancel)
+    g.dirty = true
+    true
+}
+
 /// One pass: take input, take replies, carry out commands, draw, and place the composer. False when
 /// the window has closed.
 ///
 /// The composer is read before replies are, so a second Return pressed while a send is out meets that
 /// send, and the reply sees the text as it is now. Playback starts before the player is asked about it.
 pub fn Stage.turn(mut g: Stage, pipes: Pipes, wait_ms: u64) -> bool needs { ui.WindowHost, Native, Clips } {
-    if !g.offscreen && !g.sh.poll_inputs(wait_ms, mut g.ev, mut g.w, mut g.app, ui.OutlineText {}) { return false }
+    if !g.offscreen && !g.take_input(wait_ms) { return false }
     g.app.ms = std.perf.now_ns() / 1_000_000
     if g.app.cards.spare.is_empty() { g.app.cards.spare = fresh_key() }
+    g.live_clicks()
     g.commands()
     if g.offscreen && g.in_flight > 0 {
         if pipes.done.recv_timeout(wait_ms * 1_000_000) is .Ok(d) { g.take(move d) }
@@ -231,8 +291,9 @@ pub fn Stage.turn(mut g: Stage, pipes: Pipes, wait_ms: u64) -> bool needs { ui.W
     if now - g.asked_ns > (if g.app.active { POLL_NS } else { POLL_AWAY_NS }) {
         g.asked_ns = now
         g.app.now = Native.now()
-        // Before the first entry the archive is left alone. After it, a reopened tour keeps up.
-        if g.app.setup.sample_started { g.app.ask_changes() }
+        // Before the first entry the archive is left alone. After it, setup keeps up, so a chat locked
+        // meanwhile is gone. A linked account has the window to itself, and coming back asks again.
+        if g.app.setup.sample_started && g.app.setup.page != .Live { g.app.ask_changes() }
         if !g.offscreen {
             g.refresh_preferences(false)
             if face_stamp(g.home) != g.face_token { g.sync_face() }
@@ -244,11 +305,16 @@ pub fn Stage.turn(mut g: Stage, pipes: Pipes, wait_ms: u64) -> bool needs { ui.W
     g.sync_setup()
     g.acts()
     if g.app.setup.page != .Sample {
+        if g.app.setup.page == .Live { g.sync_live() } else { g.forget_live() }
         g.draw()
         g.place()
+        g.announce()
         if !g.offscreen && g.badge != 0 { Native.badge(0, 0); g.badge = 0 }
         if g.app.setup.sample_started { g.app.keep() }
         g.hand_over(pipes)
+        // Whatever changed is on screen now.
+        g.late = false
+        g.app.live.moved = false
         return true
     }
     g.refresh_picture()
@@ -260,11 +326,18 @@ pub fn Stage.turn(mut g: Stage, pipes: Pipes, wait_ms: u64) -> bool needs { ui.W
     g.app.tend()
     g.acts()
     g.place()
+    g.announce()
     if !g.offscreen { g.update_badge() }
     g.app.keep()
     if g.app.tend_sweep() { g.dirty = true }
     g.hand_over(pipes)
     true
+}
+
+/// Once the frame is out, so VoiceOver hears about what is already there.
+priv fn Stage.announce(mut g: Stage) needs { ui.WindowHost } {
+    let words = g.app.news(mut g.said, g.offscreen)
+    if !words.is_empty() { let _ = g.sh.a11y_announce(words, true) }
 }
 
 priv fn Stage.hand_over(mut g: Stage, pipes: Pipes) needs { Clips } {
@@ -299,14 +372,15 @@ pub fn Stage.tend_storage(mut g: Stage, pipes: Pipes) needs { Disk, Clips } {
 /// Saves what the person wrote before the window goes, and lets a send that is out be answered.
 /// Nothing new is drawn. False when something is still not saved after `limit_ms`.
 pub fn Stage.finish(mut g: Stage, pipes: Pipes, limit_ms: u64) -> bool needs { ui.WindowHost, Native, Clips } {
+    g.close_link()
     if !g.app.memory.on { return true }
     // Before the first entry the archive is left alone. A setting picked just before quitting is still saved.
-    if !g.app.setup.sample_started { g.acts(); return true }
+    if !g.app.setup.sample_started { g.closing_acts(false); return true }
     let start = std.perf.now_ns()
     g.app.ms = start / 1_000_000
     // The last keys may not have been read yet.
     g.commands()
-    g.acts()
+    g.closing_acts(true)
     g.read_composer()
     g.app.leave()
     loop {
@@ -319,6 +393,22 @@ pub fn Stage.finish(mut g: Stage, pipes: Pipes, limit_ms: u64) -> bool needs { u
         if pipes.done.recv_timeout(20_000_000) is .Ok(d) { g.take(move d) }
         g.acts()
     }
+}
+
+priv fn Stage.closing_acts(mut g: Stage, started: bool) needs { ui.WindowHost, Native, Clips } {
+    g.app.acts = acts_at_close(std.mem.take(mut g.app.acts), started)
+    g.acts()
+}
+
+/// The acts a closing window still carries out. It opens no folder panel and sends nothing to a linked
+/// chat, and until the sample chats have been `started` it only saves settings.
+priv fn acts_at_close(move acts: Vec<Act>, started: bool) -> Vec<Act> {
+    let out: Vec<Act> = []
+    for a in move acts {
+        let linked = a is .PickSession || a is .LiveSend { .. }
+        if a is .Preferences(_) || started && !linked { out.push(move a) }
+    }
+    out
 }
 
 priv fn Stage.take(mut g: Stage, move d: Done) {
@@ -342,11 +432,12 @@ priv fn Stage.commands(mut g: Stage) needs { Native, Clips } {
             continue
         }
         match c {
-            1 => { g.read_composer(); g.app.act(if g.placed == EDITOR { action("save") } else { Msg.Send }) }
+            1 => if g.app.setup.page == .Sample { g.read_composer(); g.app.act(if g.placed == EDITOR { action("save") } else { Msg.Send }) }
             2 => g.app.act(.Escape)
             3 => g.read_composer()
             // A file or picture pasted or dropped on a composer.
             7 => g.take_offer()
+            8 => g.return_live(g.late)
             5 | 6 => {
                 let chat = g.app.authorized_chat
                 g.app.authorized_chat = 0
@@ -358,7 +449,8 @@ priv fn Stage.commands(mut g: Stage) needs { Native, Clips } {
 }
 
 priv fn Stage.read_composer(mut g: Stage) needs { Native } {
-    if g.placed == EDITOR { g.app.menu.words = composer_text(EDITOR) }
+    if g.placed == LIVE_EDITOR { g.read_live() }
+    else if g.placed == EDITOR { g.app.menu.words = composer_text(EDITOR) }
     else if g.placed != 0 { g.app.set_draft(g.placed, composer_text(g.placed)) }
 }
 
@@ -375,6 +467,8 @@ priv fn Stage.acts(mut g: Stage) needs { ui.WindowHost, Native, Clips } {
     let edited = edits_in(acts, g.app.prefs)
     for a in move acts {
         match move a {
+            .PickSession => g.pick_session()
+            .LiveSend { chat, by } => g.live_send(chat, by, by)
             .Media(name) => if !g.offscreen || name == "playTake" || name == "seekTake" || name == "stopReview" { g.media_action(name) }
             .Preferences(field) => { if edited is .Some(p) { g.save_preference(field, p) } }
             .CustomLook(name) => g.custom_act(name)
@@ -403,13 +497,16 @@ priv fn Stage.acts(mut g: Stage) needs { ui.WindowHost, Native, Clips } {
                 if Native.composer_insert(chat, text, kind) == 1 { g.app.set_draft(chat, composer_text(chat)) }
             }
             .Write { chat, text } => Native.composer_set(chat, text)
-            .FocusComposer => { if !g.app.find.open { Native.focus_composer(g.app.open) } }
+            .FocusComposer => {
+                if g.app.setup.page == .Live { if g.placed == LIVE_EDITOR { Native.focus_composer(LIVE_EDITOR) } }
+                else if !g.app.find.open { Native.focus_composer(g.app.open) }
+            }
             .FocusFind => {
                 g.draw()
                 Native.focus_scene()
                 // Changing a name starts in its field.
                 let name = ui.key("root").child("sheet").child("card").child("bodyrename").child("page").child("input").child("field")
-                g.w.input(mut g.app, ui.Input.Focus { id: if g.app.menu.name == "rename" { name } else { find_field_id() } })
+                g.w.input(mut g.app, ui.Input.Focus { id: if g.app.setup.page == .Live { live_find_id() } else if g.app.menu.name == "rename" { name } else { find_field_id() } })
             }
             .FocusCard(line) => {
                 g.draw()
@@ -433,6 +530,7 @@ priv fn Stage.acts(mut g: Stage) needs { ui.WindowHost, Native, Clips } {
         }
     }
     // The keyboard always has somewhere to go: a chosen message, the search field or the composer.
+    if g.app.setup.page == .Live { g.focus_live() }
     if g.app.setup.page != .Sample { return }
     let picked = g.app.picked()
     if picked != 0 && picked != g.picked && Native.composer_focused() == 1 { Native.focus_scene() }
@@ -566,9 +664,11 @@ priv fn Stage.fit_lists(mut g: Stage) -> bool needs { Native } {
     if g.app.thread_at(g.app.open) is .Some(i) {
         if fit_list(g.w, mut g.app.threads[i].list, log_id()) { g.app.threads[i].settle(); moved = true }
     }
+    let live = g.app.setup.page == .Live
+    if live && g.app.fit_live(g.w) { moved = true }
     if g.w.surface(COMPOSER_SLOT) is .Some(p) {
-        let writer = g.app.editor_for()
-        let tall = Native.composer_height(if writer == EDITOR { writer } else { g.app.open }, p.rect.w.to_f64()).to_f32()
+        let writer = if live { LIVE_EDITOR } else { g.app.editor_for() }
+        let tall = Native.composer_height(if live || writer == EDITOR { writer } else { g.app.open }, p.rect.w.to_f64()).to_f32()
         if tall != g.app.composer_h { g.app.composer_h = tall; moved = true }
     }
     moved
@@ -586,12 +686,9 @@ priv fn fit_list(w: ui.Scene<Msg>, mut list: ui.VList, id: ui.Id) -> bool {
 }
 
 priv fn Stage.place(mut g: Stage) needs { Native } {
+    if g.app.setup.page == .Live { g.place_live(); return }
     if g.app.setup.page != .Sample {
-        if g.placed != 0 {
-            Native.composer_place(0, 0.0, 0.0, 0.0, 0.0, "")
-            g.placed = 0
-            Native.focus_scene()
-        }
+        if g.placed != 0 { g.hide_composer() }
         return
     }
     let chat = g.app.editor_for()

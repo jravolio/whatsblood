@@ -1,0 +1,213 @@
+namespace desktop
+
+priv const SENT_GROUP: str = "120363000000000001@g.us"
+priv const SENT_ANA: str = "5511900004321@s.whatsapp.net"
+priv const SENT_OTHER_ANA: str = "5521900008765@s.whatsapp.net"
+priv const SENT_NOW: i64 = 1767100000
+
+priv fn sent_shown(w: f32, h: f32, dark: bool, pt: bool) -> Inbox {
+    let s = Inbox.new(look_of(1, dark))
+    s.w = w
+    s.h = h
+    s.pt = pt
+    s.now = SENT_NOW
+    s.setup.reduced = true
+    s.device.running = true
+    s.setup.page = .Live
+    s.preview_live(false)
+    s
+}
+
+priv fn sent_do(mut s: Inbox, name: str) { s.act(.Menu { name: name.clone(), chat: 0, id: 0 }) }
+
+priv fn sent_tell(mut s: Inbox, move e: DeviceEvent) { s.device_event(DeviceEvent { gen: s.device.gen, managed: true, ..e }) }
+
+priv fn sent_write(mut s: Inbox, text: str) -> u64 {
+    s.live_edit(text.clone())
+    s.live_action(.Send)
+    s.device.seq
+}
+
+priv fn sent_accept(mut s: Inbox, chat: str, seq: u64, unsaved: bool) {
+    sent_tell(mut s, DeviceEvent { event: "sent", chat: chat.clone(), seq, id: "sent$seq", unsaved })
+}
+
+priv fn sent_list(mut s: Inbox, chat: str, extra: Vec<str>) {
+    let rows = preview_messages(SENT_NOW.to_u64())
+    for id in extra { rows.push(DeviceMessage { id: id.clone(), body: "First", ts: SENT_NOW.to_u64(), mine: true, kind: "text" }) }
+    sent_tell(mut s, DeviceEvent { event: "messages", chat: chat.clone(), messages: move rows })
+}
+
+priv fn sent_missing(s: Inbox, chat: str) -> bool {
+    let .Some(i) = s.live_at(chat) else { return false }
+    s.live.threads[i].copy_missing()
+}
+
+priv fn sent_rows(s: Inbox, chat: str, id: str) -> u64 {
+    let .Some(i) = s.live_at(chat) else { return 0 }
+    let n: u64 = 0
+    for m in s.live.threads[i].rows { if m.id == id { n += 1 } }
+    n
+}
+
+priv fn sent_asks(s: Inbox) -> Vec<str> { [r.body.clone() for r in s.device.out if r.op == "send"] }
+
+priv fn sent_draw(mut s: Inbox, mut w: ui.Scene<Msg>, mut sh: ui.FakeShell) {
+    for _ in 0..6 {
+        w.invalidate()
+        let _ = w.step(s, mut sh, ui.OutlineText {})
+        if !s.fit_live(w) { return }
+    }
+}
+
+priv fn sent_click(mut s: Inbox, mut w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    w.input(mut s, .Move { x, y })
+    w.input(mut s, .Down { x, y })
+    w.input(mut s, .Up { x, y })
+}
+
+priv fn sent_inside(s: Inbox, w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    r.w > 0.0 && r.h > 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= s.w + 0.01 && r.y + r.h <= s.h + 0.01
+}
+
+priv fn sent_reply_id() -> ui.Id { ui.key("root").child("cols").child("talk").child("reply") }
+priv fn sent_note_id() -> ui.Id { sent_reply_id().child("above").child("note") }
+
+test "a sent event says whether this Mac may lack the message, and an older worker's says nothing" {
+    let said = try { std.json.decode<DeviceEvent>("{\"event\":\"sent\",\"gen\":1,\"chat\":\"a@lid\",\"seq\":2,\"id\":\"x\",\"unsaved\":true}")? } catch { std.json.Bad { .. } => { assert false; return } }
+    let old = try { std.json.decode<DeviceEvent>("{\"event\":\"sent\",\"gen\":1,\"chat\":\"a@lid\",\"seq\":2,\"id\":\"x\"}")? } catch { std.json.Bad { .. } => { assert false; return } }
+    assert said.unsaved && said.id == "x" && said.seq == 2 && !old.unsaved
+}
+
+test "a doubtful copy that shows up in the chat is never mentioned" {
+    let s = sent_shown(1180.0, 760.0, false, false)
+    let seq = sent_write(mut s, "First")
+    s.live_edit("First and more")
+    sent_accept(mut s, SENT_GROUP, seq, true)
+    assert s.live_draft() == " and more" && s.live_gate() == .Ready
+    assert !sent_missing(s, SENT_GROUP) && sent_rows(s, SENT_GROUP, "sent$seq") == 1
+    sent_list(mut s, SENT_GROUP, ["sent$seq"])
+    let .Some(i) = s.live_at(SENT_GROUP) else { assert false; return }
+    assert !sent_missing(s, SENT_GROUP) && sent_rows(s, SENT_GROUP, "sent$seq") == 1 && s.live.threads[i].sends.is_empty()
+}
+
+test "a copy that is missing from the chat is mentioned, kept once and never sent again" {
+    let s = sent_shown(1180.0, 760.0, false, false)
+    let seq = sent_write(mut s, "First")
+    s.live_edit("First and more")
+    sent_accept(mut s, SENT_GROUP, seq, true)
+    for _ in 0..3 {
+        sent_list(mut s, SENT_GROUP, [])
+        assert sent_missing(s, SENT_GROUP) && sent_rows(s, SENT_GROUP, "sent$seq") == 1
+        assert s.live_draft() == " and more" && s.live_gate() == .Ready
+    }
+    sent_tell(mut s, DeviceEvent { event: "offline" })
+    sent_tell(mut s, DeviceEvent { event: "online" })
+    assert sent_asks(s) == ["First"]
+    s.live_action(.Send)
+    assert sent_asks(s) == ["First", "and more"] && sent_missing(s, SENT_GROUP)
+    sent_accept(mut s, SENT_GROUP, s.device.seq, false)
+    sent_list(mut s, SENT_GROUP, ["sent$seq"])
+    assert !sent_missing(s, SENT_GROUP) && sent_rows(s, SENT_GROUP, "sent$seq") == 1 && s.live_draft() == ""
+}
+
+test "a page of history without the message says nothing about its copy" {
+    let s = sent_shown(1180.0, 760.0, false, false)
+    let seq = sent_write(mut s, "First")
+    sent_accept(mut s, SENT_GROUP, seq, true)
+    sent_tell(mut s, DeviceEvent { event: "messages", chat: SENT_GROUP, earlier: true, later: true, messages: preview_messages(SENT_NOW.to_u64()) })
+    let .Some(i) = s.live_at(SENT_GROUP) else { assert false; return }
+    assert s.live.threads[i].later && !sent_missing(s, SENT_GROUP) && sent_rows(s, SENT_GROUP, "sent$seq") == 0
+    sent_list(mut s, SENT_GROUP, [])
+    assert !s.live.threads[i].later && sent_missing(s, SENT_GROUP) && sent_rows(s, SENT_GROUP, "sent$seq") == 1
+}
+
+test "an ordinary accepted message is not mentioned while the chat catches up" {
+    let s = sent_shown(1180.0, 760.0, false, false)
+    let seq = sent_write(mut s, "First")
+    sent_accept(mut s, SENT_GROUP, seq, false)
+    sent_list(mut s, SENT_GROUP, [])
+    assert !sent_missing(s, SENT_GROUP) && sent_rows(s, SENT_GROUP, "sent$seq") == 1
+}
+
+test "an answer that comes after another chat was opened stays with its own chat" {
+    let s = sent_shown(1180.0, 760.0, false, false)
+    let seq = sent_write(mut s, "First")
+    sent_do(mut s, "liveOpen:$SENT_ANA")
+    s.live_edit("For Ana")
+    sent_accept(mut s, SENT_ANA, seq, true)
+    sent_accept(mut s, SENT_GROUP, seq + 9, true)
+    sent_list(mut s, SENT_ANA, [])
+    assert !sent_missing(s, SENT_ANA) && sent_rows(s, SENT_ANA, "sent$seq") == 0
+    sent_accept(mut s, SENT_GROUP, seq, true)
+    sent_list(mut s, SENT_ANA, [])
+    assert !sent_missing(s, SENT_ANA) && !sent_missing(s, SENT_GROUP) && s.live_draft() == "For Ana"
+    sent_do(mut s, "liveOpen:$SENT_GROUP")
+    assert s.live_draft() == "" && !sent_missing(s, SENT_GROUP)
+    sent_list(mut s, SENT_GROUP, [])
+    assert sent_missing(s, SENT_GROUP) && !sent_missing(s, SENT_ANA) && sent_rows(s, SENT_GROUP, "sent$seq") == 1
+    sent_do(mut s, "liveOpen:$SENT_ANA")
+    assert s.live_draft() == "For Ana" && sent_asks(s) == ["First"]
+}
+
+test "a late or repeated outcome cannot put an accepted message in doubt or bring it back" {
+    let s = sent_shown(1180.0, 760.0, false, false)
+    let seq = sent_write(mut s, "First")
+    sent_tell(mut s, DeviceEvent { event: "error", code: "uncertain", chat: SENT_GROUP, seq })
+    assert s.live_gate() == .Unsure
+    sent_accept(mut s, SENT_GROUP, seq, true)
+    sent_list(mut s, SENT_GROUP, [])
+    let .Some(i) = s.live_at(SENT_GROUP) else { assert false; return }
+    for code in ["send_failed", "uncertain"] {
+        sent_tell(mut s, DeviceEvent { event: "error", code: code.clone(), chat: SENT_GROUP, seq })
+        assert s.live_gate() == .Empty && s.live.threads[i].refused.is_empty() && s.live_draft() == ""
+    }
+    sent_accept(mut s, SENT_GROUP, seq, false)
+    s.device_lost()
+    assert sent_missing(s, SENT_GROUP) && s.live.threads[i].pending() is .None
+    assert sent_rows(s, SENT_GROUP, "sent$seq") == 1 && sent_asks(s).len() <= 1
+}
+
+test "the notice about a missing copy fits, names the chat, offers no second send and can be closed" {
+    for size in [(820.0f32, 520.0f32), (1180.0f32, 760.0f32)] { for pt in [false, true] {
+        let s = sent_shown(size.0, size.1, pt, pt)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        sent_do(mut s, "liveOpen:$SENT_OTHER_ANA")
+        let seq = sent_write(mut s, "First")
+        sent_accept(mut s, SENT_OTHER_ANA, seq, true)
+        sent_draw(mut s, mut w, mut sh)
+        assert w.rect_of(sent_note_id()) is .None
+        sent_list(mut s, SENT_OTHER_ANA, [])
+        s.live_edit("Next")
+        sent_draw(mut s, mut w, mut sh)
+        let words = w.a11y.speak(sent_note_id().child("t"))
+        assert words.contains("8765)") && words.contains(if pt { "celular" } else { "phone" }) && !words.contains("@")
+        assert sent_inside(s, w, sent_note_id()) && sent_inside(s, w, sent_note_id().child("noted")) && sent_inside(s, w, sent_reply_id().child("composer").child("send"))
+        assert w.rect_of(sent_note_id().child("resend")) is .None && w.rect_of(sent_note_id().child("settle")) is .None
+        sent_click(mut s, mut w, sent_note_id().child("noted"))
+        sent_list(mut s, SENT_OTHER_ANA, [])
+        sent_draw(mut s, mut w, mut sh)
+        assert w.rect_of(sent_note_id()) is .None && sent_rows(s, SENT_OTHER_ANA, "sent$seq") == 1
+        assert s.live_draft() == "Next" && sent_asks(s) == ["First"]
+    } }
+}
+
+test "a notice that stops the next message comes before the one about a missing copy" {
+    let s = sent_shown(1180.0, 760.0, false, false)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    let seq = sent_write(mut s, "First")
+    sent_accept(mut s, SENT_GROUP, seq, true)
+    sent_list(mut s, SENT_GROUP, [])
+    let next = sent_write(mut s, "Second")
+    sent_tell(mut s, DeviceEvent { event: "error", code: "uncertain", chat: SENT_GROUP, seq: next })
+    sent_draw(mut s, mut w, mut sh)
+    assert w.rect_of(sent_note_id().child("settle")) is .Some(_) && w.rect_of(sent_note_id().child("noted")) is .None
+    sent_do(mut s, "liveWent:$SENT_GROUP")
+    sent_draw(mut s, mut w, mut sh)
+    assert w.rect_of(sent_note_id().child("settle")) is .None && w.rect_of(sent_note_id().child("noted")) is .Some(_)
+}

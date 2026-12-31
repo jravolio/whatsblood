@@ -1,8 +1,10 @@
-/// The first pages. They introduce the sample inbox, and the archive waits until someone opens it.
+/// The pages before the sample inbox and around a linked account. Only the sample inbox talks to the
+/// archive, and only `device.blood` to the worker that holds an account. A launch never does the
+/// second by itself: linking, using a session and going back to one are each asked for here.
 namespace desktop
 
 @derive(Copy, Eq)
-pub enum SetupPage { Sample, Welcome, Tour }
+pub enum SetupPage { Sample, Welcome, Tour, Phone, Loading, Failed, QR, Live }
 
 /// Whether the moving landscape has its GPU pipeline. `Missing` keeps the uploaded sky.
 @derive(Copy, Eq)
@@ -19,14 +21,32 @@ pub const LANDSCAPE_FRAME_MS: u64 = 33
 priv const LANDSCAPE_STEP_MS: u64 = 100
 
 /// How long the backdrop takes to follow someone to another page.
-pub const TURN_MS: u64 = 640
+pub const MOOD_MS: u64 = 640
 
-/// How close the backdrop's camera is on each page, from 0 to 1.
-pub fn SetupPage.near(page: SetupPage) -> f32 { if page == .Tour { 1.0 } else { 0.0 } }
+/// What the backdrop shows of the current page, each from 0 to 1: how close the camera is, and how
+/// far the loading and failure states have come in.
+@derive(Copy)
+pub struct Mood { near: f32 = 0.0, loading: f32 = 0.0, failed: f32 = 0.0 }
+
+pub fn SetupPage.mood(page: SetupPage) -> Mood {
+    match page {
+        .Tour | .Phone | .QR => Mood { near: 1.0 }
+        .Loading => Mood { near: 1.0, loading: 1.0 }
+        .Failed => Mood { near: 1.0, failed: 1.0 }
+        _ => Mood {}
+    }
+}
+
+pub fn Mood.same(a: Mood, b: Mood) -> bool { a.near == b.near && a.loading == b.loading && a.failed == b.failed }
+
+priv fn Mood.mix(a: Mood, b: Mood, k: f32) -> Mood {
+    Mood { near: a.near+k*(b.near-a.near), loading: a.loading+k*(b.loading-a.loading), failed: a.failed+k*(b.failed-a.failed) }
+}
 
 pub struct Setup {
     page: SetupPage = .Sample
     sample_started: bool = false
+    android: bool = false
     landscape: u64 = 1
     since: u64 = 0
     reduced: bool = false
@@ -37,8 +57,8 @@ pub struct Setup {
     clock: u64 = 0
     /// When the drift last advanced, or 0 while it is paused.
     ticked: u64 = 0
-    /// The closeness the backdrop is leaving. The same as the page's own once it has arrived.
-    from: f32 = 0.0
+    /// The mood the backdrop is leaving. The same as the page's own once it has arrived.
+    from: Mood = Mood {}
     /// When it left, or 0 until the next frame.
     turned: u64 = 0
     /// The water in the backdrop, moved by the window. At rest until a person moves it.
@@ -53,15 +73,27 @@ pub fn Inbox.launch(mut s: Inbox, o: Options) {
     s.setup.landscape = std.num.clamp(s.prefs.landscape, 1, LANDSCAPES)
     if o.shows_setup() {
         s.setup.landscape = std.num.clamp(o.landscape, 1, LANDSCAPES)
-        s.setup.page = if o.scene == "setup-tour" { .Tour } else { .Welcome }
+        s.setup.page = match o.scene {
+            "setup-tour" => .Tour
+            "setup-phone" | "setup-android" => .Phone
+            "setup-loading" => .Loading
+            "setup-failed" => .Failed
+            "setup-qr" => .QR
+            "setup-live" | "setup-offline" => .Live
+            _ => .Welcome
+        }
+        s.setup.android = o.scene == "setup-android"
         s.setup.clock = (o.setup_ms ?? 0) % LANDSCAPE_LOOP_MS
+        // Made-up chats, and a tile still waiting for its code. No worker is asked for any of it.
+        if s.setup.page == .Live { s.preview_live(o.scene == "setup-offline") }
     } else if o.offscreen() || o.open_chat != 0 || s.prefs.launch == "sample" {
         s.start()
     } else {
+        // Older versions could save "web" here. Nothing connects before someone asks for it.
         s.setup.page = .Welcome
     }
     // The first page has nothing to come from.
-    s.setup.from = s.setup.page.near()
+    s.setup.from = s.setup.page.mood()
 }
 
 pub fn Inbox.show_setup(mut s: Inbox) {
@@ -73,9 +105,9 @@ pub fn Inbox.show_setup(mut s: Inbox) {
 }
 
 pub fn Setup.go(mut p: Setup, page: SetupPage, ms: u64) {
-    // From whatever is on screen, even halfway. The inbox covers the backdrop, so coming back
-    // from it starts where the new page ends up.
-    p.from = if p.covered() { page.near() } else { p.near(ms) }
+    // From whatever is on screen, even halfway. Either inbox covers the backdrop, so coming
+    // back from them starts where the new page ends up.
+    p.from = if p.covered() { page.mood() } else { p.mood(ms) }
     p.turned = 0
     p.page = page
     if p.covered() { p.slosh = Slosh {} }
@@ -86,6 +118,12 @@ priv fn Inbox.remember_launch(mut s: Inbox, choice: str) {
     if s.secondary || s.prefs.launch == choice { return }
     s.prefs.launch = choice.clone()
     s.acts.push(.Preferences("launch"))
+}
+
+/// The person went on to an account, so the next launch opens the welcome, which leads back to it, and no
+/// longer the samples. Choosing the samples again undoes this.
+pub fn Inbox.leave_samples_start(mut s: Inbox) {
+    if s.prefs.launch == "sample" { s.remember_launch("") }
 }
 
 /// `field` was not saved, and `prefs` is already back to what is.
@@ -105,17 +143,34 @@ priv fn Inbox.remember_landscape(mut s: Inbox) {
 
 pub fn Inbox.setup_action(mut s: Inbox, msg: Msg) {
     let page = s.setup.page
+    if page == .Live { s.live_message(msg); return }
     if msg is .Escape { s.setup_action(action("setupBack")); return }
     let .Menu { name, id, .. } = msg else { return }
+    let asking = page == .Welcome || page == .Phone || page == .Failed
     match name {
         "tour" => if page == .Welcome { s.setup.go(.Tour, s.ms) }
-        // On the welcome only Escape gets here. It goes back to the chats when there are some.
-        "setupBack" => if page == .Tour { s.setup.go(.Welcome, s.ms) } else if s.setup.sample_started { s.setup_action(action("samples")) }
+        "pair" => if page == .Welcome { s.setup.go(.Phone, s.ms) }
+        "android" | "iphone" => if page == .Phone { s.setup.android = name == "android" }
         "landscape" => if page == .Welcome && id >= 1 && id <= LANDSCAPES {
             s.setup.landscape = id
             s.remember_landscape()
         }
+        "linkNew" => if page == .Phone || page == .Failed { s.begin_link("pair", "") }
+        "linkExisting" => if asking { s.pick_folder() }
+        "linkResume" => if asking { s.begin_link("resume", "") }
+        "retryLink" => if page == .Failed {
+            // The same kind of link again, and never a new one in place of a session that failed.
+            let (op, path) = (s.device.op.clone(), s.device.path.clone())
+            if op == "existing" && path.is_empty() { s.pick_folder() } else { s.begin_link(op, path) }
+        }
+        "setupBack" => match page {
+            .Failed | .Loading | .QR => { s.leave_link(); s.setup.go(s.device.back, s.ms) }
+            .Tour | .Phone => s.setup.go(.Welcome, s.ms)
+            // Only Escape gets here. It goes back to the chats when there are some.
+            _ => if s.setup.sample_started { s.setup_action(action("samples")) }
+        }
         "samples" => {
+            if s.device.running || page == .Failed { s.leave_link() }
             s.setup.go(.Sample, s.ms)
             s.remember_launch("sample")
             if s.setup.sample_started { s.back_to_chats() } else { s.start() }
@@ -125,9 +180,13 @@ pub fn Inbox.setup_action(mut s: Inbox, msg: Msg) {
     }
 }
 
+priv fn Inbox.pick_folder(mut s: Inbox) {
+    if s.secondary || s.device.gone { s.link_unusable("existing", "unavailable") } else { s.acts.push(.PickSession) }
+}
+
 pub fn Setup.moving(p: Setup, ms: u64) -> bool {
     if p.reduced || p.covered() { return false }
-    ms.saturating_sub(p.since) < p.entrance_ms()
+    p.page == .Loading || ms.saturating_sub(p.since) < p.entrance_ms()
 }
 
 /// How long the mark and its stars take to arrive on the welcome.
@@ -142,24 +201,25 @@ pub fn Setup.arrived(p: Setup, ms: u64, span: u64) -> f32 {
     if p.reduced { 1.0 } else { unit(ms.saturating_sub(p.since).to_f32() / span.to_f32()) }
 }
 
-priv fn Setup.covered(p: Setup) -> bool { p.page == .Sample }
+/// An inbox fills the window, the sample one or a linked account's.
+priv fn Setup.covered(p: Setup) -> bool { p.page == .Live || p.page == .Sample }
 
-pub fn Setup.near(p: Setup, ms: u64) -> f32 {
-    let to = p.page.near()
+pub fn Setup.mood(p: Setup, ms: u64) -> Mood {
+    let to = p.page.mood()
     if p.reduced { return to }
     if p.turned == 0 { return p.from }
-    let left = 1.0 - unit(ms.saturating_sub(p.turned).to_f32() / TURN_MS.to_f32())
-    p.from + (1.0 - left * left * left) * (to - p.from)
+    let left = 1.0 - unit(ms.saturating_sub(p.turned).to_f32() / MOOD_MS.to_f32())
+    p.from.mix(to, 1.0 - left * left * left)
 }
 
-pub fn Setup.turning(p: Setup) -> bool { !p.reduced && !p.covered() && p.from != p.page.near() }
+pub fn Setup.turning(p: Setup) -> bool { !p.reduced && !p.covered() && !p.from.same(p.page.mood()) }
 
 /// Carries the backdrop toward its page. True while that needs frames, the finished one included.
 /// The clock starts here because a click can arrive long after the last turn read the time.
 pub fn Setup.follow(mut p: Setup, ms: u64) -> bool {
     if !p.turning() { return false }
     if p.turned == 0 { p.turned = std.num.max(ms, 1) }
-    else if ms.saturating_sub(p.turned) >= TURN_MS { p.from = p.page.near() }
+    else if ms.saturating_sub(p.turned) >= MOOD_MS { p.from = p.page.mood() }
     true
 }
 
@@ -172,8 +232,8 @@ pub fn Setup.animating(p: Setup, ms: u64, active: bool) -> bool { p.watched(acti
 /// Moves the page on. True when that needs a new frame. Unwatched, a change of page goes straight
 /// to its end and an entrance gets one frame once its time is up, so nothing is left half drawn.
 pub fn Setup.animate(mut p: Setup, ms: u64, active: bool) -> bool {
-    let turned = if p.watched(active) { p.follow(ms) } else if p.turning() { p.from = p.page.near(); true } else { false }
-    let entering = p.moving(ms)
+    let turned = if p.watched(active) { p.follow(ms) } else if p.turning() { p.from = p.page.mood(); true } else { false }
+    let entering = !p.reduced && !p.covered() && ms.saturating_sub(p.since) < p.entrance_ms()
     let entered = p.entering && !entering
     p.entering = entering
     turned || entered || p.animating(ms, active)
@@ -185,11 +245,12 @@ pub fn Setup.reduce(mut p: Setup, reduced: bool, ms: u64) -> bool {
     if p.reduced == reduced { return false }
     p.reduced = reduced
     p.slosh = Slosh {}
-    p.from = p.page.near()
+    p.from = p.page.mood()
     p.turned = 0
     p.ticked = 0
     p.entering = false
-    if p.since != 0 { p.since = std.num.max(std.num.min(p.since, ms.saturating_sub(p.entrance_ms())), 1) }
+    // Loading counts its time limit from here, so its start stays.
+    if p.since != 0 && p.page != .Loading { p.since = std.num.max(std.num.min(p.since, ms.saturating_sub(p.entrance_ms())), 1) }
     true
 }
 
@@ -229,27 +290,30 @@ pub fn Setup.rest(p: Setup, ms: u64) -> u64 {
 /// How far the backdrop fades behind the pages that have something to read. The shader has the same.
 pub const FADE_LIGHT: f32 = 0.58
 pub const FADE_DARK: f32 = 0.74
-pub fn strength(near: f32, dark: bool) -> f32 { 1.0 - near * (if dark { FADE_DARK } else { FADE_LIGHT }) }
+pub fn Mood.strength(m: Mood, dark: bool) -> f32 { 1.0 - m.near * (if dark { FADE_DARK } else { FADE_LIGHT }) }
 
 /// The colors carry numbers for `wb_landscape`, so they skip the sRGB conversion. The GPU
 /// gets them as 16-bit floats, which are exact for whole numbers up to 2048. The scene, theme and
-/// whole seconds fit in one of those, and the fraction of a second travels apart. The border width
-/// has to stay above 0 for the border color to be sent at all.
+/// whole seconds fit in one of those, and the fraction of a second travels apart. The loading weight rides
+/// on the border width, which has to stay above 0 for the border color to be sent at all, and the
+/// failure weight on the radius.
 pub fn Setup.backdrop(p: Setup, ms: u64, dark: bool, w: f32, h: f32) -> ui.PaintRect {
+    let m = p.mood(ms)
     let sway = p.slosh.sway()
     let code = p.landscape + (if dark { 8 } else { 0 }) + 16 * (p.clock / 1000)
     ui.PaintRect {
         at: ui.Rect { x: 0.0, y: 0.0, w, h }
         fill: ui.Color { r: code.to_f32(), g: sway.tilt, b: sway.heave, a: 1.0 }
-        radius: 0.0
-        border_w: 1.0
-        border_color: ui.Color { r: (p.clock % 1000).to_f32() / 1000.0, g: sway.chop, b: p.near(ms), a: 1.0 }
+        radius: m.failed
+        border_w: 1.0 + m.loading
+        border_color: ui.Color { r: (p.clock % 1000).to_f32() / 1000.0, g: sway.chop, b: m.near, a: 1.0 }
         material: LANDSCAPE_SLOT
     }
 }
 
 pub fn Stage.sync_setup(mut g: Stage) needs { ui.WindowHost, Native } {
-    if g.app.setup.page == .Sample {
+    g.sync_device()
+    if g.app.setup.covered() {
         g.app.setup.art.clear(mut g.sh)
         g.app.setup.ticked = 0
         g.app.setup.slosh = Slosh {}

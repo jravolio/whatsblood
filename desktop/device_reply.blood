@@ -1,0 +1,75 @@
+/// Whose words the shared editor of a linked account holds, and which chat they may go to.
+///
+/// A key and a click can be handled in either order, and the list can change under both. So the words
+/// belong to the chat they were typed in until they are saved there, and a send names its chat.
+namespace desktop
+
+/// The editor as the window last left it.
+pub struct Reply {
+    /// The chat its words are for.
+    chat: str = ""
+    /// The words, when they were last the same as that chat's draft.
+    text: str = ""
+    /// The connection the chat belongs to.
+    gen: u64 = 0
+}
+
+/// Puts `text` into the draft of `chat`, which may no longer be the selected one.
+priv fn Inbox.keep_reply(mut s: Inbox, chat: str, move text: str, from: u64) {
+    let now = std.mem.replace(mut s.live.selected, chat.clone())
+    if from != UNEDITED || s.live_draft() != text { s.live_edit(move text, from) }
+    s.live.selected = move now
+}
+
+/// Whether the editor's words are for a chat of the connection on screen.
+priv fn Inbox.owns_reply(s: Inbox, r: Reply) -> bool {
+    s.setup.page == .Live && r.gen == s.device.gen && !r.chat.is_empty()
+}
+
+pub fn Inbox.reply_sent(s: Inbox, r: Reply) -> u64 { if s.live_at(r.chat) is .Some(i) { s.live.threads[i].spent } else { 0 } }
+
+pub fn Inbox.reply_cleared(mut s: Inbox, r: Reply) { if s.live_at(r.chat) is .Some(i) { s.live.threads[i].spent = 0 } }
+
+/// Saves what the editor holds to the chat it was typed in.
+pub fn Inbox.read_reply(mut s: Inbox, mut r: Reply, held: str, from: u64 = UNEDITED) {
+    if !s.owns_reply(r) { return }
+    if from < s.reply_sent(r) { s.reply_cleared(r) }
+    let sent = std.text.floor_char_boundary(held, std.num.min(s.reply_sent(r), held.len()))
+    r.text = held[sent..held.len()].clone()
+    s.keep_reply(r.chat, r.text.clone(), if from == UNEDITED { from } else { from - sent })
+}
+
+/// Nothing to read or write: the editor already has the selected chat's draft.
+pub fn Inbox.reply_settled(s: Inbox, r: Reply) -> bool {
+    r.chat == s.live.selected && (r.chat.is_empty() || s.reply_sent(r) == 0 && r.text == s.live_draft())
+}
+
+/// Follows the selected chat and its draft. Returns what the editor has to show, or nothing when it
+/// already does. Keys that came in since the last look win over a draft that changed by itself.
+pub fn Inbox.follow_reply(mut s: Inbox, mut r: Reply, held: str, from: u64 = UNEDITED) -> Option<str> {
+    if s.reply_settled(r) { return .None }
+    if r.chat != s.live.selected {
+        s.read_reply(mut r, held, from)
+        r.chat = s.live.selected.clone()
+        s.reply_cleared(r)
+        r.text = if r.chat.is_empty() { "" } else { s.live_draft() }
+        return .Some(r.text.clone())
+    }
+    if s.reply_sent(r) > 0 || held != r.text { s.read_reply(mut r, held, from); return .None }
+    r.text = s.live_draft()
+    .Some(r.text.clone())
+}
+
+/// The earliest and the latest a click on Send can have come. `presses` are the times of the poll's clicks
+/// and keys, in order, and `sends` how many of them asked for a send. Without any it came `by` now.
+pub fn click_span(presses: Vec<u64>, sends: u64, by: u64) -> (u64, u64) {
+    if presses.is_empty() { return (by, by) }
+    (presses[0], presses[if presses.len() == sends { 0 } else { presses.len() - 1 }])
+}
+
+/// Whether a send meant for `chat` may go out now. `placed` says the editor is on screen, and then its
+/// words have to be for that same chat.
+pub fn Inbox.may_send(s: Inbox, r: Reply, chat: str, placed: bool) -> bool {
+    s.setup.page == .Live && s.device.leaving.is_empty() && !chat.is_empty() && chat == s.live.selected &&
+        (!placed || s.owns_reply(r) && r.chat == chat)
+}

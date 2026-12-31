@@ -1,0 +1,91 @@
+/// What VoiceOver hears without being asked: which linking page is up, and a message or a sign-out
+/// that needs someone. Nothing here does I/O. `Stage.announce` hands the words to the window.
+///
+/// The toolkit keeps `describe_live_polite` to itself, so on the Mac nobody hears a line appear. Every
+/// word here is fixed. No name, number, message, folder or code gets in: anyone nearby can hear it.
+namespace desktop
+
+/// Something on screen now. `key` stays the same while it is the same news, in any language.
+priv struct News { key: str, words: str }
+
+/// What was on screen the last time someone could hear.
+pub struct Said {
+    begun: bool = false
+    keys: Vec<str> = []
+}
+
+priv fn sentence(text: str) -> str { if text.is_empty() || text.ends_with("…") || text.ends_with(".") { text.clone() } else { "$text." } }
+
+priv fn Inbox.setup_news(s: Inbox) -> News {
+    let title = sentence(s.setup_heading())
+    // The connection's number tells a second failure from the first.
+    let n = s.device.gen
+    match s.setup.page {
+        .Loading => News { key: "wait$n${s.device.code}", words: "$title ${s.loading_line()}" }
+        .Failed => { let t = s.setup_problem(); News { key: "failed$n", words: "$title ${t.why}${s.lost_news()} ${t.fix}" } }
+        .Welcome => News { key: "welcome", words: title }
+        .Tour => News { key: "tour", words: title }
+        .Phone => News { key: "phone", words: title }
+        .QR => News { key: "scan$n", words: title }
+        _ => News { key: "sample", words: "" }
+    }
+}
+
+/// What went with a removed account, in its page's own words. Never how much, or to whom.
+priv fn Inbox.lost_news(s: Inbox) -> str {
+    let drafts = if s.device.lost_drafts { s.tr(" Os rascunhos não enviados foram apagados.", " Unsent drafts were cleared.") } else { "" }
+    let sends = if s.device.lost_sends { s.tr(" Confira no celular as respostas sem confirmação.", " Check your phone for replies that weren’t confirmed.") } else { "" }
+    "$drafts$sends"
+}
+
+priv fn Inbox.link_news(s: Inbox) -> News {
+    if s.device.online { return News { key: "on", words: s.tr("WhatsApp conectado.", "WhatsApp connected.") } }
+    let state = sentence(s.live_state())
+    if s.device.trying { return News { key: "trying", words: state } }
+    let stop = if s.device.gone { "gone" } else if s.device_outdated() { "outdated" } else if s.device_busy() && !s.live.down { "busy" } else { "" }
+    // These wait for the person, so they come with what to do.
+    if !stop.is_empty() { return News { key: stop, words: "$state ${s.live_state_why()}" } }
+    News { key: if s.live.down { "down" } else if s.live.met { "offline" } else { "first" }, words: state }
+}
+
+priv fn Inbox.live_news(s: Inbox) -> Vec<News> {
+    let out = [s.link_news()]
+    if !s.device.leaving.is_empty() { out.push(News { key: "leaving", words: s.live_leaving_words() }) }
+    if s.live.stuck != LiveLeave.No { out.push(News { key: "stuck", words: s.live_stuck_words() }) }
+    // VoiceOver stays on what the question covers until someone moves it, so opening one is always news.
+    if s.live.leave != LiveLeave.No && s.device.leaving.is_empty() {
+        let key = match s.live.leave { .Logout => "logout", .Disconnect => "disconnect", _ => "quit" }
+        let risk = if s.live_left() == (false, false) { "" } else { s.tr(" Há uma resposta não enviada ou não confirmada.", " A reply was not sent or not confirmed.") }
+        out.push(News { key, words: "${s.live_leave_title()}$risk" })
+    }
+    for t in s.live.threads {
+        // From any chat, because the person may have opened another one since.
+        for x in t.sends {
+            if x.step == LiveStep.Unsure { out.push(News { key: "unsure${x.seq}", words: s.tr("Não deu para confirmar se uma mensagem foi enviada. Confira no celular.", "We couldn’t confirm a message was sent. Check your phone.") }) }
+            if x.copy == LiveCopy.Missing { out.push(News { key: "copy${x.seq}", words: s.tr("O WhatsApp aceitou uma mensagem, mas a cópia deste Mac pode estar faltando. Não precisa enviar de novo.", "WhatsApp accepted a message, but this Mac’s copy may be missing. There’s no need to send it again.") }) }
+        }
+        // A refusal keeps no number of its own. The last send's is new for every try.
+        if t.chat == s.live.selected && !t.refused.is_empty() { out.push(News { key: "refused${s.device.seq}", words: s.tr("Mensagem não enviada. Seu texto continua aqui.", "Message not sent. Your text is still here.") }) }
+    }
+    out
+}
+
+/// What to announce now, or nothing: whatever appeared since the last time someone could hear, once.
+/// In a snapshot or a probe nobody can. A window in the background waits, and says only where things
+/// stand once it is in front again.
+pub fn Inbox.news(s: Inbox, mut said: Said, offscreen: bool) -> str {
+    if offscreen || !s.active { return "" }
+    let page = s.setup.page
+    let up: Vec<News> = if page == .Live { s.live_news() } else { [s.setup_news()] }
+    if s.setup.unsaved && page != .Live && page != .Sample { up.push(News { key: "unsaved", words: sentence(s.unsaved_words()) }) }
+    let words: Vec<str> = []
+    let keys: Vec<str> = []
+    for n in up {
+        // VoiceOver reads the first page by itself as it enters the window.
+        if said.begun && !n.words.is_empty() && !said.keys.contains(n.key) && !words.contains(n.words) { words.push(n.words.clone()) }
+        keys.push(n.key.clone())
+    }
+    said.begun = true
+    said.keys = move keys
+    std.text.join(words, " ")
+}

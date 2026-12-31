@@ -2,15 +2,54 @@
 
 ## Welcome tour checks
 
-The [setup run](../desktop/PROBES.md#setup-motion) covers the landscape loop, five distinct scenes, simulated drags and archive isolation. [Page tests](../desktop/setup_tests.blood) cover saved choices, keyboard input, small windows and reopening the tour.
+The [setup run](../desktop/PROBES.md#setup-motion) covers the landscape loop, five distinct scenes, simulated drags and archive isolation. [Page tests](../desktop/setup_tests.blood) cover saved choices, keyboard input, small windows, retry, cancellation and reopening the tour. [Landscape tests](../desktop/landscape_tests.blood) cover transitions, reversals, Reduce Motion and inactive windows. [Physics tests](../desktop/slosh_tests.blood) cover the water's movement.
 
-These checks use a hidden window and synthetic profiles. They cannot show how a real drag feels, what VoiceOver says or how an existing profile behaves after an update.
+On an Apple silicon Mac, run the setup captures alone with
+
+```sh
+./scripts/local binaries seed
+/usr/bin/python3 -B qa/desktop.py setup
+```
+
+These checks use a hidden window, a fixed clock and synthetic profiles. They cannot show how a real drag feels, what VoiceOver says or how an existing profile behaves after an update.
 
 Check these by hand on a Mac, starting with the [live first launch](../desktop/PROBES.md#live-first-launch):
 
 - With a restored draft, reopen the tour. Focus **Back to chats** and hold Return until the inbox opens. The draft must stay unsent and unchanged.
-- Use VoiceOver to reach every control. It must announce each landscape’s name and selection in both languages, since the circles have no visible label.
+- Use VoiceOver to reach every control. It must announce each landscape’s name and selection in both languages, since the circles have no visible label. iPhone and Android, and the inbox filters, must be read with their names and as on or off.
+- With VoiceOver on, go through the tour and the linking page. It must announce each page once, even as focus moves. This needs no account.
+- In the linked inbox, open the list options and press Tab. The first stop is Close, with the ring around the menu, then each item. Escape must close it and return the keyboard to the reply.
 - Drag the window, then repeat with Reduce Motion on.
+
+An isolated release build on an Apple M3 Pro passed an earlier version of the setup run, with all 58 captures drawn by the Metal shader. That version had no tour page and compared the loop differently. A review covered both themes and the Portuguese guide at 820 × 520. In Lagoon and Blood, left and right drags tilted the water in opposite directions and a vertical drag gave a distinct response. Ten seconds after the drag began, the image was byte-identical to rest.
+
+A separate offscreen run with a fixed clock drove the production spring and shader through 28 samples, comparing moving water with still water. The two matched again by the end. With the app's Reduce Motion flag on, 23 Blood frames were identical. Nobody has dragged a live window by hand or changed the macOS Reduce Motion setting for these checks.
+
+## WhatsApp connection
+
+These checks use invented accounts and never contact WhatsApp. The first build downloads Go, the helper's source and the window's dependencies. After that they need no account or outside network.
+
+| Command | What it exercises |
+| --- | --- |
+| `./scripts/local connector-check` | The helper's argument reader and version guard, plus the [worker](../connector/README.md#tests) and its process guards against a fake helper |
+| `./scripts/local connector-device` | The built worker and the real helper against synthetic account folders. On Linux, [linked_device.py](../qa/linked_device.py) also runs the helper where any IP socket ends the process. |
+| `./scripts/local link-window` on a Mac | The real window, hidden, in two suites. In [link_window.py](../qa/link_window.md) the test plays the worker through linking, reading, replying, leaving and quitting, and checks the saved start page in a throwaway folder. In [link_roundtrip.py](../qa/link_roundtrip.py) the window, the built worker and the real helper share a synthetic account for a reply, a new message and older pages. |
+| `./scripts/local connector-bundle` on a Mac | Copies of both programs from the finished app, started offline. They must leave no files behind. |
+| `./packaging/tests/run.sh` on a Mac | Which launches get a worker, what it inherits, and that closing the window stops it. It uses mock programs. |
+
+`./scripts/local test` runs all of them on a Mac. The Linux `portable` target runs the first two. The [Verify workflow](../.github/workflows/verify.yml) runs `portable` on Linux. On macOS it runs `check`, the disk image build, `link-window`, `qa/desktop.py setup-smoke` and the packaging tests. This table says what each command exercises. It doesn't record a result.
+
+### Source builds on December 31, 2026
+
+| Where | Result |
+| --- | --- |
+| Linux x86_64 | `./scripts/local portable dist-linux` passed, including 21 helper tests and 41 with synthetic account folders. All 14 session tests passed from source and from the unpacked kit, and its checksum matched. Four speech tests that need a Mac were skipped. |
+| Go race detector on Linux | All 106 worker tests passed with IP sockets blocked, including two that use the real helper. |
+| macOS 27.3 on Apple silicon | The workflow's Mac commands passed, including 62 window tests with a scripted worker, five round trips with the real worker and helper, and 70 packaging tests. IP sockets were blocked in the window and round-trip tests. All 3,552 layout checks across 16 configurations also passed. Two add-on tests for file names that aren't UTF-8 were skipped because they don't apply to Macs. |
+
+The round trips supply the chosen folder and simulate the running sync, so the folder panel remains untested.
+
+Pairing with a phone, history from a real account, reconnecting to WhatsApp, delivery and unlinking remain unverified. The checks above cannot establish them. Neither can they show how WhatsApp treats an account that uses this client. See the [risks and limits](GUIDE.md#connect-whatsapp-on-mac). The release measurements below describe the offline sample.
 
 ## Personalization checks
 
@@ -109,7 +148,7 @@ On December 28, before the rename, an isolated Linux test setup compiled the pro
 
 Everything below records the previous Mac build. Its timings and signatures apply only to that build.
 
-The offline Mac app and the agent CLI shared a synthetic archive while the editor stayed active. The tests used temporary databases and sockets. The real WhatsApp app was a visual reference only. WhatsBlood has no WhatsApp sign-in or network transport.
+The offline Mac app and the agent CLI shared a synthetic archive while the editor stayed active. The tests used temporary databases and sockets. The real WhatsApp app was a visual reference only. That build had no WhatsApp sign-in or network transport.
 
 ### What the agents could read
 

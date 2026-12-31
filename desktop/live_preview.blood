@@ -1,0 +1,74 @@
+/// Made-up chats for the offscreen `setup-live` and `setup-offline` scenes and the tests. They arrive
+/// as connector events, so they go through everything a real account's would. Nothing else calls this.
+namespace desktop
+
+priv fn preview_chat(id: str, title: str, preview: str, ts: u64, unread: u64, group: bool) -> DeviceChat {
+    DeviceChat { id: id.clone(), title: title.clone(), preview: preview.clone(), ts, unread, group, can_send: true }
+}
+
+priv fn preview_from(id: str, sender: str, body: str, ts: u64) -> DeviceMessage {
+    DeviceMessage { id: id.clone(), sender: sender.clone(), body: body.clone(), ts, kind: "text" }
+}
+
+priv fn preview_mine(id: str, body: str, ts: u64) -> DeviceMessage {
+    DeviceMessage { id: id.clone(), body: body.clone(), ts, mine: true, kind: "text" }
+}
+
+/// The connector's order. Two people are called Ana Souza.
+pub fn preview_chats(now: u64) -> Vec<DeviceChat> {
+    let (min, day) = (60u64, 86400u64)
+    [
+        preview_chat("120363000000000001@g.us", "Trilha de sábado", "Bruno Lima: ☕️☕️", now - 4 * min, 3, true)
+        preview_chat("5511900004321@s.whatsapp.net", "Ana Souza", "See you at 9 then", now - 12 * min, 0, false)
+        preview_chat("5521900008765@s.whatsapp.net", "Ana Souza", "The invoice is attached 📎", now - 47 * min, 1, false)
+        DeviceChat { preview_kind: "image", ..preview_chat("5531900001111@s.whatsapp.net", "Dr. Maximiliano Albuquerque de Vasconcelos e Silva", "", now - 3 * 3600, 0, false) }
+        preview_chat("120363000000000002@g.us", "Family 👨‍👩‍👧‍👦", "Mom: call me when you get home", now - 5 * 3600, 128, true)
+        DeviceChat { can_send: false, ..preview_chat("120363000000000003@g.us", "Building notices", "Water will be off on Tuesday from 9 to 12", now - day, 0, true) }
+        preview_chat("5541900002222@s.whatsapp.net", "", "Hi, is the bike still for sale?", now - 2 * day, 0, false)
+        preview_chat("819000003333@s.whatsapp.net", "田中さくら", "了解です！また明日", now - 3 * day, 0, false)
+        preview_chat("5551900004444@s.whatsapp.net", "Leo", "ok", now - 9 * day, 0, false)
+    ]
+}
+
+/// The first chat's newest messages: a group, with quotes, attachments and a long one.
+pub fn preview_messages(now: u64) -> Vec<DeviceMessage> {
+    let (min, day) = (60u64, 86400u64)
+    let last = now - day
+    [
+        preview_from("m1", "Bruno Lima", "Weather looks good for Saturday", last - 40 * min)
+        preview_from("m2", "Carla", "Finally! I’ve been waiting for this since October", last - 38 * min)
+        preview_mine("m3", "Same. Which trail are we doing?", last - 30 * min)
+        DeviceMessage { quote: "Same. Which trail are we doing?", ..preview_from("m4", "Bruno Lima", "The one by the lake. It’s about 11 km, mostly flat until the last climb, and there’s a spot halfway where we can stop for lunch. The road up is closed to cars after 8, so whoever drives should aim for 7:30 at the latest.", last - 26 * min) }
+        DeviceMessage { kind: "image", ..preview_from("m5", "Bruno Lima", "This is the view from the top", last - 25 * min) }
+        DeviceMessage { kind: "location", no_reply: true, ..preview_from("m6", "Bruno Lima", "", last - 25 * min) }
+        preview_mine("m7", "Perfect. I’ll drive 🚙", now - 50 * min)
+        DeviceMessage { kind: "audio", ..preview_from("m8", "Carla", "", now - 44 * min) }
+        DeviceMessage { kind: "unavailable", no_reply: true, ..preview_from("m9", "Carla", "", now - 43 * min) }
+        preview_mine("m10", "Here’s the list, tell me if I forgot anything:\n• water\n• sandwiches\n• first aid kit", now - 30 * min)
+        preview_from("m11", "Carla", "Sunscreen!", now - 9 * min)
+        DeviceMessage { quote: "• water", ..preview_from("m12", "Bruno Lima", "I can bring the big thermos", now - 5 * min) }
+        preview_from("m13", "Bruno Lima", "☕️☕️", now - 4 * min)
+    ]
+}
+
+/// Fills the linked inbox with the chats above and opens the first one.
+pub fn Inbox.preview_live(mut s: Inbox, offline: bool) {
+    // Room for the oldest chat, whatever the clock says.
+    let now = std.num.max(s.now, 2592000).to_u64()
+    let acts = s.acts.len()
+    s.live = LiveInbox {}
+    s.device.managed = true
+    // The end of a number that is reserved for fiction.
+    s.device.account = "0142"
+    s.device.online = !offline
+    s.live_event(DeviceEvent { event: "online", gen: s.device.gen, managed: true })
+    if offline { s.live_event(DeviceEvent { event: "offline", gen: s.device.gen, managed: true }) }
+    let chats = preview_chats(now)
+    let first = chats[0].id.clone()
+    s.live_event(DeviceEvent { event: "chats", gen: s.device.gen, chats: move chats })
+    s.live_action(.Menu { name: "liveOpen:$first", chat: 0, id: 0 })
+    s.live_event(DeviceEvent { event: "messages", gen: s.device.gen, chat: first.clone(), messages: preview_messages(now) })
+    // The made-up chat must never reach a worker or move the keyboard.
+    s.device.out.clear()
+    s.acts.truncate(acts)
+}
