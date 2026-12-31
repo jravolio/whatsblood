@@ -11,11 +11,13 @@ Needs an Apple silicon Mac, build/wblood-connector and build/wblood-wacli. See l
 """
 import argparse
 import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
 import pwd
 import re
+import select
 import shutil
 import socket
 import sqlite3
@@ -40,15 +42,19 @@ EARLIER, NEWER, LATEST = 'Show earlier messages', 'Newer messages', 'Latest'
 START_OF_CHAT = 'Earlier messages may only be on your phone'
 
 GATE = '''#!/usr/bin/python3 -I
-import json, os, sys
+import json, os, stat, sys
 here = os.path.dirname(os.path.abspath(__file__))
 data = sys.stdin.buffer.read()
 option, store, *args = json.loads(data)
 command = ' '.join(a for a in args if not a.startswith('-'))
 reads = ('doctor', 'chats list', 'groups list', 'messages list')
 allowed = option == '--store' and '--read-only' in args and command in reads
+try:
+    held = stat.S_ISFIFO(os.fstat(HELD).st_mode)
+except OSError:
+    held = False
 with open(os.path.join(here, 'calls.log'), 'a') as log:
-    log.write(('' if allowed else 'refused ') + command + '\\n')
+    log.write(('' if allowed else 'refused ') + ('' if held else 'untracked ') + command + '\\n')
 if not allowed:
     sys.exit(1)
 again, end = os.pipe()
@@ -107,7 +113,17 @@ class Box(linked_fixture.Box):
         self.app.mkdir(mode=0o700)
         shutil.copy(WORKER, self.app / 'wblood-connector')
         shutil.copy(WACLI, self.app / 'wacli')
-        (self.app / 'wblood-wacli').write_text(GATE)
+        self.alive, end = os.pipe()
+        case.addCleanup(os.close, self.alive)
+        try:
+            # Go gives a child's own files the low numbers, over anything it would have inherited there.
+            held = fcntl.fcntl(end, fcntl.F_DUPFD_CLOEXEC, 64)
+        finally:
+            os.close(end)
+        # A file object, because closing it again cannot close another file that took its number.
+        self.held = os.fdopen(held, 'wb', 0)
+        case.addCleanup(self.held.close)
+        (self.app / 'wblood-wacli').write_text(GATE.replace('HELD', str(held)))
         (self.app / 'wblood-wacli').chmod(0o700)
 
     def popen(self, program, *args, **options):
@@ -119,10 +135,17 @@ class Box(linked_fixture.Box):
         log = self.app / 'calls.log'
         return log.read_text().splitlines() if log.exists() else []
 
-    def processes(self):
-        """The worker, its guards and its helpers. All of them run from the app folder."""
-        listed = subprocess.run(['ps', '-axww', '-o', 'pid=', '-o', 'command='], stdout=subprocess.PIPE, check=True).stdout
-        return [int(line.split()[0]) for line in listed.decode(errors='replace').splitlines() if f'{self.app}/' in line]
+    def start(self, **options):
+        """Start the worker with the only write end of a pipe. Its guards and helpers inherit that end."""
+        with self.held:
+            return self.popen(self.app / 'wblood-connector', pass_fds=[self.held.fileno()], **options)
+
+    def running(self):
+        """Whether the worker, a guard or a helper still holds the pipe. No process is looked up.
+
+        A process group would miss the helpers, because each guard starts its own. The gate logs a helper without the pipe.
+        """
+        return not select.select([self.alive], [], [], 0)[0]
 
 
 class Taker(Owner):
@@ -188,7 +211,7 @@ class Roundtrip(unittest.TestCase):
         with ours, theirs, open(self.box.home / 'worker.log', 'wb') as errors:
             self.window = link_window.Window(self.box.home, link=theirs)
             self.addCleanup(self.kill, self.window.child)
-            self.worker = self.box.popen(self.box.app / 'wblood-connector', stdin=ours, stdout=ours, stderr=errors)
+            self.worker = self.box.start(stdin=ours, stdout=ours, stderr=errors)
             self.addCleanup(self.kill, self.worker)
 
     def kill(self, child):
@@ -230,7 +253,7 @@ class Roundtrip(unittest.TestCase):
         seen = self.wait('reading the chat', lambda s: s['writing'] and loaded(s))
         self.assertEqual(seen['selected'], ALICE)
         self.assertFalse(shows(seen, LATE))
-        self.assertIn(self.worker.pid, self.box.processes())
+        self.assertTrue(self.box.running())
         return seen
 
     def leave(self, sends):
@@ -247,7 +270,7 @@ class Roundtrip(unittest.TestCase):
 
         window.close()
         self.assertEqual(self.worker.wait(15), 0)
-        until(lambda: not self.box.processes(), 'a helper outlived the worker')
+        until(lambda: not self.box.running(), 'a helper outlived the worker')
         self.assertEqual([(r['kind'], r['to'], r['message'], r.get('reply_to', '')) for r in self.owner.sends], sends)
         self.assertEqual(set(self.box.calls()), {'doctor', 'chats list', 'groups list', 'messages list'})
         self.assertEqual((self.box.home / 'worker.log').read_bytes(), b'')
