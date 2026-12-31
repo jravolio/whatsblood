@@ -52,7 +52,10 @@ tables=$(sqlite3 "$seed_uri" "SELECT count(*) FROM sqlite_schema WHERE name IN (
 [ "$(sqlite3 "$seed_uri" 'SELECT count(*) FROM messages')" = 100000 ] || fail "seed.sqlite must hold 100000 messages"
 [ "$(sqlite3 "$seed_uri" 'SELECT (SELECT count(*) FROM events) + (SELECT count(*) FROM drafts)')" = 0 ] ||
     fail "seed.sqlite has been used. Rebuild it from fixtures/."
-[ "$(head -c 4 "$build/voice.wav")" = RIFF ] || fail "voice.wav is not a WAV file"
+# Earlier builds left a recording at the same path that must not be passed on.
+pinned=$(sed -n 's/^VOICE_SHA256 = "\([0-9a-f]\{64\}\)"$/\1/p' "$root/fixtures/seed.py" 2>/dev/null || true)
+[ "$(shasum -a 256 <"$build/voice.wav")" = "$pinned  -" ] ||
+    fail "build/voice.wav is not the recording pinned in fixtures/seed.py. Run ./scripts/local seed. If this repeats, restore fixtures/voice.wav from Git."
 
 if [ -e "$app" ] || [ -L "$app" ]; then
     [ ! -L "$app" ] && [ "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist" 2>/dev/null)" = WhatsBlood ] ||

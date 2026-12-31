@@ -16,6 +16,7 @@ From the WhatsBlood root, with `WhatsBloodUI`, `wblood-engine`, `wblood`, `wbloo
 
 - an input is missing, is a symlink, needs a library outside macOS or needs a newer macOS than `Info.plist` says
 - the seed has open journal files, fails SQLite's check, lacks exactly 100,000 messages, holds events or drafts, or was ever opened by an engine (it has tables that the fixtures do not create)
+- `voice.wav` isn't the recording pinned in [seed.py](../fixtures/seed.py), so one left by an earlier build can't ship
 - the WhatsBlood license or a Blood notice is missing, the helper's notices are missing or empty, its source archive is missing or damaged, or signing fails
 - WhatsBlood is running from `build/WhatsBlood.app`, or something else has that name
 

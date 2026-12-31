@@ -14,7 +14,9 @@ WhatsBlood runs on Apple silicon with macOS 15 or later. Pick one installation m
 - **App and agent commands.** Run `brew install --cask jravolio/tap/whatsblood`. This installs the app in Applications and puts `wblood` and `wblood-headless` on your PATH. Quit and move aside any existing copy of WhatsBlood.app first. The tap is updated separately, so check its version with `brew info --cask jravolio/tap/whatsblood`.
 - **Portable kit.** Unzip the [Mac kit](https://github.com/jravolio/whatsblood/releases/latest/download/WhatsBlood-macOS-arm64.zip). Open WhatsBlood.app and keep `wblood` beside it.
 
-For an app with no WhatsApp connection, use [version 0.4.1](https://github.com/jravolio/whatsblood/releases/tag/v0.4.1). It has only the sample inbox. If you connected an account in a later version, [unlink it](#disconnect-unlink-or-erase) before you switch. Version 0.4.1 can’t unlink it, and the saved messages stay on your Mac until you erase them.
+**To stay offline, choose Explore sample chats on the welcome screen.** WhatsBlood contacts WhatsApp only after you choose **Connect WhatsApp** and then pick an option on the next page.
+
+If you connected an account, [unlink it](#disconnect-unlink-or-erase) before you go back to a version older than 0.5.0. Older versions can’t unlink it, and the saved messages stay on your Mac until you erase them.
 
 The app is signed ad hoc for local testing and has no Apple notarization. Gatekeeper may block downloaded copies. See [Apple’s guidance](https://support.apple.com/en-us/102445) or [build locally](#build-and-verify). The sample archive works without signing in.
 
@@ -181,7 +183,7 @@ From the repository root, build and run the sample.
 ./scripts/headless
 ```
 
-The last command stays in the foreground. When it prints `ready`, agents can run `./wblood search`, `./wblood messages` or `./wblood watch` from other terminals. Control-C ends the session. For occasional reads, use `--once` on its own. The Linux sample includes the searchable voice transcript. The Mac build also renders its speech file.
+The last command stays in the foreground. When it prints `ready`, agents can run `./wblood search`, `./wblood messages` or `./wblood watch` from other terminals. Control-C ends the session. For occasional reads, use `--once` on its own. The Linux sample includes the searchable voice transcript but no audio. The Mac build also bundles the synthetic recording, [fixtures/voice.wav](../fixtures/voice.wav).
 
 Run `./scripts/local dist-linux` to produce `build/WhatsBlood-CLI-linux-x86_64.tar.gz` and its SHA-256 file. The packer generates a new sample and tests the extracted commands in a clean environment. See the [Linux kit guide](../README-linux.md) for use without the build toolchain.
 
