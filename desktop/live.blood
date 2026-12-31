@@ -127,6 +127,8 @@ pub struct LiveInbox {
     refreshing: bool = false
     menu: bool = false
     leave: LiveLeave = .No
+    /// That question did not fit the window, so its names are cut shorter until it closes.
+    tight: bool = false
     /// Leaving was confirmed by the person and is waiting for its answer.
     leaving: bool = false
     /// The way out that was tried and did not work.
@@ -261,9 +263,14 @@ pub fn Inbox.live_quit(mut s: Inbox) -> bool {
     if s.setup.page != .Live || !s.device.leaving.is_empty() { return false }
     if s.live.leave == LiveLeave.Quit { return true }
     if s.live_left() == (false, false) { return false }
-    s.live.leave = .Quit
+    s.live_ask_leave(.Quit)
     s.live.menu = false
     true
+}
+
+priv fn Inbox.live_ask_leave(mut s: Inbox, way: LiveLeave) {
+    s.live.leave = way
+    s.live.tight = false
 }
 
 /// The part of an id before its server. For a person it is usually their number.
@@ -817,9 +824,9 @@ priv fn Inbox.live_command(mut s: Inbox, name: str) {
         "liveReconnect" => s.live_ask_device("deviceReconnect")
         "liveTheme" => s.live_ask_device(if s.look.dark { "themeLight" } else { "themeDark" })
         "liveLanguage" => s.live_ask_device(if s.pt { "languageEn" } else { "languagePt" })
-        "liveDisconnect" => { s.live.leave = .Disconnect; s.live.stuck = .No }
+        "liveDisconnect" => { s.live_ask_leave(.Disconnect); s.live.stuck = .No }
         // Another app's session is not WhatsBlood's to end.
-        "liveLogout" => if s.device.managed && !s.device.gone { s.live.leave = .Logout; s.live.stuck = .No }
+        "liveLogout" => if s.device.managed && !s.device.gone { s.live_ask_leave(.Logout); s.live.stuck = .No }
         "liveNoReply" => if s.live_at(s.live.selected) is .Some(i) { s.live.threads[i].reply = LiveReply {}; s.acts.push(.FocusComposer) }
         "liveHush" => s.live.stuck = .No
         _ => {}
@@ -1079,10 +1086,12 @@ priv fn Inbox.live_refit(mut s: Inbox) -> bool {
     true
 }
 
-/// Gives both lists their real viewport and row heights. True when anything moved, so the frame has
-/// to be laid out again.
+/// Gives both lists their real viewport and row heights, and the question about leaving names that fit.
+/// True when anything moved, so the frame has to be laid out again.
 pub fn Inbox.fit_live(mut s: Inbox, w: ui.Scene<Msg>) -> bool {
     let moved = s.live_refit()
+    // Once per question. Going back when there is room would change the words while someone reads them.
+    if s.live.leave != LiveLeave.No && !s.live.tight && w.rect_of(live_leave_id()) is .Some(r) && r.h > s.h { s.live.tight = true; moved = true }
     if fit_list(w, mut s.live.side, live_chats_id()) { moved = true }
     if s.live_at(s.live.selected) is .Some(i) {
         if fit_list(w, mut s.live.threads[i].list, live_log_id()) { s.live.threads[i].settle(); moved = true }

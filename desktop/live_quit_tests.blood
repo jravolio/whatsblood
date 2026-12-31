@@ -28,17 +28,23 @@ priv fn quit_sends(mut s: Inbox, outs: u64, unsures: u64) {
 }
 
 /// The stand-in font with two columns for W and most Asian characters and three for emoji. A rough guess on the
-/// wide side, not the Mac's real widths. Layout may not allocate, so this goes by each character's first byte.
+/// wide side, not the Mac's real widths. Layout may not allocate, so this goes by each character's first bytes.
+/// ﷽ and ⸻ get as many as it takes to put 6 and 7 on a line of the warning, as the Mac does.
 @derive(Copy)
 priv struct WideText {}
 
-priv fn wide_cells(first: u8) -> u64 { if first >= 0xF0 { 3 } else if first == 'W' || first >= 0xE3 { 2 } else { 1 } }
+priv fn wide_cells(bytes: Vec<u8>, at: u64) -> u64 {
+    let first = bytes[at]
+    if first == 0xEF && bytes[at + 1] == 0xB7 { return 7 }
+    if first == 0xE2 && bytes[at + 1] == 0xB8 { return 6 }
+    if first >= 0xF0 { 3 } else if first == 'W' || first >= 0xE3 { 2 } else { 1 }
+}
 
 impl ui.engine.TextSystem for WideText {
     fn line(t: WideText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
         let (i, to, cells) = (at.to_u64(), (at + len).to_u64(), 0u64)
         while i < to {
-            cells += wide_cells(bytes[i])
+            cells += wide_cells(bytes, i)
             i = std.text.next_grapheme_bytes(bytes.view_of(), i)
         }
         ui.engine.GlyphMetrics { w: 7.0 * font.effective_scale() * cells.to_f32(), ..ui.engine.TextSystem.line(ui.OutlineText {}, font, bytes, at, len) }
@@ -49,7 +55,7 @@ impl ui.engine.TextSystem for WideText {
         let (lines, cur, word) = (1u64, 0u64, 0u64)
         loop {
             if i < to && bytes[i] != ' ' {
-                word += wide_cells(bytes[i])
+                word += wide_cells(bytes, i)
                 i = std.text.next_grapheme_bytes(bytes.view_of(), i)
                 continue
             }
@@ -67,16 +73,21 @@ impl ui.engine.TextSystem for WideText {
     fn empty(t: WideText, font: ui.Font) -> ui.engine.GlyphMetrics { ui.engine.TextSystem.empty(ui.OutlineText {}, font) }
 }
 
-/// `quit_fits` with `WideText`.
-priv fn quit_fits_wide(mut s: Inbox, lost: str) -> bool {
-    let w = ui.Scene.new<Msg>(s.w, s.h)
+/// `live_draw` with `WideText`. False when it never settles.
+priv fn quit_draw_wide(mut s: Inbox, mut w: ui.Scene<Msg>) -> bool {
     let sh = ui.FakeShell {}
     for _ in 0..6 {
         w.invalidate()
         let _ = w.step(s, mut sh, WideText {})
-        if !s.fit_live(w) { break }
+        if !s.fit_live(w) { return true }
     }
-    quit_whole(s, w, lost)
+    false
+}
+
+/// `quit_fits` with `WideText`.
+priv fn quit_fits_wide(mut s: Inbox, lost: str) -> bool {
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    quit_draw_wide(mut s, mut w) && quit_whole(s, w, lost)
 }
 
 /// The whole question is in the window, and its warning is `lost` to a screen reader too.
@@ -349,6 +360,61 @@ test "three long names in any script leave the title, every warning and both but
         for risk in [s.tr("ainda está sendo enviada. ", "is still being sent. "), s.tr("agora pode interromper o envio.", "now may stop it."), s.tr("não foi confirmado. Ela pode já ter sido enviada.", "was never confirmed. It may already have been sent."), s.tr("Confira no celular antes de enviar de novo.", "Check your phone before sending again."), s.tr("Você vai perder o rascunho para ", "You’ll lose your draft to ")] { assert lost.contains(risk) }
         assert quit_fits_wide(mut s, lost)
     } } }
+}
+
+/// Asks to leave in one of the three ways.
+priv fn quit_ask(mut s: Inbox, name: str) { if name == "quit" { assert s.live_quit() } else { live_do(mut s, name) } }
+
+test "names drawn far wider than their columns are cut shorter, and every warning and both buttons stay in the window" {
+    for (wide, most) in [("﷽", 50u64), ("﷽", 120u64), ("⸻", 50u64), ("⸻", 120u64)] { for name in ["quit", "liveDisconnect", "liveLogout"] { for pt in [false, true] {
+        let long = wide.repeat(most)
+        let s = quit_named(pt, [long.clone(), long.clone(), long.clone()])
+        quit_ask(mut s, name)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        assert quit_draw_wide(mut s, mut w)
+        let now = if name == "quit" { s.tr("Encerrar agora", "Quitting now") } else if name == "liveLogout" { s.tr("Remover este Mac agora", "Unlinking now") } else { s.tr("Desconectar agora", "Disconnecting now") }
+        let cut = "${wide.repeat(11)}…"
+        let want = s.tr("Uma mensagem para $cut (…1111) ainda está sendo enviada. $now pode interromper o envio. O envio de uma mensagem para $cut (…4321) não foi confirmado. Ela pode já ter sido enviada. Confira no celular antes de enviar de novo. Você vai perder o rascunho para $cut (…4444).",
+            "A message to $cut (…1111) is still being sent. $now may stop it. A message to $cut (…4321) was never confirmed. It may already have been sent. Check your phone before sending again. You’ll lose your draft to $cut (…4444).")
+        assert quit_whole(s, w, s.live_lost())
+        assert s.live_lost() == want
+    } } }
+}
+
+test "names cut shorter stay so until the question closes, and the next one starts over" {
+    let long = "﷽".repeat(120)
+    let s = quit_named(false, [long.clone(), long.clone(), "Trilha de sábado"])
+    s.live_edit("Not sent yet")
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    live_do(mut s, "liveDisconnect")
+    let first = s.live_lost()
+    assert quit_draw_wide(mut s, mut w)
+    let short = s.live_lost()
+    assert short != first && quit_whole(s, w, short)
+    // Room for the longer names again would only make them come and go.
+    s.w = 1440.0
+    s.h = 900.0
+    let big = ui.Scene.new<Msg>(s.w, s.h)
+    for _ in 0..3 { assert quit_draw_wide(mut s, mut big) && s.live_lost() == short }
+    live_click(mut s, mut big, quit_card().child("do").child("stay"))
+    assert s.live.leave == .No && s.live_editor() && s.live_draft() == "Not sent yet"
+    live_do(mut s, "liveDisconnect")
+    assert s.live_lost() == first && quit_draw_wide(mut s, mut big) && s.live_lost() == first
+    // ⌘Q over another question is a new one too.
+    s.w = 820.0
+    s.h = 520.0
+    assert quit_draw_wide(mut s, mut w) && s.live_lost() == short
+    assert s.live_quit() && s.live_lost() == first.replace("Disconnecting now", "Quitting now")
+}
+
+test "a name that only looks like one character is cut to its number when the question needs the room" {
+    let long = "﷽".repeat(120)
+    // The Mac draws every hand, and no name may be cut inside a character.
+    let s = quit_named(false, [long.clone(), long.clone(), quit_long("👋\u{200D}", 120)])
+    live_do(mut s, "liveDisconnect")
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    assert quit_draw_wide(mut s, mut w) && quit_whole(s, w, s.live_lost())
+    assert s.live_lost().ends_with("You’ll lose your draft to … (…4444).")
 }
 
 test "only a name too long for the question is cut, and never inside a character" {
