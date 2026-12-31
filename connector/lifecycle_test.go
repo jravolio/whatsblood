@@ -288,19 +288,7 @@ func TestRefusedQuotesAndDoubts(t *testing.T) {
 
 // TestRealSync checks sync's flags and errors. Without a linked account it ends before connecting.
 func TestRealSync(t *testing.T) {
-	built := os.Getenv("WBLOOD_TEST_WACLI")
-	if built == "" {
-		t.Skip("WBLOOD_TEST_WACLI is not set")
-	}
-	r := newRig(t, plan{})
-	program, err := os.ReadFile(built)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(r.dir, helperName)
-	if err := errors.Join(os.Remove(path), os.WriteFile(path, program, 0o700)); err != nil {
-		t.Fatal(err)
-	}
+	r := realRig(t)
 	s, st := r.attached(r.store("empty", "", archive{}))
 	if err := errors.Join(os.Remove(filepath.Join(st.path, "wacli.db")), os.Remove(filepath.Join(st.path, "session.db"))); err != nil {
 		t.Fatal(err)

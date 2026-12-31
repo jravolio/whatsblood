@@ -452,21 +452,18 @@ func fakeSync(beside, store string, p plan) int {
 	return 0
 }
 
-// place links or copies this test binary to path.
-func place(path string) error {
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if os.Link(self, path) == nil {
-		return nil
-	}
-	in, err := os.Open(self)
+// place copies an executable to path. macOS can kill a launch while a parallel test removes another
+// hard link to the same executable.
+func place(from, path string) error {
+	in, err := os.Open(from)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o700)
+	// A child started now would hold the copy open for writing, and launching it would fail.
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
 	if err != nil {
 		return err
 	}

@@ -55,7 +55,30 @@ type rig struct {
 
 func newRig(t *testing.T, p plan) *rig {
 	t.Helper()
+	return rigWith(t, p, "")
+}
+
+// realRig is a rig with the pinned wacli as its helper.
+func realRig(t *testing.T) *rig {
+	t.Helper()
+	built := os.Getenv("WBLOOD_TEST_WACLI")
+	if built == "" {
+		t.Skip("WBLOOD_TEST_WACLI is not set")
+	}
+	return rigWith(t, plan{}, built)
+}
+
+// rigWith copies helper into the rig, or this test binary if helper is empty.
+func rigWith(t *testing.T, p plan, helper string) *rig {
+	t.Helper()
 	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if helper == "" {
+		helper = self
+	}
 	// t.TempDir would make socket paths too long for macOS.
 	dir, err := os.MkdirTemp("/tmp", "wbc-")
 	if err != nil {
@@ -65,7 +88,7 @@ func newRig(t *testing.T, p plan) *rig {
 	dir, _ = filepath.EvalSymlinks(dir)
 	r := &rig{t: t, dir: dir, home: filepath.Join(dir, "h"), events: make(chan anyEvent, 1024), finished: make(chan struct{})}
 	r.root = liveRoot(r.home)
-	if err := errors.Join(os.Mkdir(r.home, 0o700), place(filepath.Join(dir, workerName)), place(filepath.Join(dir, helperName))); err != nil {
+	if err := errors.Join(os.Mkdir(r.home, 0o700), place(self, filepath.Join(dir, workerName)), place(helper, filepath.Join(dir, helperName))); err != nil {
 		t.Fatal(err)
 	}
 	r.plan(p)
@@ -937,19 +960,7 @@ func TestNoHelperOutlivesTheWorker(t *testing.T) {
 
 // TestRealHelper runs the pinned wacli on an empty archive. It uses no command that can connect.
 func TestRealHelper(t *testing.T) {
-	built := os.Getenv("WBLOOD_TEST_WACLI")
-	if built == "" {
-		t.Skip("WBLOOD_TEST_WACLI is not set")
-	}
-	r := newRig(t, plan{})
-	program, err := os.ReadFile(built)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(r.dir, helperName)
-	if err := errors.Join(os.Remove(path), os.WriteFile(path, program, 0o700)); err != nil {
-		t.Fatal(err)
-	}
+	r := realRig(t)
 	home, err := prepareRoot(r.root)
 	if err != nil {
 		t.Fatal(err)
