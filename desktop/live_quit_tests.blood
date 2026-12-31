@@ -300,11 +300,72 @@ test "VoiceOver hears that leaving can lose a reply, once and without a name or 
         live_do(mut s, "liveGo")
         assert s.news(mut said, false) == s.live_leaving_words()
     } }
-    // Someone who chose it from the menu with nothing to lose hears nothing more.
-    let s = quit_writing(false, "")
-    s.active = true
-    let said = Said {}
-    let _ = s.news(mut said, false)
-    live_do(mut s, "liveDisconnect")
-    assert s.news(mut said, false).is_empty()
+}
+
+test "VoiceOver hears which question is up with nothing to lose, once each time it opens" {
+    for (name, pt) in [("liveDisconnect", false), ("liveDisconnect", true), ("liveLogout", false), ("liveLogout", true)] {
+        let s = quit_writing(pt, "")
+        s.active = true
+        let said = Said {}
+        let _ = s.news(mut said, false)
+        let title = if name == "liveLogout" { s.tr("Remover este Mac do WhatsApp?", "Unlink this Mac from WhatsApp?") } else { s.tr("Desconectar o WhatsBlood?", "Disconnect WhatsBlood?") }
+        for escape in [false, true] {
+            live_do(mut s, name)
+            assert s.live_left() == (false, false) && s.news(mut said, false) == title && s.news(mut said, false).is_empty()
+            // Going to another app and coming back, or reading it in the other language, is not a new question.
+            s.active = false
+            assert s.news(mut said, false).is_empty()
+            s.active = true
+            s.pt = !pt
+            assert s.news(mut said, false).is_empty()
+            s.pt = pt
+            if escape { s.act(.Escape) } else { live_do(mut s, "liveStay") }
+            assert s.live.leave == .No && s.news(mut said, false).is_empty()
+        }
+        live_do(mut s, name)
+        let _ = s.news(mut said, false)
+        live_do(mut s, "liveGo")
+        assert s.news(mut said, false) == s.live_leaving_words() && s.news(mut said, false).is_empty()
+    }
+}
+
+test "a question whose last reply was accepted is not read again, and warns of nothing if first heard then" {
+    for (name, pt) in [("quit", false), ("quit", true), ("liveDisconnect", false), ("liveDisconnect", true), ("liveLogout", false), ("liveLogout", true)] { for away in [false, true] {
+        let s = quit_writing(pt, "On my way")
+        live_press_send(mut s)
+        s.active = true
+        let said = Said {}
+        let _ = s.news(mut said, false)
+        s.active = !away
+        if name == "quit" { assert s.live_quit() } else { live_do(mut s, name) }
+        let title = s.live_leave_title()
+        assert s.news(mut said, false) == (if away { "" } else { "$title ${s.tr("Há uma resposta não enviada ou não confirmada.", "A reply was not sent or not confirmed.")}" })
+        live_answered(mut s, "sent", "", ANA, s.device.seq)
+        s.active = true
+        assert s.live_left() == (false, false) && s.live.leave != .No
+        assert s.news(mut said, false) == (if away { title } else { "" }) && s.news(mut said, false).is_empty()
+    } }
+}
+
+test "an accepted unlink says how long it can take, on one whole line, and VoiceOver hears the same" {
+    for size in [(820.0f32, 520.0f32), (1180.0f32, 760.0f32)] { for dark in [false, true] { for pt in [false, true] { for logout in [false, true] {
+        let s = live_shown(size.0, size.1, dark, pt, false)
+        s.active = true
+        let said = Said {}
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_do(mut s, if logout { "liveLogout" } else { "liveDisconnect" })
+        live_draw(mut s, mut w, mut sh)
+        let _ = s.news(mut said, false)
+        let row = quit_card().child("do")
+        assert state_read(w, row.child("go")) == (if logout { s.tr("Remover este Mac", "Unlink this Mac") } else { s.tr("Desconectar", "Disconnect") })
+        live_click(mut s, mut w, row.child("go"))
+        live_draw(mut s, mut w, mut sh)
+        let words = if logout { s.tr("Removendo… Pode levar até 2 minutos.", "Unlinking… This can take up to 2 minutes.") } else { s.tr("Desconectando…", "Disconnecting…") }
+        assert state_read(w, row.child("busy")) == words && s.news(mut said, false) == words
+        let (.Some(line), .Some(room)) = (w.rect_of(row.child("busy")), w.rect_of(row)) else { assert false; return }
+        // Unwrapped and unclipped. The stand-in font takes 7 points a character, more than most real ones.
+        assert line.h <= 18.01 && line.w > 0.0 && line.x >= room.x && line.x + line.w <= room.x + room.w + 0.01
+        assert live_inside_window(s, w, quit_card())
+    } } } }
 }

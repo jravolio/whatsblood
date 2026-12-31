@@ -85,9 +85,9 @@ test "leaving, and a sign-out that failed, are announced each time" {
         let _ = heard(s, mut said)
         for _ in 0..2 {
             live_do(mut s, "liveLogout")
-            assert heard(s, mut said) == ""
+            assert heard(s, mut said) == s.tr("Remover este Mac do WhatsApp?", "Unlink this Mac from WhatsApp?") && heard(s, mut said) == ""
             live_do(mut s, "liveGo")
-            assert heard(s, mut said) == s.tr("Removendo este Mac…", "Unlinking this Mac…")
+            assert heard(s, mut said) == s.tr("Removendo… Pode levar até 2 minutos.", "Unlinking… This can take up to 2 minutes.")
             live_tell(mut s, DeviceEvent { event: "error", code: "logout_failed" })
             assert heard(s, mut said) == s.live_stuck_words() && heard(s, mut said) == ""
         }
@@ -182,12 +182,13 @@ test "no announcement carries a name, a number, a message, a folder or the code"
         live_do(mut s, "liveOpen:$ANA")
         s.live_edit("Private words")
         live_do(mut s, "liveDisconnect")
+        all.push(heard(s, mut said))
         live_do(mut s, "liveGo")
         all.push(heard(s, mut said))
         s.device_refused(DeviceRequest { op: "disconnect", gen: s.device.gen })
         s.device_lost()
         all.push(heard(s, mut said))
-        assert all.contains(s.tr("Confira no celular.", "Check your phone.")) && all.contains(s.live_stuck_words())
+        assert all.contains(s.tr("Confira no celular.", "Check your phone.")) && all.contains(s.live_stuck_words()) && all.contains(s.tr("Desconectar o WhatsBlood?", "Disconnect WhatsBlood?"))
         for x in s.live.chats {
             assert !all.contains(x.id)
             for word in std.text.split(x.title, " ") { if word.len() > 3 { assert !all.contains(word) } }

@@ -421,7 +421,7 @@ priv fn live_talk(s: Inbox, mut v: ui.View<Msg>, l: Look) {
     let .Some(t) = s.live.threads.get_view(i) else { return }
     let .Some(chat) = s.live_chat(s.live.selected) else {
         let why = if t.draft.trim().is_empty() { s.tr("Ela saiu da lista deste Mac.", "It left the list on this Mac.") } else { s.tr("Ela saiu da lista deste Mac. Seu rascunho continua guardado.", "It left the list on this Mac. Your draft is still here.") }
-        middle(mut v, l, "bubble.left", s.tr("${t.title} não está mais aqui", "${t.title} isn’t here any more"), why) { _ => }
+        middle(mut v, l, "bubble.left", s.tr("${t.title} não está mais aqui", "${t.title} isn’t here anymore"), why) { _ => }
         return
     }
     live_header(s, mut v, l, chat)
@@ -841,8 +841,9 @@ priv fn live_menu(s: Inbox, mut v: ui.View<Msg>) {
 
 priv fn live_red(l: Look) -> u32 { if l.dark { 0xFF8388 } else { 0xB41C35 } }
 
+/// WhatsApp gets up to `LOGOUT_WAIT_MS` to confirm an unlink. Without the limit in words, the card would look stuck.
 pub fn Inbox.live_leaving_words(s: Inbox) -> str {
-    if s.device.leaving == "logout" { s.tr("Removendo este Mac…", "Unlinking this Mac…") } else { s.tr("Desconectando…", "Disconnecting…") }
+    if s.device.leaving == "logout" { s.tr("Removendo… Pode levar até 2 minutos.", "Unlinking… This can take up to 2 minutes.") } else { s.tr("Desconectando…", "Disconnecting…") }
 }
 
 pub fn Inbox.live_leave_title(s: Inbox) -> str {

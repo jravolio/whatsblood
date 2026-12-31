@@ -52,10 +52,11 @@ priv fn Inbox.live_news(s: Inbox) -> Vec<News> {
     let out = [s.link_news()]
     if !s.device.leaving.is_empty() { out.push(News { key: "leaving", words: s.live_leaving_words() }) }
     if s.live.stuck != LiveLeave.No { out.push(News { key: "stuck", words: s.live_stuck_words() }) }
-    // Without it a ⌘Q would seem to do nothing. The other two come from a menu, so only a reply at stake is news.
-    if s.live.leave == LiveLeave.Quit || s.live.leave != LiveLeave.No && s.device.leaving.is_empty() && s.live_left() != (false, false) {
+    // VoiceOver stays on what the question covers until someone moves it, so opening one is always news.
+    if s.live.leave != LiveLeave.No && s.device.leaving.is_empty() {
         let key = match s.live.leave { .Logout => "logout", .Disconnect => "disconnect", _ => "quit" }
-        out.push(News { key, words: "${s.live_leave_title()} ${s.tr("Há uma resposta não enviada ou não confirmada.", "A reply was not sent or not confirmed.")}" })
+        let risk = if s.live_left() == (false, false) { "" } else { s.tr(" Há uma resposta não enviada ou não confirmada.", " A reply was not sent or not confirmed.") }
+        out.push(News { key, words: "${s.live_leave_title()}$risk" })
     }
     for t in s.live.threads {
         // From any chat, because the person may have opened another one since.

@@ -145,6 +145,20 @@ test "a chat that left the list keeps its draft and can't be written to" {
     assert s.live_gate() == .Ready && s.live_draft() == "Still here"
 }
 
+test "the page of a chat that left the list says so in both languages" {
+    for pt in [false, true] {
+        let s = live_shown(820.0, 520.0, false, pt, false)
+        live_do(mut s, "liveOpen:$LEO")
+        let next = preview_chats(LIVE_NOW.to_u64())
+        next.retain { c => c.id != LEO }
+        live_tell(mut s, DeviceEvent { event: "chats", chats: next })
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        assert state_read(w, live_talk_id().child("middle").child("card").child("t")) == s.tr("Leo não está mais aqui", "Leo isn’t here anymore")
+    }
+}
+
 test "every chat has its own draft, and one that takes no messages has no reply box" {
     let s = live_shown(1180.0, 760.0, false, false, false)
     s.live_edit("For the group")
