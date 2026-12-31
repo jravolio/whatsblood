@@ -2,7 +2,7 @@
 
 Builds `build/WhatsBlood.app`, an ad hoc signed app that needs nothing but macOS 15 or later on Apple silicon.
 
-The published 0.4.1 downloads hold the sample inbox only. A build of this checkout also contains the unreleased [WhatsApp helper](#whatsapp-helper).
+From version 0.5.0, the Mac app also contains the [WhatsApp helper](#whatsapp-helper).
 
 ## Build
 
@@ -28,13 +28,43 @@ From the WhatsBlood root, with `WhatsBloodUI`, `wblood-engine`, `wblood`, `wbloo
 
 [connector-go](../scripts/connector-go) downloads Go 1.27.5 and checks its hash. [connector-build](../scripts/connector-build) fetches the wacli module, checks its sum and hash, and verifies its dependencies. Go, the modules and the build cache stay in `.tools/connector/`, which reached 2.5 GB on our Linux machine. Later builds reuse them. Your own Go settings are ignored.
 
-The same build writes `connector-NOTICES.txt`, with the license of every linked module, and `connector-source.tar.gz`, with the helper's source, its modules, our three changes, the build scripts and [rebuild instructions](connector/README.md). The bundle carries both in `Contents/Resources/Notices/`.
+The same build writes `connector-NOTICES.txt`, with the licenses of Go and every linked module, and `connector-source.tar.gz`, with the helper's source, its modules, our three changes, the build scripts and [rebuild instructions](connector/README.md). The bundle carries both in `Contents/Resources/Notices/`.
 
 `dmg` and `dist` run [connector_bundle.py](../qa/connector_bundle.py) before they package the app, and the full Mac test includes it. It starts copies of both programs from the finished app with no network and an empty home, and checks that they leave no files behind. Run it alone with `./scripts/local connector-bundle`.
 
 ### Redistribution review
 
-**Don't publish a build that contains `wblood-wacli` until someone has reviewed its licenses.** That includes the app, the disk image and the Mac kit. The helper links `go.mau.fi/libsignal` under GPL-3.0 and [whatsmeow](https://github.com/tulir/whatsmeow) under MPL-2.0, while WhatsBlood is MIT. The compiled helper is distributed under the [GPL's terms](connector/README.md#licenses), and our own files stay MIT. The bundle includes the notices and source to support that review. They don't settle whether this arrangement meets every obligation, and the question is open. The Linux CLI kit doesn't contain the helper.
+**The technical review of the 0.5.0 helper is complete, so it no longer holds back the app, the disk image or the Mac kit.** Publishing them is still a separate decision. The Linux CLI kit doesn't contain the helper.
+
+The helper links `go.mau.fi/libsignal` under GPL-3.0 and [whatsmeow](https://github.com/tulir/whatsmeow) under MPL-2.0, while WhatsBlood is MIT. The compiled helper is distributed under the [GPL's terms](connector/README.md#licenses), and our own files stay MIT.
+
+Two independent reviews found that:
+
+- all 28 linked modules, wacli and 27 others, match their pinned versions and have their source and notices in the bundle
+- the MPL files are unmodified, and none is declared incompatible with the GPL
+- the license files of the packages that Go bundles match Go's own
+- the full GPLv3 text, our three dated changes and the build scripts are included
+- on Mac and Linux, an offline rebuild from the bundled source and the pinned Go 1.27.5 gave the same helper, byte for byte
+- the helper is a separate program. `wblood-connector` runs it and they exchange JSON. It isn't linked with the app's own code.
+
+This was a technical check, not legal advice or approval by a lawyer. It covers the 0.5.0 helper only. It says nothing about WhatsApp's terms.
+
+Before you publish another package with the helper, check these again:
+
+- If wacli, a module, Go or a build script changed, review the pins, source and license of every linked module. Look for changed MPL files and for licenses that don't fit the GPL.
+- If Go changed, look for new notices in its source files. [materials.py](connector/materials.py) stops when one it knows is gone, but it can't find new ones.
+- If our changes to wacli changed, update the list and dates in `materials.py` and the [helper's README](connector/README.md#our-changes).
+- Rebuild offline from the packaged source on each platform and compare the helpers.
+- Confirm that the app, disk image, kit and source archive all hold the same `connector-source.tar.gz` and `connector-NOTICES.txt`.
+
+### Source archive
+
+Two more files belong beside the 0.5.0 downloads:
+
+- [WhatsBlood-0.5.0-source.tar.gz](https://github.com/jravolio/whatsblood/releases/download/v0.5.0/WhatsBlood-0.5.0-source.tar.gz) has the full project source and the exact `connector-source.tar.gz` from the Mac app, with all its modules and notices. It also has the source of Go 1.27.5, SQLite, Blood's standard library and runtime, and the locked UI dependencies. It is source code, not an installer.
+- [WhatsBlood-0.5.0-NOTICES.txt](https://github.com/jravolio/whatsblood/releases/download/v0.5.0/WhatsBlood-0.5.0-NOTICES.txt) has the licenses and notices.
+
+Publish both together with the downloads, so nobody has to ask for the source. To run a changed helper, [rebuild it](connector/README.md#rebuild) and [put it in your own copy of the app](connector/README.md#use-your-build-in-the-app).
 
 ## Disk image
 
@@ -51,7 +81,7 @@ The [packager](../qa/dmg.py) uses dmgbuild to set the Finder window size and ico
 
 Before packaging, the renderer reopens both PNGs and checks their dimensions, the background opacity at the corner and the white cursor nearest Applications. The build mounts the image read-only and checks the background, volume icon, Finder settings, app and Applications shortcut. It copies the app to a new folder, ejects the disk, verifies the copy’s signature and checks the sample through the bundled launcher before replacing the previous download.
 
-The [Verify workflow](../.github/workflows/verify.yml) builds and checks the disk image too. It saves the image as a download only when someone runs the workflow by hand with `upload_dmg` checked and the repository variable `WHATSBLOOD_UPLOAD_DMG` is `true`, because anyone can download a public repository's artifacts. Pull requests and pushes never save it. Neither setting changes the build or the checks. Leave the variable unset while the redistribution review is open.
+The [Verify workflow](../.github/workflows/verify.yml) builds and checks the disk image too. It saves the image as a download only when someone runs the workflow by hand with `upload_dmg` checked and the repository variable `WHATSBLOOD_UPLOAD_DMG` is `true`, because anyone can download a public repository's artifacts. Pull requests and pushes never save it. Neither setting changes the build or the checks. The [completed review](#redistribution-review) doesn't turn uploads on. Leave the variable unset unless you have decided to publish that build.
 
 The disk image installs the app by drag and drop. To install the app and command-line tools together, use the [Homebrew tap](https://github.com/jravolio/homebrew-tap). The tap uses the portable Mac and Linux kits below, checks their SHA-256 digests and tests the installed commands outside the checkout.
 

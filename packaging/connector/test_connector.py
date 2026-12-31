@@ -29,6 +29,17 @@ RECORD, TREE, LATER_TREE = 74679815, 75379619, 75400000
 TREE_TILES = {"0/x291/718", "0/x294/451.p/163", "1/x001/139", "1/x001/150.p/51", "2/004.p/126", "3/000.p/4"}
 NEWER = "INSERT INTO schema_migrations VALUES (53, 'made up', 1)"
 BODY = "Olá -- \"quoted\"\n👋 zebrafish"
+# The first and last lines of each notice that materials.py copies out of Go's source files.
+GO_NOTICES = {
+    "src/math/acosh.go": ("Copyright (C) 1993 by Sun Microsystems, Inc.", "is preserved."),
+    "src/math/cbrt.go": ("Copyright (C) 1993 by Sun Microsystems, Inc.", "is preserved."),
+    "src/math/exp.go": ("Copyright (C) 2004 by Sun Microsystems, Inc.", "is preserved."),
+    "src/math/atan.go": ("Cephes Math Library Release 2.8", "moshier@na-net.ornl.gov"),
+    "src/crypto/internal/fips140/aes/aes_generic.go": ("rijndael-alg-fst.c", "POSSIBILITY OF SUCH DAMAGE."),
+    "src/crypto/internal/fips140/edwards25519/scalar.go": ("Copyright (c) 2015-2020 The fiat-crypto Authors.",
+                                                           "POSSIBILITY OF SUCH DAMAGE."),
+    "src/runtime/memmove_amd64.s": ("Derived from Inferno's libkern", "THE SOFTWARE."),
+}
 
 
 class Connector(unittest.TestCase):
@@ -242,6 +253,8 @@ class SourceArchive(unittest.TestCase):
         source = self.work / "source/github.com/openclaw/wacli@v0.31.0"
         library = self.temp / "library"
         self.write(self.goroot, "VERSION", "go1.27.5\n")
+        for name, (first, last) in GO_NOTICES.items():
+            self.write(self.goroot, name, f"// Made-up method\n//\n//   {first}\n//\n//     terms in {name}\n//   {last}\n//\ncode()\n")
         for folder in (self.goroot, source, library):
             self.write(folder, "LICENSE", "made-up license")
         self.write(source, "go.sum", "example.com/Lib v1.0.0 h1:x\nexample.com/Lib v1.0.0/go.mod h1:x\n"
@@ -328,9 +341,29 @@ class SourceArchive(unittest.TestCase):
         self.assertIn("wblood-wacli is distributed under the terms of the GNU General Public License, version 3.", first)
         self.assertIn("go.mau.fi/libsignal", first)
         self.assertIn("official go1.27.5 toolchain", header)
+        self.assertRegex(" ".join(header.split()), "Go's license and patent grant, .* cover that code in both")
         for text in ("Go standard library and runtime go1.27.5", "example.com/Lib v1.0.0", "github.com/openclaw/wacli v0.31.0",
                      "made-up license", "made-up terms of the library"):
             self.assertIn(text, entries)
+
+    def test_notices_inside_go_source_files_are_copied_without_the_code(self):
+        self.assert_archived(self.expected)
+        notices = (self.work / "connector-NOTICES.txt").read_text(encoding="utf-8")
+        go_entry = notices.split("=" * 80)[2]
+        for name, (first, last) in GO_NOTICES.items():
+            self.assertIn(f"\n--- {name}\n\n{first}\n\n  terms in {name}\n{last}\n", go_entry)
+        self.assertNotIn("Made-up method", notices)
+        self.assertNotIn("code()", notices)
+        for name, (first, last) in GO_NOTICES.items():
+            path = self.goroot / name
+            original = path.read_text(encoding="utf-8")
+            for damaged in (original.replace(first, ""), original.replace(last, ""), None):
+                with self.subTest(name=name, damaged=damaged):
+                    path.unlink()
+                    if damaged is not None:
+                        path.write_text(damaged, encoding="utf-8")
+                    self.assert_refused(name)
+                    path.write_text(original, encoding="utf-8")
 
     def test_readme_names_the_pinned_versions(self):
         readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
