@@ -65,6 +65,31 @@ pub fn Inbox.live_full(s: Inbox, c: DeviceChat) -> str {
 /// The same for a chat that may have left the list since.
 priv fn Inbox.live_whom(s: Inbox, t: LiveThread) -> str { if s.live_chat(t.chat) is .Some(c) { s.live_full(c) } else { t.title.clone() } }
 
+/// The most columns a name takes in the question about leaving, where three can come at once. A wide character takes two.
+priv const LEAVE_NAME: u64 = 50
+
+/// `name`, or as many whole characters of it as `LEAVE_NAME` has room for and an ellipsis.
+priv fn live_cut(name: str) -> str {
+    if std.text.str_width(name) <= LEAVE_NAME { return name.clone() }
+    let (at, wide) = (0u64, 1u64)
+    while at < name.len() {
+        let c = std.text.cluster_at(name, at)
+        if wide + c.width > LEAVE_NAME { break }
+        wide += c.width
+        at = c.end
+    }
+    "${name[0..at].trim_end()}…"
+}
+
+/// `live_whom` for the question about leaving. What tells two names apart can be in the part that is cut, so a cut
+/// one always has the end of its number.
+priv fn Inbox.live_whom_cut(s: Inbox, t: LiveThread) -> str {
+    let (name, mark) = if s.live_chat(t.chat) is .Some(c) { (s.live_name(c), s.live_mark(c.id)) } else { (t.title.clone(), "") }
+    let cut = live_cut(name)
+    if mark.is_empty() && cut != name { mark = id_end(t.chat, 4) }
+    if mark.is_empty() { cut } else { "$cut (…$mark)" }
+}
+
 /// Under the name in the header: which one of several with this name it is, or that it is a group.
 priv fn Inbox.live_which(s: Inbox, c: DeviceChat) -> str {
     let mark = s.live_mark(c.id)
@@ -715,7 +740,7 @@ priv fn live_note(s: Inbox, mut v: ui.View<Msg>, l: Look, t: LiveThread) {
         else if t.copy_missing() { s.tr("O WhatsApp aceitou sua mensagem para $whom, mas a cópia deste Mac pode estar faltando. Confira no celular. Não precisa enviar de novo.", "WhatsApp accepted your message to $whom, but this Mac’s copy may be missing. Check your phone. There’s no need to send it again.") }
         else if t.failed && !t.rows.is_empty() { s.tr("Não deu para atualizar esta conversa.", "Couldn’t update this chat.") }
         else if gate == LiveGate.Offline && s.device_outdated() { s.tr("Para enviar, atualize o WhatsBlood. Rascunhos se perdem ao encerrar o app.", "To send, update WhatsBlood. Drafts are lost when you quit the app.") }
-        else if gate == LiveGate.Offline { s.tr("Você pode escrever agora e enviar quando a conexão voltar.", "You can write now and send once the connection is back.") }
+        else if gate == LiveGate.Offline && s.device.leaving.is_empty() { s.tr("Você pode escrever agora e enviar quando a conexão voltar.", "You can write now and send once the connection is back.") }
         else { "" }
     if words.is_empty() { return }
     let st = v.style(ui.Style { bg: paint(l.mark), radius: 12.0 })
@@ -917,11 +942,11 @@ pub fn Inbox.live_lost(s: Inbox) -> str {
     let draft = ""
     for t in s.live.threads {
         match t.pending() {
-            .Some(.Sending) => { out = s.live_whom(t); outs += 1 }
-            .Some(.Unsure) => { unsure = s.live_whom(t); unsures += 1 }
+            .Some(.Sending) => { out = s.live_whom_cut(t); outs += 1 }
+            .Some(.Unsure) => { unsure = s.live_whom_cut(t); unsures += 1 }
             _ => {}
         }
-        if !t.unsent().is_empty() { draft = s.live_whom(t) }
+        if !t.unsent().is_empty() { draft = s.live_whom_cut(t) }
     }
     // Each of these stops the worker. It gives the message it is on a moment to finish and never starts the others.
     let now = match s.live.leave {

@@ -27,11 +27,67 @@ priv fn quit_sends(mut s: Inbox, outs: u64, unsures: u64) {
     s.live_edit("Not sent yet")
 }
 
+/// The stand-in font with two columns for W and most Asian characters and three for emoji. A rough guess on the
+/// wide side, not the Mac's real widths. Layout may not allocate, so this goes by each character's first byte.
+@derive(Copy)
+priv struct WideText {}
+
+priv fn wide_cells(first: u8) -> u64 { if first >= 0xF0 { 3 } else if first == 'W' || first >= 0xE3 { 2 } else { 1 } }
+
+impl ui.engine.TextSystem for WideText {
+    fn line(t: WideText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let (i, to, cells) = (at.to_u64(), (at + len).to_u64(), 0u64)
+        while i < to {
+            cells += wide_cells(bytes[i])
+            i = std.text.next_grapheme_bytes(bytes.view_of(), i)
+        }
+        ui.engine.GlyphMetrics { w: 7.0 * font.effective_scale() * cells.to_f32(), ..ui.engine.TextSystem.line(ui.OutlineText {}, font, bytes, at, len) }
+    }
+    fn wrap(t: WideText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        let room = std.num.max((width / (7.0 * font.effective_scale())).to_u64(), 1)
+        let (i, to) = (at.to_u64(), (at + len).to_u64())
+        let (lines, cur, word) = (1u64, 0u64, 0u64)
+        loop {
+            if i < to && bytes[i] != ' ' {
+                word += wide_cells(bytes[i])
+                i = std.text.next_grapheme_bytes(bytes.view_of(), i)
+                continue
+            }
+            // A word that does not fit starts a line, and one longer than a line fills as many as it needs.
+            if cur > 0 && cur + word > room { lines += 1; cur = 0 }
+            while word > room { lines += 1; word -= room }
+            cur += word + 1
+            word = 0
+            if i >= to { break }
+            i += 1
+        }
+        let one = ui.engine.TextSystem.line(ui.OutlineText {}, font, bytes, at, len)
+        ui.engine.GlyphMetrics { w: width, h: one.h * lines.to_f32(), ..one }
+    }
+    fn empty(t: WideText, font: ui.Font) -> ui.engine.GlyphMetrics { ui.engine.TextSystem.empty(ui.OutlineText {}, font) }
+}
+
+/// `quit_fits` with `WideText`.
+priv fn quit_fits_wide(mut s: Inbox, lost: str) -> bool {
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    for _ in 0..6 {
+        w.invalidate()
+        let _ = w.step(s, mut sh, WideText {})
+        if !s.fit_live(w) { break }
+    }
+    quit_whole(s, w, lost)
+}
+
 /// The whole question is in the window, and its warning is `lost` to a screen reader too.
 priv fn quit_fits(mut s: Inbox, lost: str) -> bool {
     let w = ui.Scene.new<Msg>(s.w, s.h)
     let sh = ui.FakeShell {}
     live_draw(mut s, mut w, mut sh)
+    quit_whole(s, w, lost)
+}
+
+priv fn quit_whole(s: Inbox, w: ui.Scene<Msg>, lost: str) -> bool {
     for id in [quit_card(), quit_card().child("title"), quit_card().child("what"), quit_card().child("lost").child("t"), quit_card().child("do").child("stay"), quit_card().child("do").child("go")] {
         if !live_inside_window(s, w, id) { return false }
     }
@@ -254,6 +310,77 @@ test "three of the longest names still leave both buttons in the smallest window
     } }
 }
 
+/// The made-up chats, with the message still going out, the unconfirmed one and the draft in chats with these names.
+priv fn quit_named(pt: bool, names: [str; 3]) -> Inbox {
+    let s = live_shown(820.0, 520.0, pt, pt, false)
+    let chats = preview_chats(LIVE_NOW.to_u64())
+    for c in mut chats {
+        if c.id == "5531900001111@s.whatsapp.net" { c.title = names[0].clone() }
+        if c.id == ANA { c.title = names[1].clone() }
+        if c.id == LEO { c.title = names[2].clone() }
+    }
+    live_tell(mut s, DeviceEvent { event: "chats", chats: move chats })
+    quit_sends(mut s, 1, 1)
+    s
+}
+
+/// `text` over and over, `most` characters in all. The worker lets a name have 120.
+priv fn quit_long(text: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    while n < most { for c in text.chars() { if n < most { std.text.push_char(mut out, c); n += 1 } } }
+    out.trim().clone()
+}
+
+test "three long names in any script leave the title, every warning and both buttons in the smallest window" {
+    let names: Vec<(u64, [str; 3])> = [
+        (120, ["山岳部の合宿に参加する全員のための持ち物と集合時刻の確認", "海辺の町で週末に開かれる朝市の実行委員会と出店者の連絡用グループ", "商店街の夏祭りを準備する係の皆さんへのお知らせと相談の場"])
+        (120, ["W", "WW WWW ", "WWWWWWWWWWWW "])
+        (120, ["👋", "👨‍👩‍👧‍👦", "🇧🇷"])
+        (120, ["Condomínio", "Straßenbahnhaltestelle", "ГруппаЖильцов"])
+        // One name for all three, so each also has the end of its number: cut, and as wide as a whole one gets.
+        (120, ["山", "山", "山"])
+        (50, ["W", "W", "W"])
+    ]
+    for (most, of) in names { for name in ["quit", "liveDisconnect", "liveLogout"] { for pt in [false, true] {
+        let s = quit_named(pt, [quit_long(of[0], most), quit_long(of[1], most), quit_long(of[2], most)])
+        if name == "quit" { assert s.live_quit() } else { live_do(mut s, name) }
+        let lost = s.live_lost()
+        for risk in [s.tr("ainda está sendo enviada. ", "is still being sent. "), s.tr("agora pode interromper o envio.", "now may stop it."), s.tr("não foi confirmado. Ela pode já ter sido enviada.", "was never confirmed. It may already have been sent."), s.tr("Confira no celular antes de enviar de novo.", "Check your phone before sending again."), s.tr("Você vai perder o rascunho para ", "You’ll lose your draft to ")] { assert lost.contains(risk) }
+        assert quit_fits_wide(mut s, lost)
+    } } }
+}
+
+test "only a name too long for the question is cut, and never inside a character" {
+    let whole = "Dr. Maximiliano Albuquerque de Vasconcelos e Silva"
+    let families = "👨‍👩‍👧‍👦".repeat(16)
+    let s = quit_named(false, [whole.clone(), "$whole!", families.clone()])
+    live_do(mut s, "liveDisconnect")
+    let lost = s.live_lost()
+    assert lost.contains("A message to $whole is still being sent.") && lost.contains("A message to Dr. Maximiliano Albuquerque de Vasconcelos e Silv… (…4321) was never confirmed.")
+    assert lost.ends_with("You’ll lose your draft to $families.")
+    s = quit_named(false, ["山".repeat(26), "👋".repeat(120), "🇧🇷".repeat(60)])
+    live_do(mut s, "liveDisconnect")
+    lost = s.live_lost()
+    for cut in ["山".repeat(24), "👋".repeat(24), "🇧🇷".repeat(24)] { assert lost.contains("to $cut…") }
+}
+
+test "a name that was cut always has the end of its number, so long ones that start alike are told apart" {
+    let long = "Condomínio Residencial Parque das Palmeiras Imperiais, "
+    for (a, b, c) in [("", "", ""), ("Bloco A", "Bloco B", "Bloco C"), ("Bloco A", "", "Bloco A")] {
+        let s = quit_named(false, ["$long$a", "$long$b", "$long$c"])
+        live_do(mut s, "liveLogout")
+        let lost = s.live_lost()
+        for end in ["… (…1111) is still", "… (…4321) was never", "… (…4444)."] { assert lost.contains(end) }
+        assert quit_fits_wide(mut s, lost)
+    }
+    // The same once the chat has left the list. A whole name nobody shares needs no number.
+    let s = quit_named(false, ["${long}Bloco A", "Ana", "Leo"])
+    live_tell(mut s, DeviceEvent { event: "chats", chats: [] })
+    live_do(mut s, "liveLogout")
+    assert s.live_lost().contains("… (…1111) is still") && s.live_lost().ends_with("You’ll lose your draft to Leo.")
+}
+
 test "words that are part of a message still out are not called a lost draft" {
     let s = quit_writing(false, "On my way")
     live_press_send(mut s)
@@ -368,4 +495,36 @@ test "an accepted unlink says how long it can take, on one whole line, and Voice
         assert line.h <= 18.01 && line.w > 0.0 && line.x >= room.x && line.x + line.w <= room.x + room.w + 0.01
         assert live_inside_window(s, w, quit_card())
     } } } }
+}
+
+test "while leaving, nothing says the reply can be sent once the connection is back" {
+    for pt in [false, true] { for logout in [false, true] { for offline in [false, true] {
+        let s = quit_writing(pt, "Not sent yet")
+        let advice = s.tr("Você pode escrever agora e enviar quando a conexão voltar.", "You can write now and send once the connection is back.")
+        if offline { live_tell(mut s, DeviceEvent { event: "offline" }) }
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        assert state_read(w, live_note_id().child("t")) == (if offline { advice.clone() } else { "" })
+        live_do(mut s, if logout { "liveLogout" } else { "liveDisconnect" })
+        live_do(mut s, "liveGo")
+        live_draw(mut s, mut w, mut sh)
+        assert !s.device.leaving.is_empty() && w.rect_of(live_note_id()) is .None && w.rect_of(live_send_id()) is .Some(_)
+        // Still linked after all, and offline: the advice is true again.
+        s.device.leaving = ""
+        s.live.leave = .No
+        live_tell(mut s, DeviceEvent { event: "offline" })
+        live_draw(mut s, mut w, mut sh)
+        assert s.device.leaving.is_empty() && state_read(w, live_note_id().child("t")) == advice
+    } } }
+    // A message that was never confirmed still says so.
+    let s = quit_writing(false, "On my way")
+    live_press_send(mut s)
+    live_answered(mut s, "error", "uncertain", ANA, s.device.seq)
+    live_do(mut s, "liveDisconnect")
+    live_do(mut s, "liveGo")
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_draw(mut s, mut w, mut sh)
+    assert !s.device.leaving.is_empty() && w.rect_of(live_note_id().child("settle")) is .Some(_)
 }
