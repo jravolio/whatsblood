@@ -3,6 +3,7 @@
 Every case runs in a fresh private folder from mkdtemp. Nothing reads the default data folder.
 """
 import concurrent.futures
+import ctypes
 import hashlib
 import json
 import os
@@ -21,6 +22,15 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build'
 WBLOOD = ROOT / 'wblood'
 HEADLESS = ROOT / 'scripts' / 'headless'
+SELF = Path('/proc/self')
+PR_SET_CHILD_SUBREAPER = 36
+
+
+def setUpModule():
+    """Adopt orphaned watchers and engines, so every process under test stays below this one."""
+    if ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(1), 0, 0, 0):
+        raise OSError('this runner cannot adopt orphans')
+    Path('/proc/thread-self/children').read_text()  # Without this list, leftovers would go unnoticed.
 
 
 def wait_until(predicate, timeout=10.0, fail='timed out'):
@@ -38,28 +48,59 @@ def digest(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def mentions(text):
-    """Find test engines and watcher processes without reading unrelated environments."""
-    found = []
-    for entry in os.listdir('/proc'):
-        if not entry.isdigit() or int(entry) == os.getpid():
-            continue
+def children(proc):
+    """The kernel's own list of one process's children, so /proc itself is never listed."""
+    found = set()
+    for task in proc.joinpath('task').iterdir():
         try:
-            proc = Path('/proc', entry)
-            if proc.joinpath('comm').read_text().strip() not in ('wblood', 'wblood-engine', 'python3'):
-                continue
-            raw = proc.joinpath('cmdline').read_bytes()
-            if str(ROOT).encode() not in raw:
-                continue
-            stat = proc.joinpath('stat').read_text()
-            if text.encode() not in raw:
-                raw = b'\0'.join(os.fsencode(os.readlink(fd)) for fd in proc.joinpath('fd').iterdir())
+            found.update(map(int, task.joinpath('children').read_text().split()))
+        except OSError:  # The thread ended.
+            pass
+    return found
+
+
+def status(proc):
+    state, parent = proc.joinpath('stat').read_text().rsplit(')', 1)[1].split()[:2]
+    return state, int(parent)
+
+
+def scan(text, proc, pid, pids):
+    """Search these children of proc, and everything below them, for text."""
+    found = {}
+    for child in pids:
+        try:
+            fd = os.open('/proc/%d' % child, os.O_RDONLY | os.O_DIRECTORY)
         except OSError:
             continue
-        if stat.rsplit(')', 1)[1].split()[0] == 'Z':
-            continue
-        if text.encode() in raw:
-            found.append(int(entry))
+        try:
+            # The folder stays with one process. Check its parent before reading more, in case
+            # the number was reused. An orphan's parent is this runner.
+            pinned = SELF / 'fd' / str(fd)
+            state, parent = status(pinned)
+            if state == 'Z' or parent not in (pid, os.getpid()):
+                continue
+            status(proc)  # Fails if proc has ended, so its own number was not reused either.
+            found.update(scan(text, pinned, child, children(pinned)))
+            raw = pinned.joinpath('cmdline').read_bytes()
+            args = raw.split(b'\0')
+            if text.encode() not in raw:
+                raw = b'\0'.join(os.fsencode(os.readlink(link)) for link in pinned.joinpath('fd').iterdir())
+            if text.encode() in raw:
+                found[child] = args
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return found
+
+
+def mentions(text):
+    """This runner's live descendants with text in their arguments or open files, as {pid: arguments}."""
+    before, own = None, children(SELF)
+    # Orphans move up to this runner, and its ended children stay listed. Look again after a move.
+    while own != before:
+        before, found = own, scan(text, SELF, os.getpid(), own)
+        own = children(SELF)
     return found
 
 
@@ -134,23 +175,14 @@ class Box:
         return p
 
     def engines(self):
-        found = []
-        for pid in mentions(self.tmp):
-            try:
-                if Path('/proc', str(pid), 'cmdline').read_bytes().split(b'\0')[0] == str(BUILD / 'wblood-engine').encode():
-                    found.append(pid)
-            except OSError:
-                pass
-        return found
+        return [pid for pid, args in mentions(self.tmp).items() if args[0] == str(BUILD / 'wblood-engine').encode()]
 
     def crash(self, pid, watcher=False):
         handle = os.pidfd_open(pid)
         try:
-            proc = Path('/proc', str(pid))
-            args = proc.joinpath('cmdline').read_bytes().split(b'\0')
+            args = mentions(self.tmp)[pid]
             if watcher:
                 assert str(ROOT / 'scripts' / 'linux_session.py').encode() in args
-                assert pid in mentions(self.tmp)
             else:
                 assert args[0] == str(BUILD / 'wblood-engine').encode() and self.socket.encode() in args
             signal.pidfd_send_signal(handle, signal.SIGKILL)
@@ -158,7 +190,55 @@ class Box:
             os.close(handle)
 
 
-class Once(unittest.TestCase):
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(self.reap)  # Runs last, after every box has waited for its own launchers.
+
+    def reap(self):
+        for pid in children(SELF):
+            os.waitpid(pid, os.WNOHANG)
+
+
+class Cleanup(Case):
+    def test_finds_orphans_and_opens_no_other_process(self):
+        box = Box(self)
+        launcher = box.headless()
+        engine = box.record()['engine']
+        orphan = int(subprocess.check_output([sys.executable, '-Ic', """
+import os, time
+pid = os.fork()
+if pid:
+    print(pid)
+else:
+    os.setsid()
+    os.close(1)
+    time.sleep(60)
+""", box.tmp], stdin=subprocess.DEVNULL, timeout=10))
+
+        def end_orphan():
+            # Raises unless this is still the runner's own child, so its number was not reused.
+            os.waitid(os.P_PID, orphan, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            os.kill(orphan, signal.SIGKILL)
+            os.waitpid(orphan, 0)
+        self.addCleanup(end_orphan)
+
+        opened, watching = [], [True]
+        sys.addaudithook(lambda event, args: opened.append(str(args[0]))
+                         if watching and event in ('open', 'os.listdir', 'os.scandir') else None)
+        try:
+            found = mentions(box.tmp)
+        finally:
+            watching.clear()
+        self.assertEqual(found.keys(), {launcher.pid, engine, orphan})
+        self.assertNotIn('/proc', opened)
+        numbers = {int(path.split('/')[2]) for path in opened if path.startswith('/proc/') and path[6].isdigit()}
+        self.assertLessEqual(found.keys(), numbers)
+        self.assertLessEqual(numbers, children(SELF) | {engine})
+        launcher.terminate()
+        self.assertEqual(launcher.wait(10), 0)
+
+
+class Once(Case):
     def test_status_and_search(self):
         box = Box(self)
         first = box.once('status')
@@ -383,7 +463,7 @@ class Once(unittest.TestCase):
         self.assertFalse(box.engines())
 
 
-class Headless(unittest.TestCase):
+class Headless(Case):
     def test_idle_launcher_sleeps(self):
         box = Box(self)
         launcher = box.headless()
