@@ -83,8 +83,8 @@ def main(attach=True):
             assert again.returncode == 75, again.returncode
             assert app.req('drafts', chat=1)['drafts'][0]['id'] == d['id']
             # Only ever stop this test's disposable engine. Verify PID, parent, exact executable
-            # and the random temporary path on its command line.
-            command = subprocess.check_output(['/bin/ps','-ww','-p',str(engine),'-o','ppid=,command='],
+            # and the random temporary path on its command line. On Linux, ps -p reads every process.
+            command = subprocess.check_output(['/bin/ps','-ww','-q' if linux else '-p',str(engine),'-o','ppid=,command='],
                                               text=True).split(None,1)
             assert int(command[0]) == supervisor
             assert command[1].startswith(str(helpers/'wblood-engine') + ' --db ')
