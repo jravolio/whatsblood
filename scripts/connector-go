@@ -1,0 +1,59 @@
+#!/bin/sh
+# Run the pinned Go toolchain from the caller's folder. Go, its modules and its caches stay in .tools.
+set -eu
+umask 022
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+version=1.27.5
+case "$(uname -sm)" in
+    'Darwin arm64')
+        platform=darwin-arm64
+        archive_sha=fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0 ;;
+    'Linux x86_64')
+        platform=linux-amd64
+        archive_sha=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 ;;
+    *) echo "connector-go: use an Apple silicon Mac or Linux x86_64." >&2; exit 1 ;;
+esac
+tools=$root/.tools/connector
+dir=$tools/go-$version-$platform
+installed() { [ -x "$dir/bin/go" ] && [ "$(cat "$dir/.archive-sha256" 2>/dev/null)" = "$archive_sha" ]; }
+
+if ! installed; then
+    mkdir -p "$tools"
+    temp=$(mktemp -d "$tools/setup.XXXXXX")
+    trap 'rm -rf -- "$temp"' EXIT
+    trap 'exit 130' HUP INT TERM
+    archive=go$version.$platform.tar.gz
+    echo "connector-go: fetching $archive" >&2
+    curl --retry 2 --connect-timeout 20 --max-time 600 --proto '=https' --proto-redir '=https' \
+        -fsSL "https://go.dev/dl/$archive" -o "$temp/$archive"
+    (cd "$temp" && printf '%s  %s\n' "$archive_sha" "$archive" | shasum -a 256 -c - >&2)
+    tar -xzf "$temp/$archive" -C "$temp"
+    printf '%s\n' "$archive_sha" > "$temp/go/.archive-sha256"
+    # Two first runs can race. Either one's verified copy will do.
+    if ! installed; then
+        [ ! -e "$dir" ] || mv "$dir" "$temp/incomplete"
+        mv "$temp/go" "$dir" 2>/dev/null || installed
+        # mv puts the losing copy inside the winner's folder.
+        rm -rf -- "$dir/go"
+    fi
+    rm -rf -- "$temp"
+    trap - EXIT HUP INT TERM
+fi
+
+# Ignore the user's Go settings, and never let a go.mod download another toolchain.
+unset GOROOT GOOS GOARCH GOEXPERIMENT GOPRIVATE GONOPROXY GONOSUMDB GOINSECURE GOBIN GOWORK GO111MODULE
+unset GOAMD64 GOARM64 GOFIPS140 GODEBUG GOCACHEPROG GOCOVERDIR GO_EXTLINK_ENABLED
+unset CC CXX FC AR PKG_CONFIG SDKROOT CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH LD_RUN_PATH
+unset COMPILER_PATH GCC_EXEC_PREFIX CCC_OVERRIDE_OPTIONS
+for flags in CFLAGS CPPFLAGS CXXFLAGS FFLAGS LDFLAGS; do
+    unset "CGO_$flags" "CGO_${flags}_ALLOW" "CGO_${flags}_DISALLOW"
+done
+export CGO_ENABLED=1
+export GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw
+export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOVCS='*:off'
+export GOPATH="$tools/gopath" GOMODCACHE="$tools/gopath/pkg/mod" GOCACHE="$tools/cache"
+export GOMAXPROCS="${GOMAXPROCS:-2}"
+# Despite the name, this only moves Go's local usage counters out of the user's config folder.
+export TEST_TELEMETRY_DIR="$tools/telemetry"
+export PATH="$dir/bin:$PATH"
+exec "$dir/bin/go" "$@"
