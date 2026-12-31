@@ -72,14 +72,31 @@ priv const LEAVE_NAME: u64 = 50
 /// than their columns, and a joined one can draw as many as it has code points.
 priv const LEAVE_TIGHT: u64 = 12
 
+/// Where marks pile up in `name` enough to risk covering the lines around it, or its end. Allowing two accents in a
+/// row, and four marks counting vowel signs, is a guess that suits this warning's line height, not a rule of any
+/// language. A rare real spelling can be cut too.
+priv fn live_pile(name: str) -> u64 {
+    let (marks, accents) = (0u64, 0u64)
+    for (i, c) in std.text.char_indices(name) {
+        // The letters inside a flag such as Scotland's draw nothing.
+        if c >= 0xE0000 { continue }
+        if std.text.char_width(c) > 0 { marks = 0; accents = 0; continue }
+        marks += 1
+        if !std.text.is_alphanumeric(c) { accents += 1 }
+        if marks > 4 || accents > 2 { return i }
+    }
+    name.len()
+}
+
 /// `name`, or as many whole characters of it as there is room for and an ellipsis.
 priv fn live_cut(name: str, tight: bool) -> str {
     let most = if tight { LEAVE_TIGHT } else { LEAVE_NAME }
+    let pile = live_pile(name)
     let (at, end, size) = (0u64, 0u64, 0u64)
     while end < name.len() {
         let c = std.text.cluster_at(name, end)
         if tight { for _ in name[end..c.end].chars() { size += 1 } } else { size += c.width }
-        if size > most { return "${name[0..at].trim_end()}…" }
+        if size > most || c.end > pile { return "${name[0..at].trim_end()}…" }
         end = c.end
         // The ellipsis needs room too.
         if size < most { at = end }
