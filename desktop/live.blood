@@ -1,0 +1,1084 @@
+/// The linked WhatsApp inbox: its state and every rule that changes it. Nothing here does I/O.
+/// Requests for the connector go in `device.out`, and work for AppKit goes in `acts`.
+///
+/// A chat or message is only ever found by the connector's own id. Two chats can share a name, and
+/// a refresh can move any of them, so neither a name nor a place in the list says who gets a message.
+namespace desktop
+
+@derive(Copy, Eq)
+pub enum LiveStep {
+    Sending
+    /// Nobody knows whether it went out. Only the person or the conversation itself can settle it.
+    Unsure
+    /// WhatsApp took it. That is not the same as delivered, and nothing here says it was.
+    Accepted
+}
+
+/// The page that was asked for and has not come yet.
+@derive(Copy, Eq)
+pub enum LiveTurn { No, Older, Newer, Latest }
+
+@derive(Copy, Eq)
+pub enum LiveCopy { Kept, Unknown, Missing }
+
+/// One message the person sent, until the conversation itself shows it.
+pub struct LiveSend {
+    seq: u64
+    body: str
+    /// The whole reply when Return was pressed. What follows it was typed later.
+    typed: str
+    whole: bool = true
+    /// The message it answers, and that message's words.
+    reply: str = ""
+    quote: str = ""
+    /// Your messages with the same words that were already there. None of them is this one.
+    twins: Vec<str> = []
+    /// Written while reading history, so what was already at the end is not known.
+    blind: bool = false
+    step: LiveStep = .Sending
+    id: str = ""
+    at: u64 = 0
+    copy: LiveCopy = .Kept
+}
+
+pub struct LiveReply { id: str = "", who: str = "", text: str = "", mine: bool = false }
+
+pub struct LiveThread {
+    chat: str
+    title: str = ""
+    rows: Vec<DeviceMessage> = []
+    list: ui.VList = empty_list()
+    loaded: bool = false
+    asking: bool = false
+    /// Asked for while nobody could answer.
+    stale: bool = false
+    /// The last request for its messages failed.
+    failed: bool = false
+    /// This Mac has messages before these, and after them. With `later` this is history, and nothing
+    /// new belongs under it.
+    earlier: bool = false
+    later: bool = false
+    turning: LiveTurn = .No
+    /// The last page asked for did not come.
+    missed: bool = false
+    /// The connector went on to a page with nothing to show, so its next answer can be this one again.
+    adrift: bool = false
+    /// The view follows new messages. Off while browsing history.
+    stick: bool = true
+    /// Arrived while browsing history.
+    below: u64 = 0
+    /// How many were unread when it was opened, and the first of them.
+    fresh: u64 = 0
+    divider: str = ""
+    was_unread: bool = false
+    covers_ts: u64 = 0
+    late_at_ms: u64 = 0
+    /// A message to bring into view once its neighbours have real heights.
+    goal: str = ""
+    picked: str = ""
+    /// In memory only. It goes with the connection.
+    draft: str = ""
+    spent: u64 = 0
+    reply: LiveReply = LiveReply {}
+    sends: Vec<LiveSend> = []
+    /// Why the last message surely did not go out, as the connector's code.
+    refused: str = ""
+}
+
+pub struct LiveRead {
+    seen: u64
+    counted: u64
+    ts: u64
+    preview: str
+    preview_kind: str
+}
+
+priv const LIVE_LATE_MS: u64 = 5000
+
+/// Which way out is being asked about. `Quit` only closes the window and leaves the account linked.
+@derive(Copy, Eq)
+pub enum LiveLeave { No, Disconnect, Logout, Quit }
+
+pub struct LiveInbox {
+    /// The open chat's id.
+    selected: str = ""
+    /// In the connector's order: pinned chats first, then newest.
+    chats: Vec<DeviceChat> = []
+    /// Older chats were left out of it.
+    truncated: bool = false
+    /// The parts of the next list, until its last one is here. See `live_parts.blood`.
+    coming: LiveParts = LiveParts {}
+    reads: Map<str, LiveRead> = Map.new()
+    /// What tells chats with one name apart, by id. See `live_mark`.
+    marks: Map<str, str> = Map.new()
+    /// The first list has come.
+    ready: bool = false
+    /// WhatsApp has answered since this account was opened.
+    met: bool = false
+    /// The connection ended, so nothing answers until it is made again.
+    down: bool = false
+    threads: Vec<LiveThread> = []
+    side: ui.VList = empty_list()
+    filter: InboxFilter = .All
+    finding: bool = false
+    field: ui.TextField = ui.TextField {}
+    /// The result Return opens.
+    cursor: str = ""
+    refreshing: bool = false
+    menu: bool = false
+    leave: LiveLeave = .No
+    /// Leaving was confirmed by the person and is waiting for its answer.
+    leaving: bool = false
+    /// The way out that was tried and did not work.
+    stuck: LiveLeave = .No
+    /// The person said yes to quitting, so the window closes on this turn.
+    quitting: bool = false
+    /// Since the last frame a command changed the chat, the message being answered or whether a send is in
+    /// the way. See `Stage.live_clicks`.
+    moved: bool = false
+}
+
+/// Why the reply can or can't go out now.
+@derive(Copy, Eq)
+pub enum LiveGate {
+    Ready, Empty, Offline, Busy, Unsure
+    /// The chat takes no messages from here, or left the list.
+    Closed
+    /// The message being answered is no longer loaded, or can't be quoted any more.
+    Orphan
+    /// Another page is on its way, and only a loaded message can be answered.
+    Turning
+}
+
+// Lookups
+
+pub fn Inbox.live_chat(s: Inbox, id: str) -> Option<view DeviceChat> {
+    if id.is_empty() { return .None }
+    for i in 0..s.live.chats.len() { if s.live.chats[i].id == id { return s.live.chats.get_view(i) } }
+    .None
+}
+
+pub fn Inbox.live_at(s: Inbox, chat: str) -> Option<u64> {
+    if chat.is_empty() { return .None }
+    for i in 0..s.live.threads.len() { if s.live.threads[i].chat == chat { return .Some(i) } }
+    .None
+}
+
+pub fn LiveThread.row_of(t: LiveThread, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0..t.rows.len() { if t.rows[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Whether a reply can quote this message: it is loaded, and WhatsApp accepts it.
+pub fn LiveThread.can_answer(t: LiveThread, id: str) -> bool {
+    if t.row_of(id) is .Some(i) { !t.rows[i].no_reply } else { false }
+}
+
+/// WhatsApp took it, and the conversation has not shown it yet.
+pub fn LiveThread.just_sent(t: LiveThread, id: str) -> bool {
+    for x in t.sends { if x.step == LiveStep.Accepted && x.id == id { return true } }
+    false
+}
+
+pub fn LiveThread.copy_missing(t: LiveThread) -> bool {
+    for x in t.sends { if x.copy == LiveCopy.Missing { return true } }
+    false
+}
+
+/// The message that is out, or that nobody can vouch for.
+pub fn LiveThread.pending(t: LiveThread) -> Option<LiveStep> {
+    for x in t.sends { if x.step != LiveStep.Accepted { return .Some(x.step) } }
+    .None
+}
+
+pub fn Inbox.live_gate(s: Inbox) -> LiveGate {
+    let .Some(c) = s.live_chat(s.live.selected) else { return .Closed }
+    if !c.can_send { return .Closed }
+    let .Some(i) = s.live_at(s.live.selected) else { return .Closed }
+    if s.live.threads[i].pending() is .Some(step) { return if step == LiveStep.Unsure { .Unsure } else { .Busy } }
+    if !s.device.online || !s.device.leaving.is_empty() { return .Offline }
+    if s.live.threads[i].turning != LiveTurn.No { return .Turning }
+    if s.live.threads[i].draft.trim().is_empty() { return .Empty }
+    let reply = s.live.threads[i].reply.id.clone()
+    if reply.is_empty() || s.live.threads[i].can_answer(reply) { .Ready } else { .Orphan }
+}
+
+/// Whether the native editor belongs on screen.
+pub fn Inbox.live_editor(s: Inbox) -> bool {
+    if s.live.leave != LiveLeave.No { return false }
+    if s.live_chat(s.live.selected) is .Some(c) { c.can_send } else { false }
+}
+
+pub fn Inbox.live_draft(s: Inbox) -> str {
+    if s.live_at(s.live.selected) is .Some(i) { s.live.threads[i].draft.clone() } else { "" }
+}
+
+pub const UNEDITED: u64 = std.u64.MAX
+
+/// Words typed for the selected chat are kept even before anything else is known about it.
+pub fn Inbox.live_edit(mut s: Inbox, move text: str, from: u64 = UNEDITED) {
+    if s.live.selected.is_empty() { return }
+    let i = s.live_thread(s.live.selected.clone())
+    for x in mut s.live.threads[i].sends { if from < x.typed.len() || !text.starts_with(x.typed) { x.whole = false } }
+    s.live.threads[i].draft = move text
+}
+
+/// Where a chat's draft and messages are kept, made when it has none yet.
+priv fn Inbox.live_thread(mut s: Inbox, move id: str) -> u64 {
+    if s.live_at(id) is .Some(i) { return i }
+    let list = empty_list()
+    // The size of the pane, so the first frame already has the right rows.
+    if !s.live.threads.is_empty() { list.view = s.live.threads[0].list.view }
+    s.live.threads.push(LiveThread { chat: move id, list: move list })
+    s.live.threads.len() - 1
+}
+
+/// The reply without the words of a message that is out, which stay in it until the answer comes.
+pub fn LiveThread.unsent(t: LiveThread) -> str {
+    let rest = t.draft.clone()
+    for x in t.sends { if x.step != LiveStep.Accepted && rest.starts_with(x.typed) { rest = rest[x.typed.len()..rest.len()].clone() } }
+    rest.trim().clone()
+}
+
+/// How many chats have words that were never sent. They are lost when the connection ends.
+pub fn Inbox.live_unsent(s: Inbox) -> u64 {
+    let n: u64 = 0
+    for t in s.live.threads { if !t.unsent().is_empty() { n += 1 } }
+    n
+}
+
+/// Whether there are words that were never sent, and messages nobody has vouched for.
+pub fn Inbox.live_left(s: Inbox) -> (bool, bool) {
+    let sends = false
+    for t in s.live.threads { if t.pending() is .Some(_) { sends = true } }
+    (s.live_unsent() > 0, sends)
+}
+
+/// The window was asked to close. True when that would lose a reply, and then the person is asked
+/// first. Asking again, as a held ⌘Q does, never answers the question.
+pub fn Inbox.live_quit(mut s: Inbox) -> bool {
+    if s.setup.page != .Live || !s.device.leaving.is_empty() { return false }
+    if s.live.leave == LiveLeave.Quit { return true }
+    if s.live_left() == (false, false) { return false }
+    s.live.leave = .Quit
+    s.live.menu = false
+    true
+}
+
+/// The part of an id before its server. For a person it is usually their number.
+priv fn id_user(id: str) -> str { id[0..std.text.find_byte_from(id, 0, { b => b == 64 }) ?? id.len()].clone() }
+
+priv fn id_end(id: str, most: u64) -> str {
+    let user = id_user(id)
+    user[std.text.floor_char_boundary(user, user.len() - std.num.min(user.len(), most))..user.len()].clone()
+}
+
+priv fn count_up(mut counts: Map<str, u64>, k: str) { counts.insert(k.clone(), (counts.get_cloned(k) ?? 0) + 1) }
+
+/// One key for all chats with this name whose ids end alike. A name here is one line.
+priv fn end_key(name: str, id: str, most: u64) -> str { "$name\n$most\n${id_end(id, most)}" }
+
+/// For every chat whose name another one has, the end of its id, long enough to tell them apart.
+/// Thousands can share one, such as contacts without a name, so this counts instead of comparing.
+priv fn live_marks_of(chats: Vec<DeviceChat>) -> Map<str, str> {
+    let names: Vec<str> = []
+    let same: Map<str, u64> = Map.new()
+    for c in chats {
+        let name = fold(one_line(c.title).trim())
+        count_up(mut same, name)
+        names.push(move name)
+    }
+    let ends: Map<str, u64> = Map.new()
+    for i in 0..chats.len() {
+        if same.get_cloned(names[i]) == .Some(1) { continue }
+        for most in [8u64, 4u64] { count_up(mut ends, end_key(names[i], chats[i].id, most)) }
+    }
+    let marks: Map<str, str> = Map.new()
+    for i in 0..chats.len() {
+        if same.get_cloned(names[i]) == .Some(1) { continue }
+        let mark = chats[i].id.clone()
+        for most in [8u64, 4u64] { if ends.get_cloned(end_key(names[i], chats[i].id, most)) == .Some(1) { mark = id_end(chats[i].id, most) } }
+        marks.insert(chats[i].id.clone(), move mark)
+    }
+    marks
+}
+
+/// The end of a chat's id when another chat has the same name. Empty when the name is enough.
+pub fn Inbox.live_mark(s: Inbox, id: str) -> str { s.live.marks.get_cloned(id) ?? "" }
+
+/// The chats the list shows, as indexes into `live.chats`.
+pub fn Inbox.live_order(s: Inbox) -> Vec<u64> {
+    let want = if s.live.finding { fold(s.live.field.value.trim()) } else { "" }
+    let out: Vec<u64> = []
+    for i in 0..s.live.chats.len() {
+        let .Some(c) = s.live.chats.get_view(i) else { continue }
+        let listed = match s.live.filter {
+            .All => true
+            // One opened from here stays until the person leaves it.
+            .Unread => c.unread > 0 || c.id == s.live.selected && s.live_opened_unread()
+            .Groups => c.group
+            .Drafts => if s.live_at(c.id) is .Some(t) { !s.live.threads[t].draft.trim().is_empty() } else { false }
+        }
+        if listed && (want.is_empty() || fold(s.live_name(c)).contains(want)) { out.push(i) }
+    }
+    out
+}
+
+priv fn Inbox.live_opened_unread(s: Inbox) -> bool {
+    if s.live_at(s.live.selected) is .Some(i) { s.live.threads[i].fresh > 0 || s.live.threads[i].was_unread } else { false }
+}
+
+// Requests
+
+priv fn Inbox.live_request(mut s: Inbox, move r: DeviceRequest) {
+    r.gen = s.device.gen
+    s.device.out.push(move r)
+}
+
+/// The connector streams the open chat until another one is opened, so asking once is enough.
+priv fn Inbox.live_ask(mut s: Inbox, i: u64) {
+    s.live.threads[i].turning = .No
+    s.live.threads[i].missed = false
+    if s.live.down || s.device.gone { s.live.threads[i].stale = true; return }
+    s.live.threads[i].asking = true
+    s.live.threads[i].stale = false
+    s.live.threads[i].failed = false
+    s.live_expect(i)
+    let chat = s.live.threads[i].chat.clone()
+    s.live_request(DeviceRequest { op: "open", chat: move chat })
+}
+
+priv fn Inbox.live_refresh(mut s: Inbox) {
+    if s.live.refreshing || s.live.down || s.device.gone || !s.device.leaving.is_empty() { return }
+    s.live.refreshing = true
+    s.live_request(DeviceRequest { op: "refresh" })
+}
+
+/// Something answers again. The chat chosen in the meantime is asked for now.
+priv fn Inbox.live_back(mut s: Inbox) {
+    s.live.down = false
+    if s.live_chat(s.live.selected) is .None { return }
+    if s.live_at(s.live.selected) is .Some(i) { if s.live.threads[i].stale { s.live_ask(i) } }
+}
+
+// Sending
+
+priv fn Inbox.live_send(mut s: Inbox) {
+    let gate = s.live_gate()
+    let .Some(i) = s.live_at(s.live.selected) else { return }
+    // Return with nothing written answers the chosen message.
+    if gate == LiveGate.Empty { let id = s.live.threads[i].picked.clone(); s.live_answer(id); return }
+    if gate != LiveGate.Ready { return }
+    let (seq, chat) = (s.next_seq(), s.live.threads[i].chat.clone())
+    let typed = s.live.threads[i].draft.clone()
+    let body = typed.trim().clone()
+    let (reply, quote) = (s.live.threads[i].reply.id.clone(), s.live.threads[i].reply.text.clone())
+    let twins: Vec<str> = []
+    for m in s.live.threads[i].rows { if m.mine && m.body.trim() == body { twins.push(m.id.clone()) } }
+    s.live.threads[i].refused = ""
+    let blind = s.live.threads[i].later
+    s.live.threads[i].sends.push(LiveSend { seq, blind, body: body.clone(), typed: move typed, reply: reply.clone(), quote: move quote, twins: move twins, at: std.num.max(s.now, 0).to_u64() })
+    // History stays where it is until the message is accepted.
+    if !blind { s.live.threads[i].follow() }
+    s.live_request(DeviceRequest { op: "send", chat: move chat, body: move body, reply: move reply, seq })
+}
+
+/// Takes out of the reply exactly what was sent. Anything typed after it stays, and a reply that was
+/// changed in any other way stays whole.
+priv fn LiveThread.spend(mut t: LiveThread, k: u64) {
+    let (typed, reply) = (t.sends[k].typed.clone(), t.sends[k].reply.clone())
+    if t.sends[k].whole && t.draft.starts_with(typed) {
+        t.draft = t.draft[typed.len()..t.draft.len()].clone()
+        t.spent += typed.len()
+    }
+    if !reply.is_empty() && t.reply.id == reply { t.reply = LiveReply {} }
+}
+
+priv fn Inbox.live_answer(mut s: Inbox, id: str) {
+    let .Some(c) = s.live_chat(s.live.selected) else { return }
+    if !c.can_send { return }
+    let .Some(i) = s.live_at(s.live.selected) else { return }
+    if !s.live.threads[i].can_answer(id) { return }
+    let .Some(k) = s.live.threads[i].row_of(id) else { return }
+    let reply = if s.live.threads[i].rows.get_view(k) is .Some(m) {
+        LiveReply { id: m.id.clone(), who: m.sender.clone(), text: s.live_words(m), mine: m.mine }
+    } else { return }
+    s.live.threads[i].reply = move reply
+    s.live.threads[i].picked = ""
+    s.acts.push(.FocusComposer)
+}
+
+/// The person looked, and says whether an unconfirmed message went out.
+priv fn Inbox.live_settle_send(mut s: Inbox, chat: str, went: bool) {
+    let .Some(i) = s.live_at(chat) else { return }
+    let .Some(k) = s.live.threads[i].sends.find_index({ x => x.step == LiveStep.Unsure }) else { return }
+    if went { s.live.threads[i].spend(k) }
+    s.live.threads[i].sends.retain { x => x.step != LiveStep.Unsure }
+    s.acts.push(.FocusComposer)
+}
+
+priv fn Inbox.live_noted(mut s: Inbox, chat: str) {
+    let .Some(i) = s.live_at(chat) else { return }
+    for x in mut s.live.threads[i].sends { if x.copy == LiveCopy.Missing { x.copy = .Kept } }
+    s.acts.push(.FocusComposer)
+}
+
+// Moving around
+
+pub fn LiveThread.settle(mut t: LiveThread) {
+    if t.row_of(t.goal) is .Some(row) {
+        let _ = t.list.scroll_to(t.list.rows.top(row) - t.list.view / 3)
+        t.stick = t.at_end()
+        return
+    }
+    if t.stick { let _ = t.list.scroll_to(std.i64.MAX / 4) }
+}
+
+pub fn LiveThread.room_below(t: LiveThread) -> i64 { t.list.rows.total() - t.list.view - t.list.offset() }
+pub fn LiveThread.at_end(t: LiveThread) -> bool { t.room_below() <= ui.engine.units(2.0) }
+
+priv fn LiveThread.follow(mut t: LiveThread) {
+    t.stick = true
+    t.goal = ""
+    t.below = 0
+    t.settle()
+}
+
+priv fn LiveThread.scroll(mut t: LiveThread, dy: f32) {
+    t.goal = ""
+    let _ = t.list.scroll_by(dy)
+    t.stick = t.at_end()
+    if t.stick { t.below = 0 }
+}
+
+/// Opens a chat where the person left it, or at its first unread message.
+priv fn Inbox.live_open(mut s: Inbox, id: str) {
+    let (title, unread) = if s.live_chat(id) is .Some(c) { (s.live_name(c), c.unread) } else { return }
+    let changed = s.live.selected != id
+    if changed && s.live_at(s.live.selected) is .Some(old) {
+        s.live.threads[old].divider = ""
+        s.live.threads[old].fresh = 0
+        s.live.threads[old].was_unread = false
+        s.live.threads[old].picked = ""
+        s.live.threads[old].refused = ""
+    }
+    s.live.selected = id.clone()
+    let i = s.live_thread(id.clone())
+    s.live.threads[i].title = move title
+    if changed { s.live.threads[i].fresh = unread }
+    if changed || !s.live.threads[i].loaded { s.live_ask(i) }
+    if s.live.finding { s.live_end_find() }
+    s.live_reveal(id)
+    s.acts.push(.FocusComposer)
+}
+
+priv fn Inbox.live_reveal(mut s: Inbox, id: str) {
+    let _ = s.live_refit()
+    let order = s.live_order()
+    for at in 0..std.num.min(order.len(), s.live.side.len()) {
+        if s.live.chats[order[at]].id != id { continue }
+        let top = s.live.side.rows.top(at)
+        let bottom = top + s.live.side.rows.height(at)
+        if top < s.live.side.offset() { let _ = s.live.side.scroll_to(top) }
+        if bottom > s.live.side.offset() + s.live.side.view { let _ = s.live.side.scroll_to(bottom - s.live.side.view) }
+    }
+}
+
+priv fn Inbox.live_step(mut s: Inbox, by: i64) {
+    let order = s.live_order()
+    if order.is_empty() { return }
+    let at = if by > 0 { -1 } else { order.len().to_i64() }
+    for k in 0..order.len() { if s.live.chats[order[k]].id == s.live.selected { at = k.to_i64() } }
+    let next = std.num.clamp(at + by, 0, order.len().to_i64() - 1).to_u64()
+    let id = s.live.chats[order[next]].id.clone()
+    s.live_open(id)
+}
+
+priv fn Inbox.live_next_unread(mut s: Inbox) {
+    let n = s.live.chats.len()
+    let from: u64 = 0
+    for k in 0..n { if s.live.chats[k].id == s.live.selected { from = k + 1 } }
+    for k in 0..n {
+        let at = (from + k) % n
+        if s.live.chats[at].unread == 0 || s.live.chats[at].id == s.live.selected { continue }
+        let id = s.live.chats[at].id.clone()
+        if s.live.filter == InboxFilter.Groups && !s.live.chats[at].group || s.live.filter == InboxFilter.Drafts { s.live.filter = .All }
+        s.live_open(id)
+        return
+    }
+}
+
+priv fn Inbox.live_pick(mut s: Inbox, by: i64) {
+    let .Some(i) = s.live_at(s.live.selected) else { return }
+    let n = s.live.threads[i].rows.len()
+    if n == 0 { return }
+    let row = if s.live.threads[i].row_of(s.live.threads[i].picked) is .Some(r) { std.num.clamp(r.to_i64() + by, 0, n.to_i64() - 1).to_u64() } else { n - 1 }
+    s.live.threads[i].picked = s.live.threads[i].rows[row].id.clone()
+    s.live.threads[i].goal = ""
+    let top = s.live.threads[i].list.rows.top(row)
+    let bottom = top + s.live.threads[i].list.rows.height(row)
+    let (view, off) = (s.live.threads[i].list.view, s.live.threads[i].list.offset())
+    if top < off { let _ = s.live.threads[i].list.scroll_to(top - ui.engine.units(24.0)) }
+    else if bottom > off + view { let _ = s.live.threads[i].list.scroll_to(bottom - view + ui.engine.units(8.0)) }
+    s.live.threads[i].stick = s.live.threads[i].at_end()
+}
+
+// Unread
+
+priv fn LiveRead.left(mut r: LiveRead, c: DeviceChat, watched: bool) -> u64 {
+    let newer = c.ts > r.ts
+    if c.unread < r.counted { r.seen = if newer { 0 } else { r.seen.saturating_sub(r.counted - c.unread) } }
+    else if c.unread == r.counted && newer && !watched && c.preview_kind != "call" && (c.preview != r.preview || c.preview_kind != r.preview_kind) { r.seen = 0 }
+    r.counted = c.unread
+    r.ts = c.ts
+    r.preview = c.preview.clone()
+    r.preview_kind = c.preview_kind.clone()
+    c.unread - r.seen
+}
+
+priv fn Inbox.live_unread(mut s: Inbox, mut chats: Vec<DeviceChat>) {
+    if s.live.reads.len() == 0 { return }
+    let watched = if s.live_at(s.live.selected) is .Some(i) { s.live.threads[i].at_newest() } else { false }
+    for c in mut chats {
+        let .Some(r) = s.live.reads.remove(c.id) else { continue }
+        c.unread = r.left(c, watched && c.id == s.live.selected)
+        if r.seen > 0 { s.live.reads.insert(c.id.clone(), move r) }
+    }
+}
+
+priv fn Inbox.live_expect(mut s: Inbox, i: u64) {
+    let ts = if s.live_chat(s.live.threads[i].chat) is .Some(c) { c.ts } else { 0 }
+    s.live.threads[i].covers_ts = std.num.max(s.live.threads[i].covers_ts, ts)
+    s.live.threads[i].late_at_ms = 0
+}
+
+priv fn LiveThread.at_newest(t: LiveThread) -> bool {
+    t.loaded && !t.asking && !t.stale && !t.failed && !t.later && t.at_end()
+}
+
+priv fn LiveThread.awaits(mut t: LiveThread, ts: u64, ms: u64) -> bool {
+    if ts <= t.covers_ts { t.late_at_ms = 0; return false }
+    if t.late_at_ms == 0 { t.late_at_ms = ms + LIVE_LATE_MS }
+    if ms < t.late_at_ms { return true }
+    t.covers_ts = ts
+    t.late_at_ms = 0
+    false
+}
+
+priv fn Inbox.live_read(mut s: Inbox) -> bool {
+    let .Some(k) = s.live.chats.find_index({ c => c.id == s.live.selected }) else { return false }
+    if s.live.chats[k].unread == 0 { return false }
+    let .Some(i) = s.live_at(s.live.selected) else { return false }
+    let shown = s.active && s.prefs.read && s.live.leave == LiveLeave.No && s.live.threads[i].at_newest()
+    if !shown || s.live.threads[i].awaits(s.live.chats[k].ts, s.ms) { s.live.threads[i].was_unread = true; return false }
+    let before = if s.live.reads.remove(s.live.selected) is .Some(r) { r.seen } else { 0 }
+    let all = before + s.live.chats[k].unread
+    let read = if s.live.chats.get_view(k) is .Some(c) {
+        LiveRead { seen: all, counted: all, ts: c.ts, preview: c.preview.clone(), preview_kind: c.preview_kind.clone() }
+    } else { return false }
+    s.live.reads.insert(s.live.selected.clone(), move read)
+    s.live.chats[k].unread = 0
+    true
+}
+
+// Pages
+
+/// Whether another page can be asked for now. Only one is out at a time.
+pub fn Inbox.live_turns(s: Inbox, t: LiveThread) -> bool {
+    t.loaded && !t.asking && !t.stale && t.turning == LiveTurn.No && !s.live.down && !s.device.gone && s.device.leaving.is_empty()
+}
+
+priv fn Inbox.live_turn(mut s: Inbox, way: LiveTurn) {
+    let .Some(i) = s.live_at(s.live.selected) else { return }
+    let there = if way == LiveTurn.Older { s.live.threads[i].earlier } else { s.live.threads[i].later }
+    let ready = if s.live.threads.get_view(i) is .Some(t) { s.live_turns(t) } else { false }
+    if !there || !ready { return }
+    let op = match way { .No => return, .Older => "older", .Newer => "newer", .Latest => "latest" }
+    s.live.threads[i].turning = way
+    s.live.threads[i].missed = false
+    if s.live.threads[i].later { s.live_expect(i) }
+    let chat = s.live.threads[i].chat.clone()
+    s.live_request(DeviceRequest { op, chat: move chat })
+}
+
+/// Back to the newest message, which can be on another page.
+priv fn Inbox.live_newest(mut s: Inbox, i: u64) {
+    if s.live.threads[i].later { s.live_turn(.Latest) } else { s.live.threads[i].follow() }
+}
+
+/// The page that was asked for isn't coming. What is on screen stays.
+priv fn LiveThread.miss(mut t: LiveThread) {
+    if t.turning != LiveTurn.No { t.missed = true }
+    t.turning = .No
+}
+
+/// Whether most of `next` is on screen already, which makes it the same page with a few changes.
+priv fn LiveThread.holds(t: LiveThread, next: Vec<DeviceMessage>) -> bool {
+    let here: Set<str> = Set.new()
+    for m in t.rows { let _ = here.insert(m.id.clone()) }
+    let shared: u64 = 0
+    for m in next { if here.contains(m.id) { shared += 1 } }
+    shared * 2 > next.len()
+}
+
+/// Takes a page from the connector. Answers carry no number, so what is in one says which it is.
+priv fn LiveThread.take(mut t: LiveThread, move next: Vec<DeviceMessage>, earlier: bool, later: bool) {
+    if later && next.is_empty() {
+        // Nothing there can be shown. The connector goes on from that page, and this one stays readable.
+        t.miss()
+        t.earlier = earlier
+        t.later = true
+        t.adrift = true
+        return
+    }
+    let same = t.holds(next)
+    // The page on screen can come once more before the one that was asked for.
+    let waiting = same && !t.adrift && later == t.later && (match t.turning { .No => false, .Older => earlier, _ => later })
+    let ahead = t.turning == LiveTurn.Newer || t.turning != LiveTurn.Older && !t.rows.is_empty() && !next.is_empty() && next[0].ts > t.rows[0].ts
+    let way: LiveTurn = if later { if same { .No } else if ahead { .Newer } else { .Older } }
+        else if t.turning == LiveTurn.Newer { .Newer }
+        else if t.later && (t.asking || t.turning == LiveTurn.Latest || !same) { .Latest }
+        else { .No }
+    if !waiting { t.turning = .No }
+    t.adrift = false
+    t.earlier = earlier
+    if way == LiveTurn.No { t.merge(move next, later); return }
+    t.missed = false
+    t.turn_to(way, move next, later)
+}
+
+/// Older pages open at their end and newer ones at the first message that wasn't on screen before, so
+/// reading goes on from where it was.
+priv fn LiveThread.turn_to(mut t: LiveThread, way: LiveTurn, move next: Vec<DeviceMessage>, later: bool) {
+    let known = t.heights()
+    let first: u64 = 0
+    for k in 0..next.len() { if known.contains(next[k].id) { first = k + 1 } }
+    let goal = if way == LiveTurn.Newer && first < next.len() { next[first].id.clone() } else { "" }
+    t.later = later
+    t.rows = move next
+    t.reconcile()
+    t.relist(known)
+    // None of these are new messages, and what was chosen is on the page that left.
+    t.below = 0
+    t.picked = ""
+    t.stick = goal.is_empty()
+    t.goal = move goal
+    t.mark_fresh()
+    t.settle()
+}
+
+// Search
+
+priv fn Inbox.live_begin_find(mut s: Inbox) {
+    if !s.live.finding {
+        s.live.finding = true
+        s.live.filter = .All
+        s.live.field.set("")
+        s.live_found()
+    }
+    s.live.field.select_all()
+    s.acts.push(.FocusFind)
+}
+
+priv fn Inbox.live_end_find(mut s: Inbox) {
+    s.live.finding = false
+    s.live.field.set("")
+    s.live.cursor = ""
+    let _ = s.live_refit()
+}
+
+/// The first result is the one Return opens.
+priv fn Inbox.live_found(mut s: Inbox) {
+    let order = s.live_order()
+    s.live.cursor = if order.is_empty() { "" } else { s.live.chats[order[0]].id.clone() }
+    let _ = s.live_refit()
+    let _ = s.live.side.scroll_to(0)
+}
+
+priv fn Inbox.live_find_step(mut s: Inbox, by: i64) {
+    let order = s.live_order()
+    if order.is_empty() { return }
+    let at: i64 = 0
+    for k in 0..order.len() { if s.live.chats[order[k]].id == s.live.cursor { at = k.to_i64() + by } }
+    let id = s.live.chats[order[std.num.clamp(at, 0, order.len().to_i64() - 1).to_u64()]].id.clone()
+    s.live_reveal(id)
+    s.live.cursor = move id
+}
+
+// Commands
+
+/// What a message goes out with, apart from its words: the chat, the message it answers and a send in the way.
+priv fn Inbox.live_terms(s: Inbox) -> (str, str, Option<LiveStep>) {
+    let chat = s.live.selected.clone()
+    if s.live_at(chat) is .Some(i) { return (move chat, s.live.threads[i].reply.id.clone(), s.live.threads[i].pending()) }
+    (move chat, "", .None)
+}
+
+/// A click on Send that the window has yet to read the words for was made on other terms once these change,
+/// so it sends nothing.
+pub fn Inbox.live_action(mut s: Inbox, msg: Msg) {
+    let before = s.live_terms()
+    s.live_carry_out(msg)
+    if s.live_terms() == before { return }
+    s.live.moved = true
+    s.acts.retain { a => !(a is .LiveSend { .. }) }
+}
+
+priv fn Inbox.live_carry_out(mut s: Inbox, msg: Msg) {
+    // The question covers the window, so nothing behind it answers.
+    if s.live.leave != LiveLeave.No {
+        if !s.device.leaving.is_empty() { return }
+        let name = if msg is .Menu { name, .. } { name.clone() } else if msg is .Escape { "liveStay" } else { "" }
+        if name == "liveStay" { s.live.leave = .No; s.acts.push(if s.live.finding { .FocusFind } else { .FocusComposer }) }
+        if name == "liveGo" {
+            if s.live.leave == LiveLeave.Quit { s.live.quitting = true; return }
+            s.live.leaving = true
+            s.live_ask_device(if s.live.leave == LiveLeave.Logout { "deviceLogout" } else { "deviceDisconnect" })
+        }
+        return
+    }
+    if s.live.menu && !(msg is .Menu { .. }) {
+        if msg is .Escape { s.live.menu = false }
+        return
+    }
+    match msg {
+        .Menu { name, .. } => s.live_command(name)
+        .Send => s.live_send()
+        .Filter(filter) => {
+            s.live.filter = filter
+            let _ = s.live_refit()
+            let _ = s.live.side.scroll_to(0)
+        }
+        .StepChat(by) => s.live_step(by)
+        .PickChat(at) => {
+            let order = s.live_order()
+            if at < order.len() { let id = s.live.chats[order[at]].id.clone(); s.live_open(id) }
+        }
+        .NextUnread => s.live_next_unread()
+        .Wheel(dy) => if s.live_at(s.live.selected) is .Some(i) { s.live.threads[i].scroll(dy) }
+        .ListWheel(dy) => { let _ = s.live.side.scroll_by(dy) }
+        .Page(by) => if s.live_at(s.live.selected) is .Some(i) {
+            let view = ui.engine.points(s.live.threads[i].list.view)
+            s.live.threads[i].scroll(by.to_f32() * (view - 60.0))
+        }
+        .ToLatest => if s.live_at(s.live.selected) is .Some(i) { s.live.threads[i].picked = ""; s.live_newest(i) }
+        .PickMessage(by) => s.live_pick(by)
+        .FindAnywhere | .FindHere => s.live_begin_find()
+        .FindEdit(change) => {
+            let before = s.live.field.value.clone()
+            let _ = s.live.field.apply_change(change)
+            if s.live.field.value != before { s.live_found() }
+        }
+        .FindStep(by) => s.live_find_step(by)
+        .FindOpen => { let id = s.live.cursor.clone(); s.live_open(id) }
+        .Escape => s.live_escape()
+        .Compose => s.acts.push(.FocusComposer)
+        _ => {}
+    }
+}
+
+/// `name` when it is `kind:id`. The id is whatever the connector sent, colons and all.
+priv fn id_after(name: str, kind: str) -> Option<str> {
+    if name.starts_with(kind) { .Some(name[kind.len()..name.len()].clone()) } else { .None }
+}
+
+priv fn Inbox.live_command(mut s: Inbox, name: str) {
+    s.live.menu = name == "list" && !s.live.menu
+    if id_after(name, "liveOpen:") is .Some(id) { s.live_open(id); return }
+    if id_after(name, "liveReply:") is .Some(id) { s.live_answer(id); return }
+    if id_after(name, "liveWent:") is .Some(id) { s.live_settle_send(id, true); return }
+    if id_after(name, "liveDidnt:") is .Some(id) { s.live_settle_send(id, false); return }
+    if id_after(name, "liveNoted:") is .Some(id) { s.live_noted(id); return }
+    if id_after(name, "livePick:") is .Some(id) {
+        let .Some(i) = s.live_at(s.live.selected) else { return }
+        if s.live.threads[i].row_of(id) is .None { return }
+        s.live.threads[i].picked = if s.live.threads[i].picked == id { "" } else { move id }
+        s.acts.push(.FocusComposer)
+        return
+    }
+    match name {
+        "liveRefresh" => s.live_refresh()
+        "liveAgain" => if s.live_at(s.live.selected) is .Some(i) { s.live_ask(i) }
+        "liveOlder" => s.live_turn(.Older)
+        "liveNewer" => s.live_turn(.Newer)
+        "liveLatest" => s.live_turn(.Latest)
+        "liveReconnect" => s.live_ask_device("deviceReconnect")
+        "liveTheme" => s.live_ask_device(if s.look.dark { "themeLight" } else { "themeDark" })
+        "liveLanguage" => s.live_ask_device(if s.pt { "languageEn" } else { "languagePt" })
+        "liveDisconnect" => { s.live.leave = .Disconnect; s.live.stuck = .No }
+        // Another app's session is not WhatsBlood's to end.
+        "liveLogout" => if s.device.managed && !s.device.gone { s.live.leave = .Logout; s.live.stuck = .No }
+        "liveNoReply" => if s.live_at(s.live.selected) is .Some(i) { s.live.threads[i].reply = LiveReply {}; s.acts.push(.FocusComposer) }
+        "liveHush" => s.live.stuck = .No
+        _ => {}
+    }
+}
+
+/// What belongs to the connection or the whole app, not to this inbox.
+priv fn Inbox.live_ask_device(mut s: Inbox, name: str) { s.live_message(.Menu { name: name.clone(), chat: 0, id: 0 }) }
+
+/// Leaves the innermost thing: search, a chosen message, a reply, then history.
+priv fn Inbox.live_escape(mut s: Inbox) {
+    s.acts.push(.FocusComposer)
+    if s.live.finding { s.live_end_find(); let id = s.live.selected.clone(); s.live_reveal(id); return }
+    let .Some(i) = s.live_at(s.live.selected) else { return }
+    if !s.live.threads[i].picked.is_empty() { s.live.threads[i].picked = ""; return }
+    if !s.live.threads[i].reply.id.is_empty() { s.live.threads[i].reply = LiveReply {}; return }
+    if s.live.threads[i].later || !s.live.threads[i].stick { s.live_newest(i) }
+}
+
+// Events
+
+pub fn Inbox.live_event(mut s: Inbox, move e: DeviceEvent) {
+    match e.event {
+        // The answer to a refresh may have been lost with the connection.
+        "online" => { s.live.met = true; s.live.refreshing = false; s.live_back() }
+        // Saved chats can still be read, and a message that is out still gets its answer.
+        "offline" => { s.live.refreshing = false; s.live_back() }
+        "chats" => if move s.live.gather(move e) is .Some(chats) { s.live_chats(move chats); s.live_back() }
+        "messages" => s.live_messages(e.chat, std.mem.take(mut e.messages), e.earlier, e.later)
+        "sent" => s.live_sent(e.chat, e.seq, e.id, e.unsaved)
+        "error" => s.live_error(e.code, e.chat, e.seq)
+        _ => {}
+    }
+}
+
+/// A chat to hold still while the list changes, and where its row is in the view.
+priv struct Hold { id: str, y: i64 }
+
+/// The first chat on screen that nothing new happened to. At the top there is nothing to hold.
+priv fn Inbox.live_hold(s: Inbox, next: Vec<DeviceChat>) -> Option<Hold> {
+    if s.live.side.offset() <= 0 { return .None }
+    let times: Map<str, u64> = Map.new()
+    for n in next { times.insert(n.id.clone(), n.ts) }
+    let order = s.live_order()
+    for k in s.live.side.anchor.row..std.num.min(order.len(), s.live.side.len()) {
+        let .Some(c) = s.live.chats.get_view(order[k]) else { continue }
+        if times.get_cloned(c.id) == .Some(c.ts) { return .Some(Hold { id: c.id.clone(), y: s.live.side.rows.top(k) - s.live.side.offset() }) }
+    }
+    .None
+}
+
+priv fn Inbox.live_chats(mut s: Inbox, move next: Vec<DeviceChat>) {
+    let hold = s.live_hold(next)
+    s.live_unread(mut next)
+    s.live.marks = live_marks_of(next)
+    s.live.chats = move next
+    s.live.ready = true
+    s.live.refreshing = false
+    let _ = s.live_refit()
+    if hold is .Some(h) {
+        let order = s.live_order()
+        for k in 0..order.len() { if s.live.chats[order[k]].id == h.id { let _ = s.live.side.scroll_to(s.live.side.rows.top(k) - h.y) } }
+    }
+    let .Some(i) = s.live_at(s.live.selected) else { return }
+    let title = if s.live_chat(s.live.selected) is .Some(c) { s.live_name(c) } else { return }
+    s.live.threads[i].title = move title
+}
+
+priv fn Inbox.live_messages(mut s: Inbox, chat: str, move next: Vec<DeviceMessage>, earlier: bool, later: bool) {
+    // Only a chat the person opened has somewhere to put them.
+    let .Some(i) = s.live_at(chat) else { return }
+    // Opening a chat brings its newest messages, so history is the answer to something asked before.
+    if later && (chat != s.live.selected || s.live.threads[i].asking) { return }
+    if next.get_view(next.len().saturating_sub(1)) is .Some(m) { s.live.threads[i].covers_ts = std.num.max(s.live.threads[i].covers_ts, m.ts) }
+    s.live.threads[i].take(move next, earlier, later)
+    s.live.threads[i].asking = false
+    s.live.threads[i].failed = false
+    s.live.threads[i].loaded = true
+}
+
+/// A first guess, replaced by the real height as soon as the row is laid out.
+priv fn live_guess(m: DeviceMessage) -> i64 {
+    ui.engine.units(28.0 + 16.0 * (m.body.len() / 62).to_f32() + (if m.quote.is_empty() { 0.0 } else { 40.0 }))
+}
+
+/// Takes the connector's list, which replaces the last one: the same page, oldest first. What is at
+/// the top of the view does not move.
+priv fn LiveThread.merge(mut t: LiveThread, move next: Vec<DeviceMessage>, later: bool) {
+    let known = t.heights()
+    // Only the newest page can bring new messages.
+    let counts = !t.later && !later && !t.stick && !known.is_empty()
+    t.later = later
+    // Everything was on screen, so from here on the end is what counts.
+    if t.loaded && t.stick { t.goal = "" }
+    let here: Set<str> = Set.new()
+    for m in next {
+        let _ = here.insert(m.id.clone())
+        if counts && !m.mine && !known.contains(m.id) { t.below += 1 }
+    }
+    // The first row on screen that is still there.
+    let hold: Option<Hold> = .None
+    for i in t.list.anchor.row..t.rows.len() {
+        if here.contains(t.rows[i].id) { hold = .Some(Hold { id: t.rows[i].id.clone(), y: t.list.rows.top(i) - t.list.offset() }); break }
+    }
+    t.rows = move next
+    t.reconcile()
+    t.relist(known)
+    if hold is .Some(h) && t.row_of(h.id) is .Some(row) { let _ = t.list.scroll_to(t.list.rows.top(row) - h.y) }
+    if t.row_of(t.picked) is .None { t.picked = "" }
+    t.mark_fresh()
+    t.settle()
+}
+
+priv fn LiveThread.heights(t: LiveThread) -> Map<str, i64> {
+    let known: Map<str, i64> = Map.new()
+    for i in 0..std.num.min(t.rows.len(), t.list.len()) { known.insert(t.rows[i].id.clone(), t.list.rows.height(i)) }
+    known
+}
+
+priv fn LiveThread.relist(mut t: LiveThread, known: Map<str, i64>) {
+    let heights: Vec<i64> = []
+    for m in t.rows { heights.push(if known.get_cloned(m.id) is .Some(h) { h } else { live_guess(m) }) }
+    t.list = list_of(heights, t.list.view)
+}
+
+/// Settles what was sent against what the conversation now shows. An accepted message goes by its
+/// id. One nobody could confirm is settled by a new message from you with the same words.
+priv fn LiveThread.reconcile(mut t: LiveThread) {
+    let k = t.sends.len()
+    while k > 0 {
+        k -= 1
+        if !t.shows(t.sends[k]) { continue }
+        if t.sends[k].step == LiveStep.Unsure { t.spend(k) }
+        let _ = t.sends.try_remove(k)
+    }
+    // It was sent after everything in history.
+    if t.later { return }
+    for k in 0..t.sends.len() { if t.sends[k].step == LiveStep.Accepted {
+        if t.sends[k].copy == LiveCopy.Unknown { t.sends[k].copy = .Missing }
+        let row = t.sends[k].as_row()
+        t.rows.push(move row)
+    } }
+}
+
+priv fn LiveThread.shows(t: LiveThread, x: LiveSend) -> bool {
+    if x.step == LiveStep.Sending { return false }
+    // One from before the newest page has its place in history.
+    if !x.id.is_empty() { return t.row_of(x.id) is .Some(_) || t.earlier && !t.later && !t.rows.is_empty() && t.rows[0].ts > x.at }
+    if x.blind || t.later { return false }
+    for m in t.rows { if m.mine && m.ts + 60 >= x.at && m.body.trim() == x.body && !x.twins.contains(m.id) { return true } }
+    false
+}
+
+priv fn LiveSend.as_row(x: LiveSend) -> DeviceMessage {
+    DeviceMessage { id: x.id.clone(), body: x.body.clone(), ts: x.at, mine: true, kind: "text", quote: x.quote.clone() }
+}
+
+/// Marks where the unread messages start, once.
+priv fn LiveThread.mark_fresh(mut t: LiveThread) {
+    if t.later || t.fresh == 0 || !t.divider.is_empty() { return }
+    let left = t.fresh
+    let row = t.rows.len()
+    while row > 0 && left > 0 {
+        row -= 1
+        if !t.rows[row].mine { left -= 1 }
+    }
+    if row >= t.rows.len() { return }
+    t.divider = t.rows[row].id.clone()
+    t.goal = t.divider.clone()
+    t.stick = false
+}
+
+/// The send with this number. The chat has to be the one it was written for.
+priv fn Inbox.live_send_at(s: Inbox, chat: str, seq: u64) -> Option<(u64, u64)> {
+    let .Some(i) = s.live_at(chat) else { return .None }
+    for k in 0..s.live.threads[i].sends.len() {
+        let x = s.live.threads[i].sends.get_view(k)
+        if x is .Some(found) && found.seq == seq && found.step != LiveStep.Accepted { return .Some((i, k)) }
+    }
+    .None
+}
+
+/// WhatsApp took a message, maybe after its answer was given up on.
+priv fn Inbox.live_sent(mut s: Inbox, chat: str, seq: u64, id: str, unsaved: bool) {
+    let .Some((i, k)) = s.live_send_at(chat, seq) else { return }
+    // Written in history and answered right away, so it is what the person wants to see next.
+    let show = s.live.threads[i].sends[k].blind && s.live.threads[i].sends[k].step == LiveStep.Sending && chat == s.live.selected
+    s.live.threads[i].spend(k)
+    s.live.threads[i].sends[k].step = .Accepted
+    s.live.threads[i].sends[k].id = id.clone()
+    s.live.threads[i].sends[k].copy = if unsaved { .Unknown } else { .Kept }
+    s.live.threads[i].sends[k].at = std.num.max(s.now, 0).to_u64()
+    s.live.threads[i].refused = ""
+    if s.live.threads[i].row_of(id) is .Some(_) { let _ = s.live.threads[i].sends.try_remove(k); return }
+    if s.live.threads[i].later { if show { s.live_turn(.Latest) }; return }
+    let row = s.live.threads[i].sends[k].as_row()
+    s.live.threads[i].merge_own(move row)
+}
+
+priv fn LiveThread.merge_own(mut t: LiveThread, move row: DeviceMessage) {
+    let (known, anchor) = (t.heights(), t.list.anchor)
+    t.rows.push(move row)
+    t.relist(known)
+    t.list.anchor = anchor
+    t.settle()
+}
+
+/// With a number, the outcome of that send. With a chat, about opening it. With neither, the
+/// connection ended, apart from the two codes that say it goes on.
+priv fn Inbox.live_error(mut s: Inbox, code: str, chat: str, seq: u64) {
+    if seq > 0 {
+        let .Some((i, k)) = s.live_send_at(chat, seq) else { return }
+        // Only these say for certain that it did not go out. `failed` can be a code this app has no name for.
+        if code == "send_failed" || code == "offline" || code == "busy" || code == "invalid" {
+            let _ = s.live.threads[i].sends.try_remove(k)
+            s.live.threads[i].refused = code.clone()
+        } else { s.live.threads[i].sends[k].step = .Unsure }
+        return
+    }
+    if s.live_at(chat) is .Some(i) {
+        s.live.threads[i].miss()
+        if code == "history" { return }
+        s.live.threads[i].asking = false
+        s.live.threads[i].failed = true
+        return
+    }
+    if !chat.is_empty() || code == "busy" || code == "history" { return }
+    if s.live.leaving { s.live.stuck = s.live.leave }
+    s.live.leaving = false
+    // Quitting is still the person's to answer. The other two were about this connection.
+    if s.live.leave != LiveLeave.Quit { s.live.leave = .No }
+    s.live.refreshing = false
+    // Leaving did not work, and nothing else changed.
+    if code == "logout_failed" || s.device.online { return }
+    s.live.down = true
+    for i in 0..s.live.threads.len() {
+        // The next connection starts at the newest messages.
+        if s.live.threads[i].asking || s.live.threads[i].later || s.live.threads[i].turning != LiveTurn.No { s.live.threads[i].stale = true }
+        s.live.threads[i].asking = false
+        s.live.threads[i].turning = .No
+        // Nobody is left to say what happened to a message that is out.
+        if code == "unavailable" { s.live.threads[i].doubt() }
+    }
+}
+
+/// Every message that is out may or may not have arrived. None is sent again.
+priv fn LiveThread.doubt(mut t: LiveThread) {
+    for x in mut t.sends { if x.step == LiveStep.Sending { x.step = .Unsure } }
+}
+
+// Layout
+
+/// Keeps the list's rows in step with the chats it shows. True when their number changed.
+priv fn Inbox.live_refit(mut s: Inbox) -> bool {
+    let n = s.live_order().len()
+    if s.live.side.len() == n { return false }
+    let keep = s.live.side.offset()
+    s.live.side = list_of(Vec.filled(n, ui.engine.units(s.look.row_h())), s.live.side.view)
+    let _ = s.live.side.scroll_to(keep)
+    true
+}
+
+/// Gives both lists their real viewport and row heights. True when anything moved, so the frame has
+/// to be laid out again.
+pub fn Inbox.fit_live(mut s: Inbox, w: ui.Scene<Msg>) -> bool {
+    let moved = s.live_refit()
+    if fit_list(w, mut s.live.side, live_chats_id()) { moved = true }
+    if s.live_at(s.live.selected) is .Some(i) {
+        if fit_list(w, mut s.live.threads[i].list, live_log_id()) { s.live.threads[i].settle(); moved = true }
+    }
+    if !moved && w.rect_of(live_log_id()) is .Some(_) { moved = s.live_read() }
+    moved
+}

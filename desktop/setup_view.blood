@@ -1,4 +1,5 @@
-/// First launch fills the window until someone opens the sample inbox.
+/// First launch fills the window, and so does linking an account. Nothing here contacts WhatsApp
+/// until someone presses one of the linking buttons.
 namespace desktop
 
 priv fn setup_button(mut v:ui.View<Msg>, l:Light, key:str, label:str, primary:bool) {
@@ -14,13 +15,25 @@ priv fn setup_control(mut v:ui.View<Msg>, l:Light, key:str, does:Msg, label:str,
     } else {
         ui.Style { bg:wash(l.ink,0.0), hover_bg:wash(l.ink,0.07), pressed_bg:wash(l.ink,0.14), color:paint(l.ink), ..base }
     })
-    v.row(key,ui.Box { w:if primary { .Fixed { pt:248.0 } } else { .Hug }, h:.Fixed { pt:if primary { 48.0 } else { 36.0 } },
+    v.row(key,ui.Box { w:.Hug, min_w:if primary { 248.0 } else { 0.0 }, h:.Fixed { pt:if primary { 48.0 } else { 36.0 } },
         align:.Center, justify:.Center, style:st }) { mut v =>
         say(mut v,"label",label,if primary { typed(16.0,22.0,ui.FACE_SEMIBOLD) } else { typed(14.0,20.0,ui.FACE_MEDIUM) },
             if primary { l.on_solid } else { l.ink })
     }
     v.on_click(does.clone())
     v.on_key(.Enter,ui.Mods {},does.clone())
+}
+
+/// Cancel has a fill of its own, so it is easy to find while there is nothing else to press.
+priv fn Inbox.setup_cancel(s:Inbox, mut v:ui.View<Msg>, l:Light) {
+    let label = s.tr("Cancelar","Cancel")
+    let st = v.style(ui.Style { corners:.Capsule, pad:ui.Insets.xy(16.0,0.0), bg:wash(l.ink,0.08), hover_bg:wash(l.ink,0.13), pressed_bg:wash(l.ink,0.2), color:paint(l.ink) })
+    v.row("setupBack",ui.Box { w:.Hug, h:.Fixed { pt:36.0 }, align:.Center, justify:.Center, style:st }) { mut v =>
+        say(mut v,"label",label,typed(14.0,20.0,ui.FACE_MEDIUM),l.ink)
+    }
+    v.on_click(action("setupBack"))
+    v.on_key(.Enter,ui.Mods {},action("setupBack"))
+    v.describe_click_label(label)
 }
 
 priv fn setup_title(mut v:ui.View<Msg>, l:Light, text:str, size:f32) {
@@ -63,6 +76,7 @@ priv fn Inbox.scenes(s:Inbox, mut v:ui.View<Msg>, l:Light) {
                 v.row("middle",ui.Box { w:.Fill, h:.Fill, align:.Center, justify:.Center }) { mut v =>
                     v.rect("dot",ui.Box { w:.Fixed { pt:26.0 }, h:.Fixed { pt:26.0 }, style:swatch })
                 }
+                v.decorative()
             }
         }
     }
@@ -98,19 +112,22 @@ priv fn Inbox.emergence(s:Inbox, mut v:ui.View<Msg>, l:Light, size:f32) {
 
 /// Opened again from the inbox, the same button is the way back to it.
 priv fn Inbox.to_chats(s:Inbox) -> str {
-    if s.setup.sample_started { s.tr("Voltar às conversas","Back to chats") } else { s.tr("Explorar exemplos","Explore sample chats") }
+    if s.setup.sample_started { s.tr("Voltar às conversas","Back to chats") } else { s.tr("Explorar conversas de exemplo","Explore sample chats") }
 }
 
 priv fn Inbox.welcome(s:Inbox, mut v:ui.View<Msg>, l:Light, small:bool) {
-    v.key(.Enter,ui.Mods {},action("tour"))
+    v.key(.Enter,ui.Mods {},action("pair"))
     s.emergence(mut v,l,if small { 104.0 } else { 160.0 })
-    setup_title(mut v,l,"WhatsBlood",if small { 40.0 } else { 52.0 })
+    setup_title(mut v,l,s.setup_heading(),if small { 40.0 } else { 52.0 })
     gap_h(mut v,"afterTitle",8.0)
-    setup_line(mut v,l,"sub",s.tr("Teste offline com conversas de exemplo.","Try it offline with sample chats."))
+    setup_line(mut v,l,"sub",s.tr("Suas conversas do WhatsApp neste Mac.","Your WhatsApp chats on this Mac."))
     gap_h(mut v,"choices",if small { 16.0 } else { 32.0 })
-    setup_button(mut v,l,"tour",s.tr("Fazer um tour","Take a tour"),true)
-    gap_h(mut v,"afterTour",4.0)
-    setup_button(mut v,l,"samples",s.to_chats(),false)
+    setup_button(mut v,l,"pair",s.tr("Conectar o WhatsApp","Connect WhatsApp"),true)
+    gap_h(mut v,"afterPair",4.0)
+    v.row("others",ui.Box { w:.Hug, gap:8.0, align:.Center }) { mut v =>
+        setup_button(mut v,l,"tour",s.tr("Fazer um tour","Take a tour"),false)
+        setup_button(mut v,l,"samples",s.to_chats(),false)
+    }
 }
 
 /// One thing to try in the sample inbox. The names and words come from fixtures/chats.py.
@@ -118,7 +135,8 @@ priv struct Tip { key:str, icon:str, title:str, detail:str }
 
 priv fn tour_row(mut v:ui.View<Msg>, l:Light, tip:Tip) {
     v.row(tip.key,ui.Box { w:.Fill, gap:16.0, align:.Center }) { mut v =>
-        v.system_symbol("icon",tip.icon,32.0,24.0,1,ui.IconTint.Color { color:ui.Color.from_rgb(l.solid,1.0) })
+        v.system_symbol("icon",tip.icon,32.0,24.0,1,.Color { color:ui.Color.from_rgb(l.solid,1.0) })
+        v.decorative()
         v.col("words",ui.Box { w:.Fill }) { mut v =>
             say(mut v,"title",tip.title,typed(16.0,24.0,ui.FACE_SEMIBOLD),l.ink)
             say(mut v,"detail",tip.detail,typed(14.0,20.0,ui.FACE_REGULAR),l.soft)
@@ -129,7 +147,7 @@ priv fn tour_row(mut v:ui.View<Msg>, l:Light, tip:Tip) {
 /// No Return for the whole page here. A Return still held down from the welcome would skip the
 /// tour before anyone read it. A focused button takes it.
 priv fn Inbox.tour(s:Inbox, mut v:ui.View<Msg>, l:Light, small:bool) {
-    setup_title(mut v,l,s.tr("Conheça os exemplos","Meet the sample chats"),if small { 30.0 } else { 40.0 })
+    setup_title(mut v,l,s.setup_heading(),if small { 30.0 } else { 40.0 })
     gap_h(mut v,"afterTitle",8.0)
     setup_line(mut v,l,"sub",s.tr("O exemplo inicial traz 64 conversas.","The sample starts with 64 chats."))
     gap_h(mut v,"beforeRows",if small { 16.0 } else { 32.0 })
@@ -145,8 +163,248 @@ priv fn Inbox.tour(s:Inbox, mut v:ui.View<Msg>, l:Light, small:bool) {
     setup_button(mut v,l,"samples",s.to_chats(),true)
 }
 
+/// Text that wraps inside `w`. Wrapped lines start at the left, so centered pages use `setup_line`.
+priv fn setup_words(mut v:ui.View<Msg>, key:str, text:str, w:f32, pt:f32, rgb:u32) {
+    let st = v.style(ui.Style { font:loose(pt,ui.FACE_REGULAR), color:paint(rgb) })
+    v.text_box(key,text,.Fixed { pt:w },.Hug,st)
+}
+
+priv const WARNING_W: f32 = 480.0
+
+/// What linking costs, said before any button that links.
+priv fn notice_row(mut v:ui.View<Msg>, l:Light, key:str, symbol:str, words:(str,str)) {
+    let (title,text) = words
+    v.row(key,ui.Box { w:.Fill, gap:12.0 }) { mut v =>
+        v.system_symbol("symbol",symbol,20.0,16.0,1,.Color { color:ui.Color.from_rgb(l.solid,1.0) })
+        v.decorative()
+        v.col("words",ui.Box { w:.Fill, gap:4.0 }) { mut v =>
+            say(mut v,"title",title,typed(14.0,20.0,ui.FACE_SEMIBOLD),l.ink)
+            setup_words(mut v,"text",text,WARNING_W-64.0,14.0,l.soft)
+        }
+    }
+}
+
+priv fn Inbox.notice_card(s:Inbox, mut v:ui.View<Msg>, l:Light) {
+    let card = v.style(ui.Style { bg:wash(l.ink,0.06), radius:16.0, pad:ui.Insets.all(16.0) })
+    v.col("notice",ui.Box { w:.Fixed { pt:WARNING_W }, gap:12.0, style:card }) { mut v =>
+        notice_row(mut v,l,"risk","exclamationmark.triangle",(s.tr("O WhatsApp pode bloquear sua conta","WhatsApp could ban your account"),
+            s.tr("O WhatsBlood não é oficial. Conectar por ele viola os termos do WhatsApp e pode levar à restrição ou ao banimento da conta.",
+                "WhatsBlood is unofficial. Linking with it violates WhatsApp’s terms, and your account could be restricted or banned.")))
+        notice_row(mut v,l,"store","internaldrive",(s.tr("Conversas e chaves do dispositivo ficam neste Mac","Your chats and device keys stay on this Mac"),
+            s.tr("Elas ficam separadas dos exemplos, em uma pasta privada sem criptografia. Mensagens temporárias podem continuar nela, e suas respostas podem nunca desaparecer.",
+                "They stay apart from the samples, in a private folder that isn’t encrypted. Disappearing messages can be kept there, and replies you send may never disappear.")))
+    }
+}
+
+priv fn Inbox.phone_choice(s:Inbox, mut v:ui.View<Msg>, l:Light) {
+    let rail = v.style(ui.Style { bg:wash(l.ink,0.08), corners:.Capsule })
+    v.row("device",ui.Box { w:.Hug, pad:ui.Insets.all(4.0), style:rail }) { mut v =>
+        for key in ["iphone","android"] {
+            let on = (key == "android") == s.setup.android
+            let face = if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+            // In dark the page's own color looks like a hole in the rail, not the choice on top of it.
+            let chosen = if s.look.dark { wash(l.ink,0.22) } else { paint(l.air) }
+            let style = v.style(ui.Style { bg:if on { chosen } else { wash(l.ink,0.0) },
+                hover_bg:if on { chosen } else { wash(l.ink,0.06) }, pressed_bg:if on { chosen } else { wash(l.ink,0.12) },
+                color:paint(l.ink), corners:.Capsule, font:typed(14.0,20.0,face), text_align:.Some(.Center) })
+            let text = if key == "iphone" { "iPhone" } else { "Android" }
+            v.button_box(key,text,.Fixed { pt:112.0 },.Fixed { pt:32.0 },style,action(key))
+            v.on_key(.Enter,ui.Mods {},action(key))
+            // As with the scenes, a switch keeps the name and state that a radio button loses on the Mac.
+            v.describe_switch(on)
+        }
+    }
+}
+
+/// No Return for the whole page here or on the failure page. A Return still held down from the
+/// welcome would contact WhatsApp before anyone chose to. A focused button takes it.
+priv fn Inbox.phone(s:Inbox, mut v:ui.View<Msg>, l:Light, small:bool) {
+    let last = s.device.last
+    setup_title(mut v,l,s.setup_heading(),if small { 30.0 } else { 40.0 })
+    gap_h(mut v,"beforeNotice",if small { 8.0 } else { 16.0 })
+    s.notice_card(mut v,l)
+    gap_h(mut v,"beforeDevice",if small { 16.0 } else { 24.0 })
+    s.phone_choice(mut v,l)
+    gap_h(mut v,"next",if small { 16.0 } else { 24.0 })
+    // One filled button. Someone who linked before most likely wants that account back.
+    if last { setup_button(mut v,l,"linkResume",s.tr("Reabrir a última conta","Reopen last account"),true) }
+    else { setup_button(mut v,l,"linkNew",s.tr("Conectar com código QR","Link with a QR code"),true) }
+    gap_h(mut v,"afterFirst",4.0)
+    v.row("others",ui.Box { w:.Hug, gap:8.0, align:.Center }) { mut v =>
+        if last { setup_button(mut v,l,"linkNew",s.tr("Conectar com código QR","Link with a QR code"),false) }
+        setup_button(mut v,l,"linkExisting",s.tr("Escolher pasta do wacli","Choose a wacli folder"),false)
+    }
+}
+
+/// The page's title, as it is shown and as VoiceOver announces it.
+pub fn Inbox.setup_heading(s:Inbox) -> str {
+    match s.setup.page {
+        .Welcome => "WhatsBlood"
+        .Tour => s.tr("Conheça os exemplos","Meet the sample chats")
+        .Phone => s.tr("Conecte este Mac","Link this Mac")
+        .QR => s.tr("Escaneie com o celular","Scan with your phone")
+        .Failed => s.setup_problem().title
+        .Loading => match s.device.op {
+            "pair" => s.tr("Preparando o código…","Preparing your code…")
+            "existing" => s.tr("Abrindo a pasta…","Opening the folder…")
+            "resume" => s.tr("Reabrindo sua conta…","Reopening your account…")
+            _ => s.tr("Conectando…","Connecting…")
+        }
+        _ => ""
+    }
+}
+
+/// What the wait is about.
+pub fn Inbox.loading_line(s:Inbox) -> str {
+    if s.device.code == "busy" { return s.tr("Outro programa está usando esta sessão. Feche-o para continuar.","Another program is using this session. Close it to continue.") }
+    match s.device.op {
+        "pair" => s.tr("Deixe o celular por perto.","Keep your phone nearby.")
+        "existing" => s.tr("O WhatsBlood vai usar a sessão que está nela.","WhatsBlood will use the session inside it.")
+        "resume" => s.tr("Conferindo se este Mac ainda está conectado.","Checking that this Mac is still linked.")
+        _ => ""
+    }
+}
+
+/// The page still works, but the settings file could not be written.
+pub fn Inbox.unsaved_words(s:Inbox) -> str { s.tr("Configuração não salva","Settings couldn’t be saved") }
+
+priv fn Inbox.loading(s:Inbox, mut v:ui.View<Msg>, l:Light) {
+    let a = if s.setup.reduced { 0.0 } else { (s.ms%1200).to_f32()/1200.0*6.283185 }
+    v.canvas_static("loading",ui.Size { w:56.0,h:56.0 }) { mut c =>
+        c.arc(ui.canvas.Pt.new(28.0,28.0),21.0,a,a+4.6,ui.canvas.StrokeStyle { width:3.0,ink:ui.Color.from_rgb(l.solid,1.0) })
+    }
+    v.decorative()
+    gap_h(mut v,"statusGap",16.0)
+    let line = s.loading_line()
+    setup_title(mut v,l,s.setup_heading(),28.0)
+    v.describe_live_polite()
+    if !line.is_empty() { gap_h(mut v,"lineGap",8.0); setup_line(mut v,l,"line",line) }
+    gap_h(mut v,"space",24.0)
+    s.setup_cancel(mut v,l)
+}
+
+priv const STEPS_W: f32 = 360.0
+
+/// What the code holds never reaches text or a label. Until its picture is ready the tile says so.
+priv fn Inbox.qr_tile(s:Inbox, mut v:ui.View<Msg>) {
+    // White in both appearances. A dark tile around the code keeps some phones from reading it.
+    let tile = v.style(ui.Style { bg:paint(0xFFFFFF), radius:24.0, shadow_dy:8.0, shadow_blur:24.0, shadow_alpha:0.14 })
+    v.col("tile",ui.Box { w:.Fixed { pt:QR_PT+32.0 }, h:.Fixed { pt:QR_PT+32.0 }, align:.Center, justify:.Center, gap:8.0, style:tile }) { mut v =>
+        if s.device.qr_image.is_none() {
+            v.system_symbol("waiting","qrcode",56.0,40.0,1,.Color { color:ui.Color.from_rgb(0x8A9490,1.0) })
+            v.decorative()
+            say(mut v,"preparing",s.tr("Preparando o código…","Preparing your code…"),typed(14.0,20.0,ui.FACE_MEDIUM),0x4C5753)
+        } else {
+            v.image("code",ui.Size { w:QR_PT,h:QR_PT },s.device.qr_image)
+            v.describe_image(s.tr("Código QR para conectar este Mac","QR code to link this Mac"))
+        }
+    }
+}
+
+priv fn setup_step(mut v:ui.View<Msg>, l:Light, n:str, text:str) {
+    v.row("step$n",ui.Box { w:.Fill, gap:12.0 }) { mut v =>
+        let st = v.style(ui.Style { bg:wash(l.ink,0.08), corners:.Circle })
+        v.row("number",ui.Box { w:.Fixed { pt:24.0 }, h:.Fixed { pt:24.0 }, align:.Center, justify:.Center, style:st }) { mut v =>
+            say(mut v,"n",n,typed(14.0,20.0,ui.FACE_SEMIBOLD),l.ink)
+        }
+        v.col("words",ui.Box { w:.Fill, pad:ui.Insets { top:2.0 } }) { mut v =>
+            setup_words(mut v,"text",text,STEPS_W-36.0,16.0,l.ink)
+        }
+    }
+}
+
+priv fn Inbox.scan(s:Inbox, mut v:ui.View<Msg>, l:Light) {
+    v.row("scan",ui.Box { w:.Hug, gap:48.0, align:.Center }) { mut v =>
+        s.qr_tile(mut v)
+        v.col("guide",ui.Box { w:.Fixed { pt:STEPS_W } }) { mut v =>
+            setup_title(mut v,l,s.setup_heading(),28.0)
+            gap_h(mut v,"beforeSteps",16.0)
+            v.col("list",ui.Box { w:.Fill, gap:12.0 }) { mut v =>
+                setup_step(mut v,l,"1",if s.setup.android { s.tr("Abra o WhatsApp e toque nos três pontos.","Open WhatsApp and tap the three dots.") }
+                    else { s.tr("Abra o WhatsApp e toque em Configurações.","Open WhatsApp and tap Settings.") })
+                setup_step(mut v,l,"2",s.tr("Em Dispositivos conectados, toque em Conectar dispositivo.","Choose Linked Devices, then Link a Device."))
+                setup_step(mut v,l,"3",s.tr("Aponte o celular para o código.","Point your phone at the code."))
+            }
+            gap_h(mut v,"beforeHint",16.0)
+            setup_words(mut v,"hint",s.tr("O código se renova sozinho. Depois de escanear, espere aqui até as conversas abrirem.",
+                "The code renews itself. After scanning, wait here until your chats open."),STEPS_W,14.0,l.soft)
+            gap_h(mut v,"beforeCancel",16.0)
+            s.setup_cancel(mut v,l)
+        }
+    }
+}
+
+/// What happened, what to do about it, and the button that does it.
+pub struct SetupProblem { title:str, why:str, fix:str, key:str, label:str }
+
+/// The button never repeats a request that can only fail the same way. A lost link goes back to the
+/// choices, where the risk is stated again before a new one.
+pub fn Inbox.setup_problem(s:Inbox) -> SetupProblem {
+    let again = SetupProblem { key:"retryLink", label:s.tr("Tentar de novo","Try again"), title:"", why:"", fix:"" }
+    let options = SetupProblem { key:"setupBack", label:s.tr("Ver opções de conexão","See linking options"), title:"", why:"", fix:"" }
+    let samples = SetupProblem { key:"samples", label:s.to_chats(), title:"", why:"", fix:"" }
+    match s.device.code {
+        "unavailable" => if s.secondary {
+            SetupProblem { title:s.tr("Use a janela principal","Use the main window"), why:s.tr("Só ela pode se conectar ao WhatsApp.","Only that one can link to WhatsApp.")
+                fix:s.tr("Volte para ela e conecte por lá.","Go back to it and link from there."), ..samples }
+        } else if s.device.gone {
+            SetupProblem { title:s.tr("A conexão parou de funcionar","Linking stopped working"), why:s.tr("A parte do app que fala com o WhatsApp foi encerrada.","The part of the app that talks to WhatsApp has closed.")
+                fix:s.tr("Encerre o WhatsBlood e abra de novo.","Quit WhatsBlood, then open it again."), ..samples }
+        } else {
+            SetupProblem { title:s.tr("Não dá para conectar agora","Linking isn’t available"), why:s.tr("Falta uma parte do WhatsBlood ou ela não abriu.","Part of WhatsBlood is missing or didn’t start.")
+                fix:s.tr("Se continuar assim, reinstale o app.","If this keeps happening, reinstall the app."), ..again }
+        }
+        "invalid" => if s.device.op == "existing" {
+            SetupProblem { title:s.tr("Essa pasta não serve","That folder won’t work"), why:s.tr("Ela não tem uma sessão do wacli conectada.","It doesn’t hold a linked wacli session.")
+                fix:s.tr("Escolha a pasta de uma sessão já conectada.","Choose the folder of a session that is already linked.")
+                key:"linkExisting", label:s.tr("Escolher outra pasta","Choose another folder") }
+        } else {
+            SetupProblem { title:s.tr("Não deu para reabrir a conta","Couldn’t reopen your account"), why:s.tr("A sessão salva não pode mais ser usada.","Its saved session can’t be used anymore.")
+                fix:s.tr("Conecte de novo com um código QR.","Link it again with a QR code."), ..options }
+        }
+        "busy" => SetupProblem { title:s.tr("Essa sessão está em uso","That session is in use"), why:s.tr("Outro programa está com ela aberta.","Another program has it open.")
+            fix:s.tr("Feche-o e tente de novo.","Close it, then try again."), ..again }
+        "expired" => SetupProblem { title:s.tr("O código expirou","The code expired"), why:s.tr("Ele não foi escaneado a tempo.","It wasn’t scanned in time.")
+            fix:s.tr("Abra o WhatsApp no celular e gere outro.","Open WhatsApp on your phone, then get a new one.")
+            label:s.tr("Gerar outro código","Get a new code"), ..again }
+        // Only a newer version can get past this one, so nothing here tries again.
+        "outdated" => SetupProblem { title:s.tr("Atualize o WhatsBlood","Update WhatsBlood"), why:s.tr("O WhatsApp não aceita mais esta versão.","WhatsApp no longer accepts this version.")
+            fix:s.tr("Instale a mais recente e conecte de novo.","Install the latest one, then link again."), ..samples }
+        // Another code ends the same way, so these two lead back to the choices.
+        "passkey" => SetupProblem { title:s.tr("O WhatsApp pediu uma chave de acesso","WhatsApp asked for a passkey"), why:s.tr("O WhatsBlood ainda não consegue concluir essa verificação.","WhatsBlood can’t complete that check yet.")
+            fix:s.tr("Um código novo não resolve. Não altere a segurança do celular.","A new code won’t help. Leave your phone’s security as it is."), ..options }
+        "phone_unsupported" => SetupProblem { title:s.tr("Dispositivos conectados indisponíveis","Linked devices are unavailable"), why:s.tr("Segundo o WhatsApp, eles não estão ativados no seu celular.","WhatsApp says they aren’t enabled on your phone.")
+            fix:s.tr("Até lá, um código novo não resolve.","A new code won’t help until they are."), ..options }
+        "revoked" => SetupProblem { title:s.tr("Este Mac foi desconectado","This Mac was unlinked"), why:s.tr("Ele saiu dos seus dispositivos conectados.","It’s no longer one of your linked devices.")
+            fix:s.tr("Conecte de novo com um código QR.","Link it again with a QR code."), ..options }
+        "offline" => SetupProblem { title:s.tr("Sem conexão com o WhatsApp","Can’t reach WhatsApp"), why:s.tr("Este Mac pode estar sem internet.","This Mac may be offline.")
+            fix:s.tr("Confira a conexão e tente de novo.","Check the connection, then try again."), ..again }
+        _ => SetupProblem { title:s.tr("Não foi possível conectar","Couldn’t connect"), why:s.tr("Algo deu errado antes de as conversas abrirem.","Something went wrong before your chats opened.")
+            fix:s.tr("Confira a internet e tente de novo.","Check your internet connection, then try again."), ..again }
+    }
+}
+
+priv fn Inbox.failed(s:Inbox, mut v:ui.View<Msg>, l:Light) {
+    let t = s.setup_problem()
+    setup_title(mut v,l,t.title,30.0)
+    v.describe_live_polite()
+    gap_h(mut v,"beforeWhy",8.0)
+    setup_line(mut v,l,"why",t.why)
+    if s.device.lost_drafts { setup_line(mut v,l,"lostDrafts",s.tr("Os rascunhos não enviados foram apagados.","Unsent drafts were cleared.")) }
+    if s.device.lost_sends { setup_line(mut v,l,"lostSends",s.tr("Confira no celular as respostas sem confirmação.","Check your phone for replies that weren’t confirmed.")) }
+    setup_line(mut v,l,"fix",t.fix)
+    gap_h(mut v,"retry",24.0)
+    setup_button(mut v,l,t.key,t.label,true)
+    if t.key == "samples" { return }
+    gap_h(mut v,"afterRetry",4.0)
+    if t.key != "setupBack" { setup_button(mut v,l,"setupBack",s.tr("Ver opções de conexão","See linking options"),false) }
+    setup_button(mut v,l,"samples",s.to_chats(),false)
+}
+
 pub fn Inbox.setup_view(s:Inbox, mut v:ui.View<Msg>) {
     let page = s.setup.page
+    // A linked account has the whole window to itself.
+    if page == .Live { s.live_view(mut v); return }
     let dark = s.look.dark
     let l = daylight(s.setup.landscape,dark)
     let small = s.h < 640.0
@@ -156,27 +414,35 @@ pub fn Inbox.setup_view(s:Inbox, mut v:ui.View<Msg>) {
         if s.setup.shader == .Ready {
             v.paint_rect(s.setup.backdrop(s.ms,dark,s.w,s.h))
         } else if !s.setup.art.sky.is_none() {
-            let sky = v.style(ui.Style { opacity:strength(s.setup.near(s.ms),dark) })
+            let sky = v.style(ui.Style { opacity:s.setup.mood(s.ms).strength(dark) })
             v.image_styled("sky",ui.Size { w:s.w, h:s.h },s.setup.art.sky,sky)
             v.decorative()
         }
         v.col("steps",ui.Box { w:.Fill,h:.Fill,align:.Center }) { mut v =>
             v.row("bar",ui.Box { w:.Fill,h:.Fixed { pt:56.0 },pad:ui.Insets { left:88.0,right:16.0 },align:.Center }) { mut v =>
-                if page != .Welcome { setup_button(mut v,l,"setupBack",s.tr("Voltar","Back"),false) }
+                // Loading and the code have their own Cancel.
+                if page == .Tour || page == .Phone || page == .Failed { setup_button(mut v,l,"setupBack",s.tr("Voltar","Back"),false) }
                 v.spacer("flex",.Fill,.Hug)
                 setup_control(mut v,l,"language",action(if s.pt { "languageEn" } else { "languagePt" }),s.tr("English","Português"),false)
                 setup_control(mut v,l,"theme",action(if dark { "themeLight" } else { "themeDark" }),
                     if dark { s.tr("Modo claro","Light mode") } else { s.tr("Modo escuro","Dark mode") },false)
             }
             if s.setup.unsaved {
-                let error = s.tr("Configuração não salva","Settings couldn’t be saved")
-                say(mut v,"error",error,plain(ui.FACE_MEDIUM),l.ink)
+                say(mut v,"error",s.unsaved_words(),plain(ui.FACE_MEDIUM),l.ink)
                 v.describe_live_polite()
             }
             let p = s.setup.arrived(s.ms,FADE_MS)
             let style = v.style(ui.Style { opacity:1.0-0.48*sq(1.0-p) })
             v.col("body",ui.Box { w:.Fill,h:.Fill,align:.Center,justify:.Center,style }) { mut v =>
-                if page == .Welcome { s.welcome(mut v,l,small) } else { s.tour(mut v,l,small) }
+                match page {
+                    .Welcome => s.welcome(mut v,l,small)
+                    .Tour => s.tour(mut v,l,small)
+                    .Phone => s.phone(mut v,l,small)
+                    .Loading => s.loading(mut v,l)
+                    .QR => s.scan(mut v,l)
+                    .Failed => s.failed(mut v,l)
+                    _ => {}
+                }
             }
             if page == .Welcome {
                 s.scenes(mut v,l)

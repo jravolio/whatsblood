@@ -1,6 +1,6 @@
 # How the window and CLI share an inbox
 
-WhatsBlood uses one local SQLite archive. The Mac app and the command line each talk to the same engine over a different Unix socket. Neither reads another application's windows, files or notifications.
+The sample inbox uses one local SQLite archive. The Mac app and the command line each talk to the same engine over a different Unix socket. Neither reads another application's windows, files or notifications. A [live WhatsApp connection](#live-whatsapp-connection) takes a separate path.
 
 | Component | Role | Start reading |
 | --- | --- | --- |
@@ -8,6 +8,23 @@ WhatsBlood uses one local SQLite archive. The Mac app and the command line each 
 | `wblood` | Reads the agent interface and prints JSON | [Commands](cli/args.blood) · [Watch checkpoints](cli/watch.blood) |
 | `wblood-engine` | Checks the listener role and serializes writes to the archive | [Listeners](engine/server.blood) · [Dispatch](engine/dispatch.blood) · [Store](engine/store.blood) |
 | Sample data | Creates the same 100,000 messages from synthetic conversations | [Generator](fixtures/README.md) |
+
+## Live WhatsApp connection
+
+This path is in the source checkout only. Live chats never enter the engine, the sample archive or the agent protocol.
+
+| Component | Role | Start reading |
+| --- | --- | --- |
+| Launcher | Starts the worker before it blocks IP networking for itself, the window, the engine and the CLI | [connector.c](packaging/src/connector.c) |
+| Window | Offers the connection choices and shows live chats, drawn in Blood like the sample inbox. It talks to the worker over a private socket pair with no path on disk. | [Setup](desktop/setup.blood) · [Linked inbox](desktop/live.blood) · [Socket](desktop/connector_io.c) |
+| `wblood-connector` | Checks the chosen account folder, runs the helper and turns its output into chats, messages and send results | [Protocol and stores](connector/README.md) |
+| `wblood-wacli` | Speaks to WhatsApp. It is a pinned build of wacli 0.31.0 with three changes. Arguments arrive on stdin and stay out of process lists. A database upgraded by a newer wacli, or whose version can't be read, is refused. A database can still be read after SQLite leaves an empty `-wal` file beside it. | [Changes](packaging/connector/README.md#our-changes) · [Build script](scripts/connector-build) |
+
+Only the first window of an ordinary launch gets a worker. Extra windows, `--attach`, `--headless`, `--once`, snapshots, probes and launches with their own data folder, socket or `HOME` get none. Closing that window stops the worker and every helper it started. The [packaging guide](packaging/README.md#which-launches-can-connect) has the exact rule.
+
+Nothing connects until the person asks. An account linked in WhatsBlood gets its own private folder. An existing wacli folder has to be picked by hand. If the person's own `wacli sync --follow` is running there, the worker uses it. If that sync stops, the worker goes offline and waits. It starts its own sync only after an explicit **Reconnect**.
+
+Each send has one outcome. The worker never retries, and it reports `uncertain` when a message may have gone out. Pairing codes, unsent replies, unconfirmed sends and what was read here stay in the window's memory. They are gone after a disconnect, an unlink or a quit. The chats themselves are in wacli's SQLite files, unencrypted.
 
 ## A reply from search to review
 
@@ -26,7 +43,9 @@ The [Mac launcher](packaging/README.md) and [Linux launcher](scripts/linux_sessi
 
 ## First launch
 
-From version 0.4.1, the Mac app draws a welcome screen in Blood before the sample inbox. The [setup code](desktop/setup.blood) has no web view, account sign-in or network request. The window requests no chats until someone opens the inbox. The landscape, language and theme are window preferences, stored outside the message database. The archive and both socket interfaces are the same as in 0.4.0. The CLI and headless sessions skip this screen.
+From version 0.4.1, the Mac app draws a welcome screen in Blood before the sample inbox. The [setup code](desktop/setup.blood) uses no web view. The window requests no sample chats until someone opens that inbox. The landscape, language and theme are window preferences, stored outside the message database. The archive and both sample socket interfaces are the same as in 0.4.0. The CLI and headless sessions skip this screen.
+
+In 0.4.1 the screen has no account sign-in or network request. In this checkout it also leads to the [live connection](#live-whatsapp-connection).
 
 ## Personalization
 
@@ -36,6 +55,6 @@ From version 0.4.1, the Mac app draws a welcome screen in Blood before the sampl
 
 ## Trust boundary
 
-The agent listener has no send, approval or editor access. These restrictions apply to that interface. The owner of the operating system account can access the other socket and the unencrypted files. Use only trusted processes and synthetic data.
+The agent listener has no send, approval or editor access. These restrictions apply to that interface. The owner of the operating system account can access the other socket and the unencrypted files, including the account keys and messages of a live connection. Use only trusted processes, and only synthetic data in the sample archive.
 
 See [data locations and deletion](docs/GUIDE.md#what-stays-on-disk).

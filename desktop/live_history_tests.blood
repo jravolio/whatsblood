@@ -1,0 +1,552 @@
+/// Reading further back, with made-up pages only. What the connector would answer is told by hand.
+namespace desktop
+
+priv fn page_strip() -> ui.Id { live_talk_id().child("pages") }
+priv fn page_button(name: str) -> ui.Id { if name == "latest" { page_strip().child("latest") } else { page_strip().child("beside").child(name) } }
+priv fn first_button() -> ui.Id { live_log_id().index(0).child("origin").child("earlier") }
+
+/// Page `n` of three, oldest first: 50 lines each, with ids that never repeat.
+priv fn page_rows(n: u64) -> Vec<DeviceMessage> { live_lines(50, n * 50) }
+
+priv fn page_comes(mut s: Inbox, move rows: Vec<DeviceMessage>, earlier: bool, later: bool) {
+    live_tell(mut s, DeviceEvent { event: "messages", chat: LEO, messages: move rows, earlier, later })
+}
+
+/// Leo's chat at its newest page, with two more before it.
+priv fn paged(w: f32, h: f32, dark: bool, pt: bool) -> Inbox {
+    let s = live_shown(w, h, dark, pt, false)
+    live_do(mut s, "liveOpen:$LEO")
+    page_comes(mut s, page_rows(2), true, false)
+    s.device.out.clear()
+    s.acts.clear()
+    s
+}
+
+/// The same chat one page back.
+priv fn paged_back(w: f32, h: f32, dark: bool, pt: bool) -> Inbox {
+    let s = paged(w, h, dark, pt)
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(1), true, true)
+    s.device.out.clear()
+    s
+}
+
+priv fn page_thread(s: Inbox) -> LiveThread {
+    let .Some(i) = s.live_at(s.live.selected) else { assert false; return LiveThread { chat: "" } }
+    s.live.threads[i].clone()
+}
+
+priv fn page_ops(s: Inbox) -> Vec<str> { [r.op.clone() for r in s.device.out] }
+
+/// The first message on screen.
+priv fn page_top(s: Inbox) -> str {
+    let t = page_thread(s)
+    t.rows[t.list.anchor.row].id.clone()
+}
+
+test "another page is asked for by hand, once, and says only which chat" {
+    let s = paged(820.0, 520.0, false, false)
+    // Neither the top of the page nor any key there asks for more.
+    s.act(.Wheel(-100000.0))
+    s.act(.Page(-1))
+    s.act(.PickMessage(-60))
+    assert s.device.out.is_empty()
+    live_do(mut s, "liveNewer")
+    live_do(mut s, "liveLatest")
+    assert s.device.out.is_empty()
+    live_do(mut s, "liveOlder")
+    live_do(mut s, "liveOlder")
+    assert page_ops(s) == ["older"] && page_thread(s).turning == .Older
+    let r = s.device.out[0].clone()
+    assert r.gen == s.device.gen && r.chat == LEO && r.path.is_empty() && r.body.is_empty() && r.reply.is_empty() && r.seq == 0
+    // What is there stays until the answer comes.
+    assert page_thread(s).rows.len() == 50 && page_thread(s).rows[0].id == "x100" && !page_thread(s).later
+}
+
+test "older opens at its end, newer at its start, and latest at the newest message" {
+    let s = paged(820.0, 520.0, false, false)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    s.act(.Wheel(-100000.0))
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(1), true, true)
+    live_draw(mut s, mut w, mut sh)
+    assert page_thread(s).rows[0].id == "x50" && page_thread(s).at_end() && page_thread(s).later && page_thread(s).turning == .No
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(0), false, true)
+    live_draw(mut s, mut w, mut sh)
+    assert page_thread(s).rows[49].id == "x49" && page_thread(s).at_end() && !page_thread(s).earlier
+    s.device.out.clear()
+    live_do(mut s, "liveOlder")
+    assert s.device.out.is_empty()
+    live_do(mut s, "liveNewer")
+    page_comes(mut s, page_rows(1), true, true)
+    live_draw(mut s, mut w, mut sh)
+    assert page_top(s) == "x50" && page_thread(s).list.offset() == 0 && !page_thread(s).stick
+    live_do(mut s, "liveNewer")
+    page_comes(mut s, page_rows(2), true, false)
+    live_draw(mut s, mut w, mut sh)
+    assert page_top(s) == "x100" && !page_thread(s).later && page_thread(s).below == 0
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(1), true, true)
+    live_do(mut s, "liveLatest")
+    assert page_ops(s) == ["newer", "newer", "older", "latest"]
+    page_comes(mut s, page_rows(2), true, false)
+    live_draw(mut s, mut w, mut sh)
+    assert page_thread(s).rows[49].id == "x149" && page_thread(s).at_end() && page_thread(s).stick && !page_thread(s).later
+}
+
+test "a newest page that repeats part of history opens at the first message not read yet" {
+    let s = paged_back(820.0, 520.0, false, false)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_do(mut s, "liveNewer")
+    // 40 of these 50 were on the page before.
+    page_comes(mut s, live_lines(50, 60), true, false)
+    live_draw(mut s, mut w, mut sh)
+    let t = page_thread(s)
+    let .Some(row) = t.row_of("x100") else { assert false; return }
+    let top = t.list.rows.top(row) - t.list.offset()
+    assert !t.later && t.turning == .No && t.below == 0 && top >= 0 && top < t.list.view
+    // Nothing after what was read: the end is the place.
+    let again = paged_back(820.0, 520.0, false, false)
+    live_do(mut again, "liveNewer")
+    page_comes(mut again, page_rows(1), true, false)
+    assert page_thread(again).at_end() && !page_thread(again).later && page_thread(again).turning == .No
+}
+
+test "the page on screen coming once more is not the answer, and does not move" {
+    let s = paged(820.0, 520.0, false, false)
+    live_do(mut s, "liveOlder")
+    // The newest page changed just before the connector read the request.
+    page_comes(mut s, live_lines(51, 100), true, false)
+    assert page_thread(s).turning == .Older && page_thread(s).rows.len() == 51
+    page_comes(mut s, page_rows(1), true, true)
+    assert page_thread(s).turning == .No && page_thread(s).rows[0].id == "x50"
+    for (name, turn) in [("liveOlder", LiveTurn.Older), ("liveNewer", LiveTurn.Newer), ("liveLatest", LiveTurn.Latest)] {
+        let t = paged_back(820.0, 520.0, false, false)
+        t.act(.Wheel(-300.0))
+        let top = page_top(t)
+        live_do(mut t, name)
+        page_comes(mut t, page_rows(1), true, true)
+        assert page_thread(t).turning == turn && page_top(t) == top
+    }
+    // Everything earlier was deleted meanwhile, so nothing else is coming.
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(1), false, true)
+    assert page_thread(s).turning == .No && !page_thread(s).earlier && page_thread(s).rows[0].id == "x50"
+}
+
+test "history is never counted as new messages, and a new one never lands in it" {
+    let s = paged(820.0, 520.0, false, false)
+    s.act(.Wheel(-400.0))
+    page_comes(mut s, live_lines(52, 100), true, false)
+    assert page_thread(s).below == 2
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(1), true, true)
+    assert page_thread(s).below == 0
+    s.act(.Wheel(-400.0))
+    // The archive filled a gap in this page.
+    let rows = page_rows(1)
+    rows.push(DeviceMessage { id: "late", sender: "Leo", body: "Late", ts: 1767000000 + 99 * 60 + 1, kind: "text" })
+    page_comes(mut s, move rows, true, true)
+    assert page_thread(s).below == 0 && page_thread(s).later && page_thread(s).divider.is_empty()
+    live_do(mut s, "liveLatest")
+    page_comes(mut s, live_lines(60, 100), true, false)
+    assert page_thread(s).below == 0 && page_thread(s).at_end()
+}
+
+test "a failed page leaves everything in place, says so and can be tried again" {
+    for refused in [false, true] { for name in ["older", "newer", "latest"] {
+        let s = paged_back(820.0, 520.0, false, false)
+        s.live_edit("Draft")
+        s.act(.Wheel(-300.0))
+        let top = page_top(s)
+        let press = if name == "older" { "liveOlder" } else if name == "newer" { "liveNewer" } else { "liveLatest" }
+        live_do(mut s, press)
+        if refused { s.device_refused(DeviceRequest { op: name.clone(), gen: s.device.gen, chat: LEO }) }
+        else { live_tell(mut s, DeviceEvent { event: "error", code: "history", chat: LEO }) }
+        let t = page_thread(s)
+        assert t.missed && t.turning == .No && !t.failed && t.later && t.rows[0].id == "x50" && page_top(s) == top
+        assert s.device.online && !s.live.down && s.device.code.is_empty() && s.live_draft() == "Draft"
+        s.device.out.clear()
+        live_do(mut s, "liveLatest")
+        assert page_ops(s) == ["latest"] && !page_thread(s).missed
+    } }
+    // One without a chat is not about the connection either, and nobody was waiting for this one.
+    let s = paged(820.0, 520.0, false, false)
+    live_tell(mut s, DeviceEvent { event: "error", code: "history" })
+    live_tell(mut s, DeviceEvent { event: "error", code: "history", chat: LEO })
+    assert s.device.online && !s.live.down && !page_thread(s).missed && !page_thread(s).failed
+}
+
+test "a page with nothing to show keeps this one, and the way on and back still works" {
+    let s = paged(820.0, 520.0, false, false)
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, [], true, true)
+    let t = page_thread(s)
+    assert t.rows.len() == 50 && t.missed && t.later && t.earlier && t.turning == .No
+    // Coming back from there brings the same page, which is the answer this time.
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(1), true, true)
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, [], true, true)
+    live_do(mut s, "liveNewer")
+    page_comes(mut s, page_rows(1), true, true)
+    assert page_thread(s).turning == .No && page_thread(s).rows[0].id == "x50" && !page_thread(s).missed
+    live_do(mut s, "liveLatest")
+    page_comes(mut s, page_rows(2), true, false)
+    assert !page_thread(s).later && page_thread(s).at_end()
+}
+
+// Sending
+
+test "a message sent from history quotes what is there, and the newest page comes once it is accepted" {
+    let s = paged_back(820.0, 520.0, false, false)
+    s.act(.Wheel(-300.0))
+    let top = page_top(s)
+    live_do(mut s, "liveReply:x70")
+    s.live_edit("About that")
+    assert s.live_gate() == .Ready
+    live_press_send(mut s)
+    assert page_ops(s) == ["send"] && s.device.out[0].reply == "x70"
+    assert page_thread(s).rows.len() == 50 && page_top(s) == top && page_thread(s).turning == .No
+    live_answered(mut s, "sent", "", LEO, s.device.seq)
+    assert page_ops(s) == ["send", "latest"]
+    // Not at the end of a page it does not belong to.
+    assert page_thread(s).rows.len() == 50 && page_thread(s).row_of("sent1") is .None && s.live_draft() == ""
+    page_comes(mut s, page_rows(1), true, true)
+    assert page_thread(s).row_of("sent1") is .None
+    page_comes(mut s, page_rows(2), true, false)
+    let t = page_thread(s)
+    assert t.rows.len() == 51 && t.rows[50].id == "sent1" && t.just_sent("sent1") && t.at_end()
+    let rows = page_rows(2)
+    rows.push(DeviceMessage { id: "sent1", body: "About that", ts: LIVE_NOW.to_u64(), mine: true, kind: "text" })
+    page_comes(mut s, move rows, true, false)
+    assert page_thread(s).rows.len() == 51 && page_thread(s).sends.is_empty()
+}
+
+test "only an accepted message leaves history, and only when it was written there" {
+    for code in ["send_failed", "offline", "uncertain"] {
+        let s = paged_back(820.0, 520.0, false, false)
+        s.act(.Wheel(-300.0))
+        let top = page_top(s)
+        s.live_edit("Hello")
+        live_press_send(mut s)
+        let seq = s.device.seq
+        live_answered(mut s, "error", code, LEO, seq)
+        assert page_ops(s) == ["send"] && page_top(s) == top && page_thread(s).later && s.live_draft() == "Hello"
+        // An answer this late finds the person reading.
+        if code == "uncertain" { live_answered(mut s, "sent", "", LEO, seq); assert page_ops(s) == ["send"] && s.live_draft() == "" }
+    }
+    // Sent from the newest page, just before going back.
+    let s = paged(820.0, 520.0, false, false)
+    s.live_edit("Hello")
+    live_press_send(mut s)
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(1), true, true)
+    live_answered(mut s, "sent", "", LEO, s.device.seq)
+    assert page_ops(s) == ["send", "older"] && page_thread(s).later && page_thread(s).row_of("sent1") is .None
+    // Another chat was opened before the answer came, and is in its own history by now.
+    let t = paged_back(820.0, 520.0, false, false)
+    t.live_edit("Hello")
+    live_press_send(mut t)
+    live_do(mut t, "liveOpen:$ANA")
+    live_tell(mut t, DeviceEvent { event: "messages", chat: ANA, messages: live_lines(50, 500), earlier: true })
+    live_do(mut t, "liveOlder")
+    live_tell(mut t, DeviceEvent { event: "messages", chat: ANA, messages: live_lines(50, 450), earlier: true, later: true })
+    live_answered(mut t, "sent", "", LEO, t.device.seq)
+    assert page_ops(t) == ["send", "open", "older"] && t.live.selected == ANA && page_thread(t).later && page_thread(t).turning == .No
+}
+
+test "an accepted message from before the newest page is not put at its end" {
+    let s = paged(820.0, 520.0, false, false)
+    s.live_edit("Early one")
+    live_press_send(mut s)
+    live_answered(mut s, "sent", "", LEO, s.device.seq)
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(1), true, true)
+    live_do(mut s, "liveLatest")
+    let rows: Vec<DeviceMessage> = []
+    for i in 0..50u64 { rows.push(DeviceMessage { id: "after$i", sender: "Leo", body: "Later", ts: LIVE_NOW.to_u64() + 100 + i, kind: "text" }) }
+    page_comes(mut s, move rows, true, false)
+    assert page_thread(s).rows.len() == 50 && page_thread(s).sends.is_empty()
+}
+
+test "an unconfirmed message still blocks the next one on every page, and history never settles it" {
+    let s = paged(820.0, 520.0, false, false)
+    s.live_edit("ok")
+    live_press_send(mut s)
+    live_answered(mut s, "error", "uncertain", LEO, s.device.seq)
+    s.device.out.clear()
+    live_do(mut s, "liveOlder")
+    let rows = page_rows(1)
+    // Your own words, close enough in time to pass for it on the newest page.
+    rows.push(DeviceMessage { id: "mine", body: "ok", ts: LIVE_NOW.to_u64() - 5, mine: true, kind: "text" })
+    page_comes(mut s, move rows, true, true)
+    assert s.live_gate() == .Unsure && s.live_draft() == "ok"
+    live_press_send(mut s)
+    assert page_ops(s) == ["older"]
+    live_do(mut s, "liveDidnt:$LEO")
+    assert s.live_gate() == .Ready && s.live_draft() == "ok"
+}
+
+test "a message sent from history is only settled by its id or by hand" {
+    let s = paged_back(820.0, 520.0, false, false)
+    s.live_edit("ok")
+    live_press_send(mut s)
+    let seq = s.device.seq
+    live_answered(mut s, "error", "uncertain", LEO, seq)
+    live_do(mut s, "liveLatest")
+    // This one was already there, out of sight, when it was written.
+    let rows = page_rows(2)
+    rows.push(DeviceMessage { id: "before", body: "ok", ts: LIVE_NOW.to_u64() - 20, mine: true, kind: "text" })
+    page_comes(mut s, move rows, true, false)
+    assert !page_thread(s).later && s.live_gate() == .Unsure && s.live_draft() == "ok"
+    live_answered(mut s, "sent", "", LEO, seq)
+    assert s.live_gate() == .Empty && s.live_draft() == "" && live_asks(s, "send").len() == 1
+}
+
+test "nothing goes out while a page is on its way, and the words and the quote stay" {
+    let s = paged(820.0, 520.0, false, false)
+    live_do(mut s, "liveReply:x120")
+    s.live_edit("Later")
+    live_do(mut s, "liveOlder")
+    assert s.live_gate() == .Turning
+    live_press_send(mut s)
+    assert page_ops(s) == ["older"]
+    page_comes(mut s, page_rows(1), true, true)
+    // What it answers is on another page.
+    assert s.live_gate() == .Orphan && s.live_draft() == "Later" && page_thread(s).reply.id == "x120"
+    live_press_send(mut s)
+    assert live_asks(s, "send").is_empty()
+    live_do(mut s, "liveLatest")
+    page_comes(mut s, page_rows(2), true, false)
+    assert s.live_gate() == .Ready
+    live_press_send(mut s)
+    assert live_asks(s, "send")[0].reply == "x120" && live_asks(s, "send")[0].body == "Later"
+}
+
+// Leaving history
+
+test "a message chosen on one page is not chosen on the next" {
+    let s = paged(820.0, 520.0, false, false)
+    live_do(mut s, "livePick:x110")
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(1), true, true)
+    assert page_thread(s).picked.is_empty()
+    // Return with nothing written answers the chosen message, and there is none.
+    live_press_send(mut s)
+    live_do(mut s, "liveReply:x110")
+    assert page_thread(s).reply.id.is_empty() && live_asks(s, "send").is_empty()
+    live_do(mut s, "livePick:x60")
+    // It was deleted while it was chosen.
+    let rows = page_rows(1)
+    rows.retain { m => m.id != "x60" }
+    page_comes(mut s, move rows, true, true)
+    assert page_thread(s).picked.is_empty()
+}
+
+test "the shortcut for the newest message and Escape both leave history" {
+    let s = paged_back(820.0, 520.0, false, false)
+    s.act(.ToLatest)
+    assert page_ops(s) == ["latest"] && page_thread(s).rows[0].id == "x50"
+    let t = paged_back(820.0, 520.0, false, false)
+    live_do(mut t, "livePick:x60")
+    live_do(mut t, "liveReply:x70")
+    t.act(.Escape)
+    assert t.device.out.is_empty() && page_thread(t).reply.id.is_empty()
+    t.act(.Escape)
+    assert page_ops(t) == ["latest"]
+}
+
+test "another chat starts over at its newest messages, and a late page changes neither" {
+    let s = paged_back(820.0, 520.0, false, false)
+    s.live_edit("For Leo")
+    live_do(mut s, "liveOlder")
+    live_do(mut s, "liveOpen:$ANA")
+    // Leo's page comes after all.
+    page_comes(mut s, page_rows(0), false, true)
+    let .Some(i) = s.live_at(LEO) else { assert false; return }
+    assert s.live.selected == ANA && s.live.threads[i].rows[0].id == "x50"
+    s.device.out.clear()
+    live_do(mut s, "liveOpen:$LEO")
+    assert page_ops(s) == ["open"] && page_thread(s).turning == .No && s.live_draft() == "For Leo"
+    // Nothing else can be asked for until it opens, and a page from before is not it.
+    for name in ["liveOlder", "liveNewer", "liveLatest"] { live_do(mut s, name) }
+    page_comes(mut s, page_rows(0), false, true)
+    assert page_ops(s) == ["open"] && page_thread(s).asking && page_thread(s).rows[0].id == "x50"
+    page_comes(mut s, page_rows(2), true, false)
+    assert !page_thread(s).later && page_thread(s).at_end() && !page_thread(s).asking && page_thread(s).rows[0].id == "x100"
+}
+
+test "a new connection starts at the newest messages, and until then history can be read" {
+    for asked in [false, true] {
+        let s = paged_back(820.0, 520.0, false, false)
+        s.live_edit("Kept")
+        if asked { live_do(mut s, "liveOlder") }
+        s.device.out.clear()
+        live_tell(mut s, DeviceEvent { event: "error", code: "failed" })
+        assert s.live.down && page_thread(s).turning == .No && page_thread(s).rows[0].id == "x50"
+        for name in ["liveOlder", "liveNewer", "liveLatest"] { live_do(mut s, name) }
+        assert s.device.out.is_empty()
+        live_do(mut s, "liveReconnect")
+        live_tell(mut s, DeviceEvent { event: "offline" })
+        assert page_ops(s) == ["reconnect", "open"] && s.device.out[1].chat == LEO
+        page_comes(mut s, page_rows(2), true, false)
+        assert !page_thread(s).later && page_thread(s).at_end() && s.live_draft() == "Kept"
+    }
+    // Saved messages are on this Mac, so being offline is no reason to stop reading.
+    let s = paged_back(820.0, 520.0, false, false)
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    live_do(mut s, "liveOlder")
+    assert page_ops(s) == ["older"]
+    s.device_lost()
+    assert page_thread(s).turning == .No && page_thread(s).rows[0].id == "x50"
+}
+
+test "earlier messages asked for right after Reconnect open where reading stopped" {
+    // This many came while nobody was connected, so the page before the newest one starts that much later.
+    for more in [0u64, 10u64, 30u64] {
+        let s = paged(820.0, 520.0, false, false)
+        live_do(mut s, "liveReply:x140")
+        s.live_edit("Kept")
+        s.act(.Wheel(-100000.0))
+        live_tell(mut s, DeviceEvent { event: "error", code: "failed" })
+        live_do(mut s, "liveReconnect")
+        live_tell(mut s, DeviceEvent { event: "offline" })
+        assert page_thread(s).rows.len() == 50 && page_top(s) == "x100"
+        live_do(mut s, "liveOlder")
+        assert page_ops(s) == ["reconnect", "older"] && page_thread(s).turning == .Older
+        page_comes(mut s, live_lines(50, 50 + more), true, true)
+        live_tell(mut s, DeviceEvent { event: "online" })
+        let t = page_thread(s)
+        assert t.turning == .No && t.later && t.earlier && !t.missed && t.below == 0 && t.rows[0].id == "x${50 + more}"
+        // Mostly the same page stays in place. Any other opens at its end.
+        assert if more == 30 { page_top(s) == "x100" && !t.at_end() } else { t.at_end() }
+        assert s.live_draft() == "Kept" && t.reply.id == "x140" && s.live_gate() == .Orphan
+        live_do(mut s, "liveNoReply")
+        assert s.live_gate() == .Ready
+    }
+    // Nothing earlier is left on this Mac.
+    let s = paged(820.0, 520.0, false, false)
+    s.live_edit("Kept")
+    s.act(.Wheel(-100000.0))
+    live_tell(mut s, DeviceEvent { event: "error", code: "failed" })
+    live_do(mut s, "liveReconnect")
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    live_do(mut s, "liveOlder")
+    page_comes(mut s, page_rows(2), false, false)
+    live_tell(mut s, DeviceEvent { event: "online" })
+    assert page_thread(s).turning == .No && !page_thread(s).earlier && !page_thread(s).later
+    assert page_top(s) == "x100" && s.live_draft() == "Kept" && s.live_gate() == .Ready
+}
+
+// On screen
+
+test "every page can be reached by pointer at every size, in both languages and appearances" {
+    for size in [(640.0f32, 420.0f32), (820.0f32, 520.0f32), (1180.0f32, 760.0f32)] { for dark in [false, true] { for pt in [false, true] {
+        let s = paged(size.0, size.1, dark, pt)
+        s.live_edit("Draft")
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        // At the newest messages there is no bar, and the button waits at the very top.
+        assert w.rect_of(page_strip()) is .None && w.rect_of(first_button()) is .None
+        s.act(.Wheel(-100000.0))
+        live_draw(mut s, mut w, mut sh)
+        assert live_inside_window(s, w, first_button())
+        live_click(mut s, mut w, first_button())
+        assert page_ops(s) == ["older"]
+        live_draw(mut s, mut w, mut sh)
+        live_click(mut s, mut w, first_button())
+        assert page_ops(s) == ["older"]
+        page_comes(mut s, page_rows(1), true, true)
+        live_draw(mut s, mut w, mut sh)
+        for name in ["older", "newer", "latest"] { assert live_inside_window(s, w, page_button(name)) }
+        assert live_inside_window(s, w, live_send_id()) && w.surface(COMPOSER_SLOT) is .Some(_)
+        let .Some(words) = w.rect_of(page_strip().child("t")) else { assert false; return }
+        let .Some(beside) = w.rect_of(page_strip().child("beside")) else { assert false; return }
+        assert words.w > 60.0 && words.x >= s.main_x() && words.x + words.w <= beside.x
+        // The top of history has no second way back.
+        s.act(.Wheel(-100000.0))
+        live_draw(mut s, mut w, mut sh)
+        assert w.rect_of(first_button()) is .None && w.rect_of(live_talk_id().child("pane").child("corner")) is .None
+        for name in ["older", "newer", "latest"] {
+            s.device.out.clear()
+            live_click(mut s, mut w, page_button(name))
+            assert page_ops(s) == [name.clone()]
+            live_draw(mut s, mut w, mut sh)
+            for other in ["older", "newer", "latest"] { live_click(mut s, mut w, page_button(other)) }
+            assert page_ops(s) == [name.clone()]
+            live_tell(mut s, DeviceEvent { event: "error", code: "history", chat: LEO })
+            live_draw(mut s, mut w, mut sh)
+            // Waiting and failing move neither the buttons nor the messages.
+            let .Some(now) = w.rect_of(page_strip().child("beside")) else { assert false; return }
+            assert now.x == beside.x && now.y == beside.y
+            let .Some(said) = w.rect_of(page_strip().child("t")) else { assert false; return }
+            let .Some(bar) = w.rect_of(page_strip()) else { assert false; return }
+            assert said.y >= bar.y && said.y + said.h <= bar.y + bar.h
+        }
+        assert s.live_draft() == "Draft"
+    } } }
+}
+
+test "macOS hears where it is, which buttons wait, and that there is nothing earlier" {
+    for pt in [false, true] {
+        let s = paged(640.0, 420.0, false, pt)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        s.act(.Wheel(-100000.0))
+        live_draw(mut s, mut w, mut sh)
+        let show = s.tr("Ver mensagens anteriores", "Show earlier messages")
+        let (older, newer, latest) = (s.tr("Mensagens mais antigas", "Older messages"), s.tr("Mensagens mais novas", "Newer messages"), s.tr("Mais recentes", "Latest"))
+        let loading = s.tr("Carregando mensagens…", "Loading messages…")
+        assert packed_buttons(mut w).contains(show) && !packed_buttons(mut w).contains(older)
+        live_do(mut s, "liveOlder")
+        live_draw(mut s, mut w, mut sh)
+        assert packed_buttons(mut w).contains("$loading, dimmed")
+        live_tell(mut s, DeviceEvent { event: "error", code: "history", chat: LEO })
+        live_draw(mut s, mut w, mut sh)
+        assert packed_buttons(mut w).contains(s.tr("Não carregou. Tentar de novo", "Couldn’t load. Try again"))
+        live_do(mut s, "liveOlder")
+        page_comes(mut s, page_rows(1), true, true)
+        live_draw(mut s, mut w, mut sh)
+        let said = packed_buttons(mut w)
+        assert said.contains(older) && said.contains(newer) && said.contains(latest) && !said.contains(show) && !said.contains("")
+        live_do(mut s, "liveOlder")
+        live_draw(mut s, mut w, mut sh)
+        let waiting = packed_buttons(mut w)
+        for name in [older.clone(), newer.clone(), latest.clone()] { assert waiting.contains("$name, dimmed") && !waiting.contains(name) }
+        page_comes(mut s, page_rows(0), false, true)
+        live_draw(mut s, mut w, mut sh)
+        let last = packed_buttons(mut w)
+        assert last.contains(s.tr("$older. Não há mais neste Mac., dimmed", "$older. No more on this Mac., dimmed")) && last.contains(newer) && last.contains(latest)
+    }
+}
+
+test "a chat whose newest messages can't be shown still leads to the earlier ones" {
+    for pt in [false, true] {
+        let s = live_shown(640.0, 420.0, false, pt, false)
+        live_do(mut s, "liveOpen:$LEO")
+        page_comes(mut s, [], true, false)
+        s.device.out.clear()
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let button = live_talk_id().child("pane").child("middle").child("card").child("earlier")
+        assert live_inside_window(s, w, button)
+        live_click(mut s, mut w, button)
+        assert page_ops(s) == ["older"]
+        page_comes(mut s, page_rows(1), true, true)
+        live_draw(mut s, mut w, mut sh)
+        assert page_thread(s).at_end() && w.rect_of(page_strip()) is .Some(_)
+    }
+}
+
+test "pages survive JSON, and an older connector that names none has only the newest" {
+    let e = try { std.json.decode<DeviceEvent>("{\"event\":\"messages\",\"gen\":3,\"chat\":\"a\",\"earlier\":true,\"later\":true,\"messages\":[]}")? } catch { std.json.Bad { .. } => { assert false; return } }
+    assert e.earlier && e.later && e.messages.is_empty()
+    let old = try { std.json.decode<DeviceEvent>("{\"event\":\"messages\",\"gen\":3,\"chat\":\"a\",\"messages\":[]}")? } catch { std.json.Bad { .. } => { assert false; return } }
+    assert !old.earlier && !old.later
+}

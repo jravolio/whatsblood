@@ -100,6 +100,14 @@ priv fn ink_on(l: Look, under: u32, a: f32) -> Option<ui.Color> {
     .Some(ui.Color.over_srgb(ui.Color.from_rgb(under, 1.0), ui.Color.from_rgb(l.ink, 1.0), a))
 }
 
+/// Names the control it is in for VoiceOver, which goes by the text inside and never hears a click label.
+/// Beside words that show, it goes first, under them, and what it repeats is `decorative`.
+/// Nobody sees it, so how wide the words would run is not measured. The layout check goes by that width:
+/// text with ink must never skip it, or being cut off goes unnoticed.
+pub fn unseen_name(mut v: ui.View<Msg>, words: str, w: f32) {
+    v.text_box("name", words, .Fixed { pt: w }, .Fixed { pt: 12.0 }, v.style(ui.Style { font: stamp_font(), color: wash(0x000000, 0.0), skip_text_measure: true }))
+}
+
 /// What a round button sits on. `Solid` is the one green one in its part of the window.
 @derive(Copy, Eq)
 pub enum Disc { Solid, Grey, Float, Bare }
@@ -115,6 +123,7 @@ pub fn disc(mut v: ui.View<Msg>, l: Look, key: str, symbol: str, label: str, kin
     let ink = match kind { .Solid => l.on_solid, .Bare => l.soft, _ => l.ink }
     v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st }) { mut v =>
         v.system_symbol("s", symbol, size, if size < 34.0 { size * 0.5 } else { 17.0 }, 1, .Color { color: ui.Color.from_rgb(ink, 1.0) })
+        unseen_name(mut v, label, size)
     }
     v.on_click(move msg)
     v.describe_click_label(label)
@@ -153,7 +162,8 @@ pub fn chips(mut v: ui.View<Msg>, l: Look, key: str, room: f32, all: Vec<Chip>) 
             let st = v.style(if c.on { ui.Style { bg: paint(l.chip), hover_bg: paint(l.chip), pressed_bg: paint(l.chip), border: paint(l.chip), color: paint(l.on_chip), ..base } }
                 else { ui.Style { bg: paint(l.panel), hover_bg: paint(l.well), pressed_bg: paint(l.chosen), border: paint(l.line), color: paint(l.soft), ..base } })
             v.button_box(c.key, c.label, .Hug, .Fixed { pt: 28.0 }, st, c.msg.clone())
-            v.describe_radio(c.on)
+            // The Mac turns a radio button into an unnamed group. A switch keeps its name and state.
+            v.describe_switch(c.on)
         }
     }
 }

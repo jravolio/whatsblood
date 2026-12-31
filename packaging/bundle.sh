@@ -14,17 +14,21 @@ app="$build/WhatsBlood.app"
 identifier=$(plutil -extract CFBundleIdentifier raw "$here/Info.plist")
 minimum=$(plutil -extract LSMinimumSystemVersion raw "$here/Info.plist")
 
-for name in WhatsBloodUI wblood-engine wblood seed.sqlite voice.wav; do
+for name in WhatsBloodUI wblood-engine wblood wblood-connector wblood-wacli connector-NOTICES.txt connector-source.tar.gz \
+    seed.sqlite voice.wav; do
     [ -f "$build/$name" ] && [ ! -L "$build/$name" ] || fail "missing build/$name"
 done
 
+[ -s "$build/connector-NOTICES.txt" ] || fail "build/connector-NOTICES.txt is empty"
+# The GPL requires the source of wblood-wacli to go wherever the program goes.
+gzip -t "$build/connector-source.tar.gz" 2>/dev/null || fail "build/connector-source.tar.gz is damaged"
 [ -s "$root/LICENSE" ] && [ ! -L "$root/LICENSE" ] || fail "missing WhatsBlood license"
 for name in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
     [ -s "$notices/$name" ] || fail "missing Blood notice $name. Run ./scripts/setup first."
 done
 
 # The app must run on a Mac with nothing else installed.
-for name in WhatsBloodUI wblood-engine wblood; do
+for name in WhatsBloodUI wblood-engine wblood wblood-connector wblood-wacli; do
     lipo "$build/$name" -verify_arch arm64 2>/dev/null || fail "$name is not an arm64 executable"
     foreign=$(otool -L "$build/$name" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)
     [ -z "$foreign" ] || fail "$name depends on files outside macOS: $foreign"
@@ -62,8 +66,10 @@ contents="$stage/WhatsBlood.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources/Notices"
 
 for program in launcher supervisor; do
+    extra=()
+    [ "$program" = supervisor ] || extra=("$here/src/connector.c")
     clang -std=c17 -O2 -Wall -Wextra -Wshadow -Werror -fstack-protector-strong -arch arm64 \
-        "-mmacosx-version-min=$minimum" "$here/src/$program.c" "$here/src/common.c" "$here/src/endpoints.c" \
+        "-mmacosx-version-min=$minimum" "$here/src/$program.c" "$here/src/common.c" "$here/src/endpoints.c" ${extra[@]+"${extra[@]}"} \
         -framework CoreFoundation -Wl,-dead_strip_dylibs -o "$stage/$program"
 done
 install -m 755 "$stage/launcher" "$contents/MacOS/WhatsBlood"
@@ -71,10 +77,12 @@ install -m 755 "$build/WhatsBloodUI" "$contents/MacOS/WhatsBloodUI"
 install -m 755 "$stage/supervisor" "$contents/Helpers/wblood-supervisor"
 install -m 755 "$build/wblood-engine" "$contents/Helpers/wblood-engine"
 install -m 755 "$build/wblood" "$contents/Helpers/wblood"
+install -m 755 "$build/wblood-connector" "$build/wblood-wacli" "$contents/Helpers/"
 install -m 644 "$build/seed.sqlite" "$build/voice.wav" "$contents/Resources/"
 install -m 644 "$here/icon/WhatsBlood.icns" "$here/icon/WhatsBloodDark.icns" "$here/icon/Assets.car" "$contents/Resources/"
 install -m 644 "$here/art/Contacts.png" "$contents/Resources/"
 install -m 644 "$notices/LICENSE" "$notices/THIRD-PARTY-NOTICES.md" "$notices/UNICODE-LICENSE.txt" "$contents/Resources/Notices/"
+install -m 644 "$build/connector-NOTICES.txt" "$build/connector-source.tar.gz" "$contents/Resources/Notices/"
 install -m 644 "$root/LICENSE" "$contents/Resources/Notices/WhatsBlood-LICENSE.txt"
 install -m 644 "$here/Info.plist" "$contents/Info.plist"
 printf 'APPL????' > "$contents/PkgInfo"
@@ -88,6 +96,8 @@ sign() {
 sign --identifier "$identifier.engine" "$contents/Helpers/wblood-engine"
 sign --identifier "$identifier.cli" "$contents/Helpers/wblood"
 sign --identifier "$identifier.supervisor" "$contents/Helpers/wblood-supervisor"
+sign --identifier "$identifier.connector" "$contents/Helpers/wblood-connector"
+sign --identifier "$identifier.wacli" "$contents/Helpers/wblood-wacli"
 # The launcher becomes WhatsBloodUI with exec, so the running app must keep the bundle's identity.
 sign --entitlements "$here/AudioInput.plist" --identifier "$identifier" "$contents/MacOS/WhatsBloodUI"
 sign --entitlements "$here/AudioInput.plist" "$stage/WhatsBlood.app"

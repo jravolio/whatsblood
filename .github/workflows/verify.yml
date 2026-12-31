@@ -4,6 +4,12 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      upload_dmg:
+        description: Save the Mac disk image as a public download (only after the license review)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,11 +46,14 @@ jobs:
           persist-credentials: false
       - name: Build and test the signed app and disk image
         run: |
-          make check dmg
+          make check dmg link-window
           /usr/bin/python3 -B qa/once.py
           /usr/bin/python3 -B qa/desktop.py setup-smoke
           ./packaging/tests/run.sh
+      # Anyone can download a public repository's artifacts, so an unreleased app is only saved on request.
+      # The variable records the license review. Pull requests and pushes never upload, even when it is true.
       - name: Save the verified Mac download
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_dmg && vars.WHATSBLOOD_UPLOAD_DMG == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: WhatsBlood-macOS

@@ -169,16 +169,17 @@ priv fn pool() -> Setup { Setup { page: .Welcome, shader: .Ready, since: 1 } }
 test "only a backdrop that is moving takes part" {
     let from: Option<Spot> = .Some(spot_at(0.0, 0.0))
     let to: Option<Spot> = .Some(spot_at(60.0, 0.0))
-    for i in 0..5 {
+    for i in 0..6 {
         let p = pool()
         match i {
             0 => p.reduced = true
             1 => p.shader = .Missing
-            2 => p.page = .Sample
-            3 => p.hidden = true
+            2 => p.page = .Live
+            3 => p.page = .Sample
+            4 => p.hidden = true
             _ => {}
         }
-        let active = i != 4
+        let active = i != 5
         assert !p.sway(1000, active, from) && !p.sway(1016, active, to) && p.slosh.still() && !p.sloshing(active)
     }
     let p = pool()
@@ -204,16 +205,19 @@ test "a pause keeps the water and forgets the place" {
 }
 
 test "leaving the backdrop empties it and coming back finds it flat" {
-    let p = pool()
-    let _ = p.sway(1000, true, .Some(spot_at(0.0, 0.0)))
-    let _ = p.sway(1016, true, .Some(spot_at(80.0, 40.0)))
-    // Another page of setup is the same water.
-    p.go(.Tour, 1016)
-    assert !p.slosh.still()
-    p.go(.Sample, 1016)
-    assert p.slosh.still() && p.slosh.ms == 0 && p.slosh.sway().tilt == 0.0
-    p.go(.Welcome, 1032)
-    assert !p.sway(1032, true, .Some(spot_at(300.0, 40.0))) && p.slosh.still()
+    for page in [SetupPage.Live, SetupPage.Sample] {
+        let p = pool()
+        let _ = p.sway(1000, true, .Some(spot_at(0.0, 0.0)))
+        let _ = p.sway(1016, true, .Some(spot_at(80.0, 40.0)))
+        // Another page of setup is the same water.
+        p.go(.Tour, 1016)
+        p.go(.Phone, 1016)
+        assert !p.slosh.still()
+        p.go(page, 1016)
+        assert p.slosh.still() && p.slosh.ms == 0 && p.slosh.sway().tilt == 0.0
+        p.go(.Phone, 1032)
+        assert !p.sway(1032, true, .Some(spot_at(300.0, 40.0))) && p.slosh.still()
+    }
 }
 
 test "moving water draws every frame and never hurries the loop" {
@@ -291,7 +295,7 @@ test "all five scenes fit the smallest window and say their names" {
             right = r.x + r.w
         }
         let steps = ui.key("root").child("setup").child("steps")
-        let .Some(last) = w.rect_of(steps.child("body").child("samples")) else { assert false; return }
+        let .Some(last) = w.rect_of(steps.child("body").child("others").child("samples")) else { assert false; return }
         let .Some(bar) = w.rect_of(steps.child("scenes")) else { assert false; return }
         assert last.y + last.h <= bar.y
     }
@@ -325,6 +329,34 @@ test "a snapshot drag shows the push, the throw and flat water at the end" {
     }
 }
 
+test "loading in the background or under other windows asks for no frames" {
+    let p = pool()
+    p.go(.Loading, 1000)
+    assert p.animate(1016, true) && p.animating(1016, true)
+    // The change of page finishes in one frame, and its entrance in one more.
+    assert p.animate(1032, false) && !p.turning() && p.mood(1032).loading == 1.0
+    assert !p.animate(1048, false) && !p.animating(1048, false)
+    assert p.animate(1500, false)
+    for i in 1..100 { assert !p.animate(1500 + i * 500, false) && !p.animating(1500 + i * 500, false) }
+    p.hidden = true
+    assert !p.animate(60000, true) && !p.animating(60000, true)
+    // The wait for the site is measured from where it began, and motion goes on when it is seen.
+    assert p.since == 1000
+    p.hidden = false
+    assert p.animate(60016, true) && p.animating(60016, true) && !p.turning()
+}
+
+test "a page that fails in the background is shown finished and stays so" {
+    let p = pool()
+    p.go(.Loading, 1000)
+    let _ = p.animate(1000, true)
+    let _ = p.animate(1000 + MOOD_MS, true)
+    p.go(.Failed, 5000)
+    assert p.animate(5000, false) && p.mood(5000).same(SetupPage.Failed.mood())
+    assert !p.animate(5100, false) && p.animate(5500, false) && !p.animate(6000, false)
+    assert !p.animate(9000, true) && p.mood(9000).same(SetupPage.Failed.mood())
+}
+
 test "an entrance still plays in a window that comes forward in time" {
     let p = pool()
     p.since = 1000
@@ -337,20 +369,30 @@ test "Reduce Motion takes effect at once and leaves without a jump" {
     p.clock = 7250
     let _ = p.sway(1000, true, .Some(spot_at(0.0, 0.0)))
     let _ = p.sway(1016, true, .Some(spot_at(80.0, 40.0)))
-    p.go(.Tour, 1016)
+    p.go(.Phone, 1016)
     let _ = p.animate(1032, true)
     assert p.animating(1100, true) && !p.slosh.still()
     assert p.reduce(true, 1100) && !p.reduce(true, 1100)
-    assert p.slosh.still() && p.slosh.ms == 0 && p.near(1100) == 1.0
+    assert p.slosh.still() && p.slosh.ms == 0 && p.mood(1100).same(SetupPage.Phone.mood())
     assert !p.animate(1116, true) && !p.animating(1116, true) && !p.drift(1116, true)
     assert p.reduce(false, 1132)
-    assert !p.turning() && !p.animating(1132, true) && p.near(1132) == 1.0
+    assert !p.turning() && !p.animating(1132, true) && p.mood(1132).same(SetupPage.Phone.mood())
     assert !p.sway(1132, true, .Some(spot_at(600.0, 0.0))) && p.slosh.still()
     assert !p.drift(1132, true) && p.clock == 7250
     assert p.drift(1165, true) && p.clock == 7283
     // It works the same after that.
-    p.go(.Welcome, 1200)
+    p.go(.Loading, 1200)
     assert p.animate(1200, true) && p.turning()
+}
+
+test "Reduce Motion leaves the wait for linking as it was" {
+    let p = pool()
+    p.go(.Loading, 1000)
+    let _ = p.animate(1016, true)
+    assert p.since == 1000
+    assert p.reduce(true, 1100) && p.since == 1000 && !p.animating(1100, true)
+    assert p.reduce(false, 1116) && p.since == 1000 && p.animating(1116, true)
+    assert p.reduce(true, 20000) && p.reduce(false, 20150) && p.since == 1000
 }
 
 test "a page that changes in the background is finished in one frame and stays so" {
@@ -358,12 +400,12 @@ test "a page that changes in the background is finished in one frame and stays s
     p.go(.Tour, 1000)
     assert p.animate(1016, true) && p.animating(1016, true)
     // The change of page finishes in one frame, and its entrance in one more.
-    assert p.animate(1032, false) && !p.turning() && p.near(1032) == 1.0
+    assert p.animate(1032, false) && !p.turning() && p.mood(1032).same(SetupPage.Tour.mood())
     assert !p.animate(1048, false) && !p.animating(1048, false)
     assert p.animate(1500, false)
     for i in 1..100 { assert !p.animate(1500 + i * 500, false) && !p.animating(1500 + i * 500, false) }
-    assert !p.animate(60000, true) && p.near(60000) == 1.0
+    assert !p.animate(60000, true) && p.mood(60000).same(SetupPage.Tour.mood())
     p.hidden = true
     p.go(.Welcome, 61000)
-    assert p.animate(61000, true) && !p.turning() && p.near(61000) == 0.0 && !p.animating(61016, true)
+    assert p.animate(61000, true) && !p.turning() && p.mood(61000).same(Mood {}) && !p.animating(61016, true)
 }

@@ -1,0 +1,256 @@
+namespace desktop
+
+priv shareable extern service Watch {
+    fn scan(pixels: [u8], w: u64, h: u64, mut out: [u8]) -> u64 = "wblood_ui_test_scan";
+    fn unseen() -> u64 = "wblood_ui_test_unseen";
+    /// Return pressed (0), repeated (1) or let go (2) as an AppKit event. 0 when it never came out of the queue.
+    fn strike(phase: u64) -> u64 = "wblood_ui_test_return";
+    fn returns() -> u64 = "wblood_ui_test_returns";
+    fn caret(mut out: [u64]) = "wblood_ui_test_caret";
+    fn move_caret(at: u64, length: u64) = "wblood_ui_test_move_caret";
+    fn command(name: [u8]) = "wblood_ui_test_command";
+    fn sample_yank(mut out: [u8]) -> u64 = "wblood_ui_test_sample_yank";
+    /// Asks the window to close, as ⌘Q does. It hears of it on its next turn. 0 when it can't be asked.
+    fn quit(host: u64) -> u64 = "wblood_ui_test_quit";
+    /// Puts an event in the window's own queue, `a` and `b` in sixteenths of a point. 0 when it had no room.
+    fn post(host: u64, kind: u64, a: i64, b: i64) -> u64 = "wblood_ui_test_post";
+}
+
+@derive(std.Json)
+priv struct Command { op: str, text: str = "", key: u64 = 0, length: u64 = 0 }
+
+@derive(std.Json)
+priv struct Control { label: str, value: str, role: str, on: bool, enabled: bool }
+
+@derive(std.Json)
+priv struct Seen {
+    problem: str = ""
+    scan: str = ""
+    page: str = ""
+    gen: u64 = 0
+    op: str = ""
+    code: str = ""
+    online: bool = false
+    managed: bool = false
+    selected: str = ""
+    draft: str = ""
+    composer: str = ""
+    writing: bool = false
+    focused: bool = false
+    returns: u64 = 0
+    caret: Vec<u64> = []
+    yanked: str = ""
+    jobs: u64 = 0
+    sample: bool = false
+    frames: u64 = 0
+    unseen: bool = false
+    /// The window closed and `Stage.finish` ran. Nothing turns after that.
+    closed: bool = false
+    controls: Vec<Control> = []
+}
+
+priv struct Named { id: ui.Id, control: Control }
+
+priv fn Stage.controls(g: Stage) -> Vec<Named> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = g.w.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let out: Vec<Named> = []
+    for n in nodes {
+        let id = ui.Id { bits: n.id }
+        let role = if g.w.a11y.node(id) is .Some(sem) { sem.role.name() } else { "" }
+        out.push(Named { id, control: Control {
+            label: std.text.from_utf8_lossy(bytes.view_of()[n.label_at.to_u64()..(n.label_at + n.label_len).to_u64()])
+            value: std.text.from_utf8_lossy(bytes.view_of()[n.value_at.to_u64()..(n.value_at + n.value_len).to_u64()])
+            role
+            on: (n.flags & (ui.CHECKED | ui.SELECTED)) != 0
+            enabled: (n.flags & ui.DISABLED) == 0
+        } })
+    }
+    for m in g.w.slab.v.decl.marks {
+        if m.extra != ui.engine.MARK_CLICK_LABEL { continue }
+        let label = std.text.from_utf8_lossy(g.w.slab.v.decl.bytes.view_of()[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()])
+        out.push(Named { id: g.w.slab.v.decl.id[m.node.to_u64()], control: Control { label, value: "", role: "click", on: false, enabled: true } })
+    }
+    out
+}
+
+priv fn page_name(page: SetupPage) -> str {
+    match page {
+        .Sample => "sample"
+        .Welcome => "welcome"
+        .Tour => "tour"
+        .Phone => "phone"
+        .Loading => "loading"
+        .Failed => "failed"
+        .QR => "qr"
+        .Live => "live"
+    }
+}
+
+priv fn Stage.seen(g: Stage) -> Seen needs { Native, Watch } {
+    let d = g.app.device
+    let caret: Vec<u64> = [0, 0, 0]
+    Watch.caret(mut caret)
+    Seen {
+        caret: move caret
+        page: page_name(g.app.setup.page), gen: d.gen, op: d.op.clone(), code: d.code.clone(), online: d.online, managed: d.managed
+        selected: g.app.live.selected.clone(), draft: g.app.live_draft(), composer: composer_text(LIVE_EDITOR)
+        writing: g.placed == LIVE_EDITOR, focused: Native.composer_focused() == 1, returns: Watch.returns()
+        jobs: g.in_flight + g.app.jobs.len(), sample: g.app.setup.sample_started
+        frames: g.frames, unseen: Watch.unseen() == 1
+        controls: [n.control.clone() for n in g.controls()]
+    }
+}
+
+/// The one control `name` stands for, or what is wrong with that name.
+priv fn Stage.named(g: Stage, name: str) -> (Option<ui.Id>, str) {
+    let exact: Vec<ui.Id> = []
+    let close: Vec<ui.Id> = []
+    let words: Vec<ui.Id> = []
+    for n in g.controls() {
+        let c = n.control
+        if !c.enabled || c.role == "heading" || g.w.rect_of(n.id) is .None { continue }
+        if c.role == "text" { if c.label == name { words.push(n.id) } }
+        else if c.label == name { if !exact.contains(n.id) { exact.push(n.id) } }
+        else if c.label.starts_with(name) && !close.contains(n.id) { close.push(n.id) }
+    }
+    let found = if !exact.is_empty() { exact } else if !close.is_empty() { close } else { words }
+    if found.len() != 1 { return (.None, "${found.len()} controls are named $name") }
+    (.Some(found[0]), "")
+}
+
+priv fn Stage.press(mut g: Stage, name: str) -> str {
+    let (found, problem) = g.named(name)
+    let .Some(id) = found else { return problem }
+    if g.click(id) { "" } else { "$name is not on screen" }
+}
+
+/// The same click as events of the host, which the window hears of when it next polls.
+priv fn Stage.post_tap(g: Stage, name: str) -> str needs { ui.WindowHost, Watch } {
+    let (found, problem) = g.named(name)
+    let .Some(id) = found else { return problem }
+    let .Some(r) = g.w.rect_of(id) else { return "$name is not on screen" }
+    let (x, y) = (((r.x + r.w / 2.0) * 16.0).to_i64(), ((r.y + r.h / 2.0) * 16.0).to_i64())
+    for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] { let _ = Watch.post(g.sh.host_handle(), kind.to_u64(), x, y) }
+    ""
+}
+
+/// Return goes to the reply when it has the keyboard, and otherwise to the page as its own window would
+/// pass it on. AppKit beeps at a key nobody takes, so none of those reach it.
+priv fn Stage.strike(mut g: Stage, phase: u64) -> str needs { Native, Watch } {
+    if phase == 2 || Native.composer_focused() == 1 { return if Watch.strike(phase) == 1 { "" } else { "Return got lost" } }
+    g.w.input(mut g.app, ui.Input.Key { key: .Enter })
+    ""
+}
+
+priv fn Stage.scan(g: Stage) -> str needs { ui.WindowHost, Watch } {
+    let size = g.sh.pixel_size()
+    let (w, h) = (size.w.to_u64(), size.h.to_u64())
+    let px: Vec<u8> = Vec.filled(w * h * 4, 0)
+    if px.is_empty() || g.sh.read_pixels(mut px) != px.len() { return "" }
+    let out: Vec<u8> = Vec.filled(4096, 0)
+    let n = Watch.scan(px, w, h, mut out)
+    std.text.from_utf8_lossy(out.view_of()[0..std.num.min(n, out.len())])
+}
+
+/// What the live window does before the rest of a turn, once something was posted to it. A hidden window
+/// polls nothing otherwise. True when it closed, the way `main` closes it.
+priv fn Stage.closes(mut g: Stage, pipes: Pipes, asked: bool) -> bool needs { ui.WindowHost, Native, Clips } {
+    if !asked && !g.app.live.quitting || g.take_input(0) { return false }
+    let _ = g.finish(pipes, FINISH_MS)
+    true
+}
+
+priv fn Stage.obey(mut g: Stage, pipes: Pipes, c: Command, asked: bool, was_closed: bool) -> Seen needs { ui.WindowHost, Native, Clips, Watch } {
+    let problem = ""
+    let scan = ""
+    let yanked = ""
+    let closed = was_closed || (c.op == "state" || c.op == "turn") && g.closes(pipes, asked)
+    match c.op {
+        "state" | "turn" if closed => {}
+        "state" => if !g.settle(pipes, WAIT_MS) { problem = "the window never came to rest" }
+        "turn" => { let _ = g.turn(pipes, 0) }
+        "quit" => if Watch.quit(g.sh.host_handle()) == 0 { problem = "the window can’t be asked to close" }
+        "join" => g.linked = true
+        // Settings are read and saved in `WBLOOD_DATA_HOME` from here on, as in a live window.
+        "settings" => {
+            let file: Vec<u8> = Vec.filled(65536, 0)
+            let n = Native.settings_load(mut file)
+            if n > 0 && n <= file.len() && decode_preferences(file[0..n]) is .Some(p) {
+                g.prefs_probe = true
+                g.app.prefs = g.saved_prefs.accept(.Some(p.clone()))
+            } else { problem = "the settings can’t be read" }
+        }
+        "click" => problem = g.press(c.text)
+        "tap" => problem = g.post_tap(c.text)
+        "scroll" => for _ in 0..c.key { let _ = Watch.post(g.sh.host_handle(), ui.engine.EV_SCROLL.to_u64(), 0, 0) }
+        "press" => if g.ev.find_index({ e => e.kind == 0 }) is .Some(i) {
+            g.ev[i] = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0, a: 0, b: 0, t_ns: std.perf.now_ns() }
+        }
+        "type" => Native.probe_type(c.text)
+        "key" => Native.probe_key(c.key.to_u32(), 0)
+        "return" => problem = g.strike(c.key)
+        "undo" => { let _ = Native.probe_undo(0) }
+        "redo" => { let _ = Native.probe_undo(1) }
+        "paste" => if Native.probe_paste(c.text) == 0 { problem = "the reply took no paste" }
+        "mark" => Native.probe_mark(c.text)
+        "caret" => Watch.move_caret(c.key, c.length)
+        "command" => Watch.command(c.text)
+        "sample_yank" => {
+            let out: Vec<u8> = Vec.filled(4096, 0)
+            let n = Watch.sample_yank(mut out)
+            yanked = std.text.from_utf8_lossy(out.view_of()[0..std.num.min(n, out.len())])
+        }
+        "choose" => g.app.begin_link("existing", c.text)
+        "scan" => scan = g.scan()
+        _ => problem = "unknown command ${c.op}"
+    }
+    let seen = g.seen()
+    seen.problem = problem
+    seen.scan = scan
+    seen.yanked = yanked
+    seen.closed = closed
+    seen
+}
+
+priv fn Stage.follow(mut g: Stage, pipes: Pipes) -> u8 needs { ui.WindowHost, Native, Clips, Watch, std.sys.Stdio } {
+    let input = std.bytes.Bytes.with_capacity(4096)
+    let (asked, closed) = (false, false)
+    loop {
+        let n = std.sys.Stdio.read_in(mut input) catch { std.sys.IoError { .. } => return 1 }
+        if n == 0 { return 0 }
+        if input.view_of()[input.len() - 1] != 10 { continue }
+        let c = std.json.decode_bytes<Command>(input.view_of()) catch { std.json.Bad { .. } => return 1 }
+        input.clear()
+        let seen = g.obey(pipes, c, asked, closed)
+        asked = c.op == "quit" || c.op == "tap" || c.op == "scroll" || asked && c.op != "state" && c.op != "turn"
+        closed = seen.closed
+        let line = std.json.encode(seen)
+        line.push("\n")
+        std.sys.Stdio.write_out(line) catch { std.sys.IoError { .. } => return 1 }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let o = Options { socket: std.os.env("WBLOOD_SOCKET") ?? "", home: std.os.env("WBLOOD_DATA_HOME") ?? "",
+        snapshot: "unused", scene: "setup-welcome", dark: .Some(false), pt: .Some(false) }
+    provide { ui.WindowHost, Native, Clips, PaperInk, Disk, Watch, std.tasks.PoolTasks } {
+        let .Some(g) = move Stage.open(o) else { return 2 }
+        g.attended = true
+        let pipes = Pipes { jobs: std.sync.Channel.new(0), done: std.sync.Channel.new(0) }
+        let code: u8 = 0
+        scope {
+            let worker = fork { serve(o.socket, pipes.jobs, pipes.done, 0, false) }
+            code = g.follow(pipes)
+            std.sync.Channel.close(pipes.jobs)
+            std.sync.Channel.close(pipes.done)
+            std.tasks.Task.join_ok(move worker)
+        }
+        g.sh.close()
+        std.sync.Channel.release(move pipes.jobs)
+        std.sync.Channel.release(move pipes.done)
+        code
+    }
+}

@@ -1,0 +1,136 @@
+/// Long chat lists. Made-up chats only.
+namespace desktop
+
+priv fn many(from: u64, to: u64) -> Vec<DeviceChat> {
+    let out: Vec<DeviceChat> = []
+    for i in from..to { out.push(DeviceChat { id: "c$i@s.whatsapp.net", title: "Person $i", ts: 1767000000 - i, can_send: true }) }
+    out
+}
+
+priv fn live_part(mut s: Inbox, part: u64, more: bool, move chats: Vec<DeviceChat>) {
+    live_tell(mut s, DeviceEvent { event: "chats", part, more, chats: move chats })
+}
+
+/// On screen and inside the list, with room on both sides.
+priv fn live_beside(s: Inbox, w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    let .Some(list) = w.rect_of(ui.key("root").child("cols").child("list")) else { return false }
+    live_inside_window(s, w, id) && r.x >= list.x + 8.0 && r.x + r.w <= list.x + list.w - 8.0
+}
+
+test "a list in parts replaces the last one at once, when it is whole" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    live_do(mut s, "liveOpen:$ANA")
+    s.live_edit("Still here")
+    live_do(mut s, "liveRefresh")
+    let before = s.live.chats.len()
+    let next = preview_chats(LIVE_NOW.to_u64())
+    next.append_move(many(0, 3000))
+    live_part(mut s, 0, true, move next)
+    live_part(mut s, 1, true, many(3000, 4000))
+    // What else comes in between changes nothing about it.
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    live_tell(mut s, DeviceEvent { event: "online" })
+    assert s.live.chats.len() == before && s.live_chat("c0@s.whatsapp.net") is .None
+    live_part(mut s, 2, false, many(4000, 5002))
+    assert s.live.chats.len() == before + 5002 && !s.live.truncated && !s.live.refreshing
+    assert s.live.chats[before].id == "c0@s.whatsapp.net" && s.live.chats[before + 5001].id == "c5001@s.whatsapp.net"
+    assert s.live.coming.chats.is_empty() && s.live.coming.seen == 0
+    // The open chat and its words are where they were, and the oldest chat can be found and opened.
+    assert s.live.selected == ANA && s.live_draft() == "Still here"
+    s.act(.FindAnywhere)
+    s.live.field.set("person 5001")
+    assert s.live_order().len() == 1
+    live_do(mut s, "liveOpen:c5001@s.whatsapp.net")
+    assert s.live.selected == "c5001@s.whatsapp.net" && s.live_draft() == ""
+}
+
+test "a list that starts over or misses a part never mixes with another" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    let before = s.live.chats.len()
+    // The first list is never finished.
+    live_part(mut s, 0, true, many(0, 10))
+    live_part(mut s, 0, true, many(100, 110))
+    live_part(mut s, 1, false, many(110, 115))
+    assert s.live.chats.len() == 15 && s.live.chats[0].id == "c100@s.whatsapp.net"
+    // A part twice, one too early, and one without a start.
+    for parts in [[0u64, 1, 1, 2], [0u64, 2, 3, 4], [1u64, 2, 3, 4]] {
+        for p in parts { live_part(mut s, p, true, many(p * 10, p * 10 + 10)) }
+        live_part(mut s, 5, false, many(50, 60))
+        assert s.live.chats.len() == 15 && s.live.coming.chats.is_empty()
+    }
+    // A plain list ends whatever was on its way.
+    live_part(mut s, 0, true, many(0, 10))
+    live_tell(mut s, DeviceEvent { event: "chats", chats: many(7, 9) })
+    live_part(mut s, 1, false, many(10, 20))
+    assert s.live.chats.len() == 2 && before > 0
+}
+
+test "half a list goes with its connection" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    let gen = s.device.gen
+    live_part(mut s, 0, true, many(0, 10))
+    s.begin_link("existing", "/made/up")
+    assert s.live.coming.chats.is_empty() && s.device.gen != gen
+    s.device_event(DeviceEvent { event: "offline", gen: s.device.gen })
+    // The rest of the old account's list, then a part that says it is this one's.
+    s.device_event(DeviceEvent { event: "chats", gen, part: 1, chats: many(10, 20) })
+    live_part(mut s, 1, false, many(10, 20))
+    assert !s.live.ready && s.live.chats.is_empty()
+    live_tell(mut s, DeviceEvent { event: "chats", chats: many(30, 32) })
+    assert s.live.ready && s.live.chats.len() == 2 && s.live.chats[0].id == "c30@s.whatsapp.net"
+}
+
+test "a list that was cut says so where it ends, and only then" {
+    for (pt, side) in [(false, 260.0f32), (true, 260.0f32), (true, 320.0f32)] {
+        let s = live_shown(820.0, 520.0, false, pt, false)
+        s.look.side = side
+        s.rail.side = side
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        let list = ui.key("root").child("cols").child("list")
+        for truncated in [false, true, false] {
+            live_part(mut s, 0, true, many(0, 5000))
+            live_tell(mut s, DeviceEvent { event: "chats", part: 1, truncated, chats: many(5000, LIVE_CHATS) })
+            live_draw(mut s, mut w, mut sh)
+            s.act(.ListWheel(10000000.0))
+            live_draw(mut s, mut w, mut sh)
+            let said = live_chats_id().index(LIVE_CHATS - 1).child("scope").child("t")
+            assert (w.rect_of(said) is .Some(_)) == truncated
+            assert !truncated || live_beside(s, w, said)
+        }
+        // The same where a search finds nothing.
+        live_tell(mut s, DeviceEvent { event: "chats", truncated: true, chats: many(0, LIVE_CHATS) })
+        s.act(.FindAnywhere)
+        s.live.field.set("zzz")
+        live_draw(mut s, mut w, mut sh)
+        assert live_beside(s, w, list.child("none").child("scope"))
+    }
+}
+
+test "a worker that never stops can't fill memory" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    for p in 0..12u64 { live_part(mut s, p, true, many(p * 1000, p * 1000 + 1000)) }
+    assert s.live.coming.chats.len() == LIVE_CHATS
+    live_part(mut s, 12, false, many(12000, 12001))
+    assert s.live.chats.len() == LIVE_CHATS && s.live.truncated && s.live.chats[LIVE_CHATS - 1].id == "c9999@s.whatsapp.net"
+}
+
+test "thousands of chats with one name are told apart" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    let chats: Vec<DeviceChat> = []
+    // No two of the first 5000 end in the same four digits. The others only differ before the last eight.
+    for i in 0..5000u64 { chats.push(DeviceChat { id: "55119000${10000 + i}@lid", ts: 1 }) }
+    for i in 1..9u64 { chats.push(DeviceChat { id: "${i}00007777@lid", ts: 1 }) }
+    chats.push(DeviceChat { id: "1@lid", title: "Ana", ts: 1 })
+    live_tell(mut s, DeviceEvent { event: "chats", chats: move chats })
+    assert s.live_mark("5511900010000@lid") == "0000" && s.live_mark("5511900014999@lid") == "4999"
+    assert s.live_mark("100007777@lid") == "100007777@lid" && s.live_mark("1@lid") == ""
+}
+
+test "parts survive JSON, and an ordinary list has none" {
+    let e = try { std.json.decode<DeviceEvent>("{\"event\":\"chats\",\"gen\":3,\"chats\":[{\"id\":\"a\"}],\"part\":2,\"more\":true}")? } catch { std.json.Bad { .. } => { assert false; return } }
+    assert e.part == 2 && e.more && !e.truncated && e.chats.len() == 1
+    let plain = try { std.json.decode<DeviceEvent>("{\"event\":\"chats\",\"gen\":3,\"chats\":[],\"truncated\":true}")? } catch { std.json.Bad { .. } => { assert false; return } }
+    assert plain.part == 0 && !plain.more && plain.truncated
+}

@@ -1,4 +1,4 @@
-/// Coming back from a reopened welcome tour, and what the first pages save.
+/// Coming back to the sample chats from setup or a linked account, and what the first pages save.
 namespace desktop
 
 priv fn listing(locked: bool, revision: u64) -> WireResult {
@@ -185,6 +185,57 @@ test "settings changed in the same turn are all saved, and a turn without any co
     assert disk.name == "Lucia" && disk.language == "pt"
 }
 
+test "a chat locked or deleted while a linked account was on screen never comes back" {
+    for deleted in [false, true] {
+        let s = touring()
+        s.act(action("pair"))
+        s.act(action("linkNew"))
+        link_event(mut s, "online", "")
+        assert s.setup.page == .Live
+        s.act(action("deviceDisconnect"))
+        s.device_event(DeviceEvent { gen: s.device.gen, event: "closed" })
+        assert s.setup.page == .Welcome
+        s.act(action("samples"))
+        assert s.setup.page == .Sample && s.open == 0 && s.chats.is_empty() && asked(s, "resume") == 0
+        let next = listing(true, 6)
+        if deleted { next.chats = [some_chat(2, "Lisbon weekend", "group", 3)] }
+        answer(mut s, .Chats, move next)
+        assert s.open == 2 && s.thread_at(1) is .None && s.prefs.launch == "sample"
+    }
+}
+
+test "the samples behind a failed link wait for the archive, and their button says it goes back" {
+    let s = touring()
+    s.w = 820.0
+    s.h = 520.0
+    s.setup.reduced = true
+    s.act(action("pair"))
+    s.act(action("linkNew"))
+    link_event(mut s, "error", "offline")
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(s, mut sh, ui.OutlineText {})
+    assert s.setup.page == .Failed && has_button(w, "Back to chats") && !has_button(w, "Explore sample chats")
+    setup_click(mut s, mut w, named(w, "Back to chats"))
+    assert s.setup.page == .Sample && s.open == 0 && s.chats.is_empty() && !s.device.running && links(s) == 0
+    answer(mut s, .Chats, listing(false, 5))
+    assert s.open == 1 && s.draft(1) == "See you tonight"
+}
+
+test "linking an account leaves a landscape saved in another window alone" {
+    let s = touring()
+    s.act(.Menu { name: "landscape", chat: 0, id: 2 })
+    assert s.acts.len() == 1 && s.acts[0] is .Preferences(field) && field == "landscape" && s.prefs.landscape == 2
+    s.acts.clear()
+    // What the settings file says after the other window saved its own choice.
+    s.prefs.landscape = 4
+    s.act(action("pair"))
+    s.act(action("linkNew"))
+    link_event(mut s, "online", "")
+    assert s.setup.page == .Live && s.prefs.landscape == 4
+    assert s.acts.len() == 1 && s.acts[0] is .Preferences(start) && start == "launch"
+}
+
 test "a chat that never loaded loads when the engine is back after the tour" {
     let s = at_home()
     s.act(.Open(2))
@@ -290,4 +341,48 @@ test "a chat asked for during the tour is the one in view after it" {
     answer(mut s, .Chats, long_list())
     let row = s.side.rows.top(1)
     assert s.open == 2 && row >= s.side.offset() && row + s.side.rows.height(1) <= s.side.offset() + s.side.view
+}
+
+test "back from a linked account, the list is where it was and an unlocked chat gets its reply" {
+    let s = Inbox.new(look_of(1, false))
+    s.memory.on = true
+    s.start()
+    let locked = long_list()
+    locked.chats[1].restricted = true
+    locked.chats[1].locked = true
+    answer(mut s, .Chats, move locked)
+    answer(mut s, .Resume, stored(38, []))
+    s.side.view = ui.engine.units(400.0)
+    s.act(.Open(38))
+    let top = s.side.offset()
+    s.show_setup()
+    s.act(action("pair"))
+    s.act(action("linkNew"))
+    link_event(mut s, "online", "")
+    assert s.setup.page == .Live && top > 0
+    s.act(action("deviceDisconnect"))
+    s.device_event(DeviceEvent { gen: s.device.gen, event: "closed" })
+    s.jobs.clear()
+    s.act(action("samples"))
+    s.fit_side()
+    assert s.side.offset() == 0
+    answer(mut s, .Chats, long_list())
+    assert s.open == 38 && s.side.offset() == top && asked(s, "resume") == 1
+}
+
+test "closing saves a new setting, and opens no panel and sends no linked reply" {
+    let s = Inbox.new(look_of(1, false))
+    s.launch(Options {})
+    s.act(.Menu { name: "landscape", chat: 0, id: 3 })
+    s.act(action("pair"))
+    s.act(action("linkExisting"))
+    s.acts.push(.LiveSend { chat: "1@s.whatsapp.net", by: 1 })
+    s.acts.push(.FocusComposer)
+    let queued = s.acts.clone()
+    assert queued.len() == 4 && !s.setup.sample_started
+    let first = acts_at_close(move std.mem.take(mut s.acts), false)
+    assert first.len() == 1 && first[0] is .Preferences(field) && field == "landscape"
+    let later = acts_at_close(move queued, true)
+    assert later.len() == 2 && later[0] is .Preferences(_) && later[1] is .FocusComposer
+    assert s.jobs.is_empty() && s.device.out.is_empty() && !s.setup.sample_started
 }

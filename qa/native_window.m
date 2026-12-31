@@ -194,6 +194,79 @@ static void check_offers(void) {
     REQUIRE(!hostWindow.visible && !NSApp.active);
 }
 
+// What `chat`'s editor draws, through the same call as a snapshot: the box around it in pixels at 2x and
+// the colour of its most solid pixel.
+static NSRect drawn(uint64_t chat, uint32_t *color) {
+    enum { W = 740, H = 38 };
+    static uint8_t px[W * H * 4];
+    memset(px, 0, sizeof px);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(px, W, H, 8, W * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    REQUIRE(ctx);
+    CGContextTranslateCTM(ctx, 0, H);
+    CGContextScaleCTM(ctx, 2, -2);
+    NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES];
+    [view_for(chat) displayRectIgnoringOpacity:composer_for(chat).contentView.bounds inContext:gc];
+    CGContextRelease(ctx);
+    int left = W, right = -1, top = H, bottom = -1, most = 0;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        const uint8_t *p = px + (y * W + x) * 4;
+        if (p[3] < 32) continue;
+        left = MIN(left, x); right = MAX(right, x); top = MIN(top, y); bottom = MAX(bottom, y);
+        if (p[3] > most) { most = p[3]; *color = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2]; }
+    }
+    return right < 0 ? NSZeroRect : NSMakeRect(left, top, right - left + 1, bottom - top + 1);
+}
+
+static void place_hint(uint64_t chat, const char *hint) {
+    wblood_ui_composer_place(chat, 348, 475, 370, 19, (const uint8_t *)hint, strlen(hint));
+}
+
+// Only the empty reply of a linked chat shows its hint, and nothing can read it as typed words.
+static void check_hint(void) {
+    enum { SAMPLE = 7 };
+    const uint32_t ink = 0x151515, faint = 0x606060;
+    uint32_t color = 0;
+    uint8_t out[64];
+    wblood_ui_composer_style(14, 19, 0, ink, faint, 0x127B4C);
+    wblood_ui_spelling(0);
+    for (NSNumber *other in @[ @(SAMPLE), @(EDITOR) ]) {
+        place_hint(other.unsignedLongLongValue, "Message");
+        REQUIRE(NSIsEmptyRect(drawn(other.unsignedLongLongValue, &color)));
+    }
+    place_hint(LIVE_EDITOR, "Message");
+    WBTextView *tv = view_for(LIVE_EDITOR);
+    NSRect hint = drawn(LIVE_EDITOR, &color);
+    REQUIRE(!NSIsEmptyRect(hint) && color == faint);
+    REQUIRE(tv.string.length == 0 && wblood_ui_composer_text(LIVE_EDITOR, out, sizeof out) == 0);
+    REQUIRE([tv.accessibilityLabel isEqualToString:@"Message"] && ![tv.accessibilityValue length] && !tv.accessibilityPlaceholderValue.length);
+    // The same word typed lands on the same pixels, in the ink.
+    [tv insertText:@"Message" replacementRange:NSMakeRange(NSNotFound, 0)];
+    REQUIRE(NSEqualRects(drawn(LIVE_EDITOR, &color), hint) && color == ink);
+    // A space or a half-typed accent is already something typed.
+    wblood_ui_composer_set(LIVE_EDITOR, (const uint8_t *)" ", 1);
+    REQUIRE(NSIsEmptyRect(drawn(LIVE_EDITOR, &color)));
+    wblood_ui_composer_set(LIVE_EDITOR, NULL, 0);
+    [tv setMarkedText:@"´" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+    REQUIRE(tv.hasMarkedText && NSWidth(drawn(LIVE_EDITOR, &color)) < NSWidth(hint) / 2);
+    wblood_ui_composer_set(LIVE_EDITOR, NULL, 0);
+    REQUIRE(NSEqualRects(drawn(LIVE_EDITOR, &color), hint) && color == faint);
+    // Going offline and changing the look reach an editor that is already there.
+    place_hint(LIVE_EDITOR, "Draft message");
+    REQUIRE(NSWidth(drawn(LIVE_EDITOR, &color)) > NSWidth(hint) && [tv.accessibilityLabel isEqualToString:@"Draft message"]);
+    wblood_ui_composer_style(14, 19, 1, 0xF7F8F8, 0x9C9C9C, 0x28C467);
+    REQUIRE(!NSIsEmptyRect(drawn(LIVE_EDITOR, &color)) && color == 0x9C9C9C);
+    wblood_ui_composer_drop(LIVE_EDITOR);
+    wblood_ui_composer_drop(SAMPLE);
+    wblood_ui_composer_drop(EDITOR);
+    wblood_ui_spelling(1);
+    wblood_ui_composer_style(14, 19, 0, ink, faint, 0x127B4C);
+    place_hint(1, "Marina");
+    wblood_ui_focus_composer(1);
+    REQUIRE(!hostWindow.visible && !NSApp.active);
+}
+
 // Exercise the macOS 15 fallback even on a Mac that normally uses the system icon catalog.
 static void check_dock_icon(void) {
     NSBundle *app = [NSBundle bundleWithURL:[NSURL fileURLWithPath:@"build/WhatsBlood.app" isDirectory:YES]];
@@ -287,10 +360,11 @@ int main(void) {
         press_return(0, NO);
         REQUIRE(drain_sends()==1);
         REQUIRE(wakes>0 && !hostWindow.visible && !NSApp.active);
+        check_hint();
         check_offers();
         printf("{\"geometry_checks\":15,\"buttons_right_pt\":%.1f,\"isolated_selection\":true,"
                "\"shift_return_newline\":true,\"return_sends\":1,\"visible\":false,"
-               "\"settings_roundtrip\":true,\"inline_emoji\":true,\"forward_preserves_draft\":true}\n",edge);
+               "\"settings_roundtrip\":true,\"inline_emoji\":true,\"empty_reply_hint\":true,\"forward_preserves_draft\":true}\n",edge);
     }
     return 0;
 }

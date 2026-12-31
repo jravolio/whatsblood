@@ -1,0 +1,63 @@
+/// The controls for reading further back in a linked chat, one page of synced messages at a time. Another
+/// page is only asked for when the person says so. `Inbox.live_turn` has the rules.
+namespace desktop
+
+/// Above history: what this is, the pages beside it and the way back to the newest messages.
+priv fn live_pages(s: Inbox, mut v: ui.View<Msg>, l: Look, t: LiveThread) {
+    if !t.later { return }
+    let ready = s.live_turns(t)
+    let words = if t.turning != LiveTurn.No || t.asking { s.tr("Carregando…", "Loading…") }
+        else if t.missed { s.tr("Não carregou", "Couldn’t load") }
+        else { s.tr("Mensagens anteriores", "Earlier messages") }
+    let older = s.tr("Mensagens mais antigas", "Older messages")
+    let bar = v.style(ui.Style { bg: paint(l.bar) })
+    // Room for two lines, so no state of it moves the buttons or the messages.
+    v.row("pages", ui.Box { h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(s.margin(), 0.0), style: bar }) { mut v =>
+        say_fill(mut v, "t", words, loose(13.0, ui.FACE_MEDIUM), if t.missed { l.ink } else { l.soft })
+        v.describe_live_polite()
+        v.row("beside", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            live_page_disc(mut v, l, "older", "chevron.up", if t.earlier { older } else { s.tr("$older. Não há mais neste Mac.", "$older. No more on this Mac.") }, ready && t.earlier, action("liveOlder"))
+            live_page_disc(mut v, l, "newer", "chevron.down", s.tr("Mensagens mais novas", "Newer messages"), ready, action("liveNewer"))
+        }
+        let label = s.tr("Mais recentes", "Latest")
+        if ready { push(mut v, l, "latest", label, .Tinted, action("liveLatest")); return }
+        let off = v.style(ui.Style { bg: paint(l.button), hover_bg: paint(l.button), pressed_bg: paint(l.button), color: paint(l.idle), ..push_style(l, .Tinted) })
+        v.button_box("latest", label, .Hug, .Fixed { pt: 28.0 }, off, .Nothing)
+        v.describe(ui.DISABLED, "")
+    }
+    rule(mut v, "pages_edge", l.line)
+}
+
+priv fn live_page_disc(mut v: ui.View<Msg>, l: Look, key: str, symbol: str, label: str, on: bool, move msg: Msg) {
+    let st = v.style(if on { ui.Style { pad: ui.Insets.zero(), ..push_style(l, .Quiet) } } else { ui.Style {} })
+    v.stack(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, style: st }) { mut v =>
+        v.system_symbol("s", symbol, 28.0, 14.0, 1, .Color { color: ui.Color.from_rgb(if on { l.ink } else { l.idle }, 1.0) })
+        unseen_name(mut v, label, 28.0)
+    }
+    v.on_click(if on { move msg } else { .Nothing })
+    if on { v.describe_click_label(label) } else { v.describe(ui.DISABLED, "") }
+}
+
+/// Above the first message: the way to earlier ones on this Mac, or that there are none here. In history
+/// the bar on top has it.
+priv fn live_origin(s: Inbox, mut v: ui.View<Msg>, l: Look, t: LiveThread) {
+    if t.earlier && t.later { return }
+    v.row("origin", ui.Box { justify: .Center, pad: ui.Insets { top: 12.0 } }) { mut v =>
+        if t.earlier { live_earlier(s, mut v, l, t) }
+        else { plaque(mut v, l, s.tr("Mensagens anteriores podem estar só no celular", "Earlier messages may only be on your phone"), small(ui.FACE_REGULAR), l.raised, l.ink) }
+    }
+}
+
+priv fn live_earlier(s: Inbox, mut v: ui.View<Msg>, l: Look, t: LiveThread) {
+    let ready = s.live_turns(t)
+    let words = if t.turning != LiveTurn.No { s.tr("Carregando mensagens…", "Loading messages…") }
+        else if t.missed { s.tr("Não carregou. Tentar de novo", "Couldn’t load. Try again") }
+        else { s.tr("Ver mensagens anteriores", "Show earlier messages") }
+    let st = v.style(if ready { ui.Style { hover_bg: paint(l.chosen), pressed_bg: paint(l.line), ..floating(l) } } else { floating(l) })
+    v.row("earlier", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+        say(mut v, "t", words, plain(ui.FACE_MEDIUM), if ready { l.ink } else { l.idle })
+        v.describe_live_polite()
+    }
+    v.on_click(if ready { action("liveOlder") } else { .Nothing })
+    if !ready { v.describe(ui.DISABLED, "") }
+}

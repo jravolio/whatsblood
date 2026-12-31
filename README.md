@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>A Mac inbox for you. A command line for your&nbsp;agents.</strong><br>
-  Built in <a href="https://blood-lang.org/">Blood</a> with 100,000 sample messages. Runs offline.
+  Built in <a href="https://blood-lang.org/">Blood</a> with an offline archive of 100,000 sample messages.
 </p>
 
 <p align="center">
@@ -27,7 +27,11 @@
 
 An agent can look up a voice note and suggest a reply while you keep typing. It never needs your screen. Your own draft stays separate.
 
-**Offline preview.** All 64 chats are fictional. WhatsBlood has no WhatsApp sign-in, history import, sync, calls or network delivery. Pressing Send adds a message to the local sample archive.
+**The 0.4.1 downloads run offline.** All 64 chats are fictional. Pressing Send adds a message to the local sample archive.
+
+**This source checkout has an unreleased WhatsApp connection.** No download includes it. A [source build](docs/GUIDE.md#build-and-verify) for Mac can [link with a QR code or open a wacli folder you already have](docs/GUIDE.md#connect-whatsapp-on-mac). It shows recent chats and sends text to real people.
+
+**WhatsApp could restrict or ban an account that uses it.** Read [its notice about unofficial apps](https://faq.whatsapp.com/1217634902127718/) before you connect. Messages are saved on your Mac without encryption. Pairing and delivery have not been tested with a real account. The sample inbox, agent CLI and add-ons still work with the local archive only.
 
 ## Run on Mac
 
@@ -37,7 +41,7 @@ The app is signed ad hoc and has no Apple notarization. Gatekeeper may block it.
 
 From version 0.4.1, the first launch opens a [welcome screen](docs/GUIDE.md#first-launch). Pick a landscape, language and theme, then explore the sample chats. You don’t need an account or an internet connection.
 
-**Updating from 0.3.0 or earlier?** Copy out any edits or drafts you want to keep, then quit the app and stop any headless session. Version 0.4.0 starts with a fresh sample archive. Your [previous archive stays on disk](docs/GUIDE.md#what-stays-on-disk) and its contents won’t appear in the new app.
+**Updating from 0.3.0 or earlier?** Copy out any edits or drafts you want to keep, then quit the app and stop any headless session. Versions 0.4.0 and later start with a fresh sample archive. Your [previous archive stays on disk](docs/GUIDE.md#what-stays-on-disk) and its contents won’t appear in the new app.
 
 ## Homebrew
 
@@ -116,6 +120,7 @@ In the [archive test](docs/VERIFICATION.md), three simultaneous readers checked 
 | Give an agent a task | [Agent guide](docs/AGENT.md) · [CLI reference](cli/README.md) |
 | Tailor replies to a conversation | [Writing profiles](docs/VOICE.md) |
 | Run or write a local add-on | [Add-on guide](docs/PLUGINS.md) |
+| Connect WhatsApp from a source build | [Risks and setup](docs/GUIDE.md#connect-whatsapp-on-mac) · [How it works](ARCHITECTURE.md#live-whatsapp-connection) |
 | Customize the window | [Appearance guide](docs/CUSTOMIZATION.md) · [Five examples](examples/themes) |
 | Follow a request from the CLI to SQLite | [Architecture](ARCHITECTURE.md) · [Socket protocol](docs/CONTRACT.md) |
 | Check what works offline | [Feature coverage](docs/PARITY.md) · [Verification](docs/VERIFICATION.md) |

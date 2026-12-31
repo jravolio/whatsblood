@@ -1,0 +1,359 @@
+namespace desktop
+
+priv const FAMILY: str = "120363000000000002@g.us"
+
+priv fn look_at(mut s: Inbox) {
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_draw(mut s, mut w, mut sh)
+}
+
+priv fn unread_of(s: Inbox, id: str) -> u64 { if s.live_chat(id) is .Some(c) { c.unread } else { 9999 } }
+
+priv fn live_listed(s: Inbox) -> Vec<str> { [s.live.chats[i].id.clone() for i in s.live_order()] }
+
+priv fn line_ts(line: u64) -> u64 { 1767000000 + line * 60 }
+
+priv fn leo_list(last: u64, unread: u64) -> Vec<DeviceChat> {
+    let chats = preview_chats(LIVE_NOW.to_u64())
+    for c in mut chats {
+        c.unread = if c.id == LEO { unread } else { 0 }
+        if c.id == LEO { c.ts = line_ts(last); c.preview = "Line $last" }
+    }
+    chats
+}
+
+priv fn list_comes(mut s: Inbox, move chats: Vec<DeviceChat>) { live_tell(mut s, DeviceEvent { event: "chats", chats: move chats }) }
+priv fn rows_come(mut s: Inbox, chat: str, move rows: Vec<DeviceMessage>) { live_tell(mut s, DeviceEvent { event: "messages", chat: chat.clone(), messages: move rows }) }
+
+priv fn leo_open(n: u64, unread: u64) -> Inbox {
+    let s = live_shown(820.0, 520.0, false, false, false)
+    list_comes(mut s, leo_list(n - 1, unread))
+    live_do(mut s, "liveOpen:$LEO")
+    rows_come(mut s, LEO, live_lines(n, 0))
+    s
+}
+
+priv fn leo_read(n: u64, unread: u64) -> Inbox {
+    let s = leo_open(n, unread)
+    s.live_action(.ToLatest)
+    look_at(mut s)
+    live_do(mut s, "liveOpen:$ANA")
+    s
+}
+
+test "a chat read to its end is not unread again when it is reopened" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.live_action(.ToLatest)
+    look_at(mut s)
+    assert unread_of(s, TRAIL) == 0
+    live_do(mut s, "liveOpen:$ANA")
+    list_comes(mut s, preview_chats(LIVE_NOW.to_u64()))
+    assert unread_of(s, TRAIL) == 0 && unread_of(s, OTHER_ANA) == 1 && unread_of(s, FAMILY) == 128
+    live_do(mut s, "liveOpen:$TRAIL")
+    rows_come(mut s, TRAIL, preview_messages(LIVE_NOW.to_u64()))
+    look_at(mut s)
+    let .Some(i) = s.live_at(TRAIL) else { assert false; return }
+    assert s.live.threads[i].fresh == 0 && s.live.threads[i].divider.is_empty() && s.live.threads[i].at_end()
+    for r in s.device.out { assert r.op == "open" }
+}
+
+test "the badge and what VoiceOver says go in the same draw" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    let row = live_chats_id().index(0).child("row")
+    let badge = row.child("words").child("b").child("n")
+    s.active = false
+    live_draw(mut s, mut w, mut sh)
+    assert w.rect_of(badge) is .Some(_) && live_label(w, row).contains("3 unread")
+    s.active = true
+    live_draw(mut s, mut w, mut sh)
+    assert w.rect_of(badge) is .None && !live_label(w, row).contains("unread")
+    assert !s.fit_live(w)
+}
+
+test "next unread goes through every chat once and then stays" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    look_at(mut s)
+    let seen: Vec<str> = []
+    for _ in 0..4 {
+        s.act(.NextUnread)
+        let chat = s.live.selected.clone()
+        seen.push(chat.clone())
+        rows_come(mut s, chat, live_lines(3, 0))
+        look_at(mut s)
+        list_comes(mut s, preview_chats(LIVE_NOW.to_u64()))
+    }
+    assert seen == [OTHER_ANA.clone(), FAMILY.clone(), FAMILY.clone(), FAMILY.clone()]
+    let t = live_shown(1180.0, 760.0, false, false, false)
+    look_at(mut t)
+    for want in [OTHER_ANA, FAMILY, OTHER_ANA] { t.act(.NextUnread); look_at(mut t); assert t.live.selected == want }
+}
+
+test "only the newest messages, on screen in the window in front, count as read" {
+    let s = live_shown(820.0, 520.0, false, false, false)
+    list_comes(mut s, leo_list(2, 3))
+    live_do(mut s, "liveOpen:$LEO")
+    look_at(mut s)
+    assert unread_of(s, LEO) == 3
+    live_tell(mut s, DeviceEvent { event: "error", code: "failed", chat: LEO })
+    look_at(mut s)
+    assert unread_of(s, LEO) == 3
+    live_do(mut s, "liveAgain")
+    look_at(mut s)
+    assert unread_of(s, LEO) == 3
+    rows_come(mut s, LEO, live_lines(3, 0))
+    assert unread_of(s, LEO) == 3
+    look_at(mut s)
+    assert unread_of(s, LEO) == 0
+
+    let e = leo_open(3, 3)
+    rows_come(mut e, LEO, [])
+    look_at(mut e)
+    assert unread_of(e, LEO) == 3
+
+    let a = leo_open(3, 3)
+    a.active = false
+    look_at(mut a)
+    assert unread_of(a, LEO) == 3
+    a.active = true
+    live_do(mut a, "liveDisconnect")
+    look_at(mut a)
+    assert unread_of(a, LEO) == 3
+    live_do(mut a, "liveStay")
+    a.prefs.read = false
+    look_at(mut a)
+    assert unread_of(a, LEO) == 3
+    a.prefs.read = true
+    look_at(mut a)
+    assert unread_of(a, LEO) == 0
+
+    let o = leo_open(3, 3)
+    live_do(mut o, "liveOpen:$ANA")
+    rows_come(mut o, ANA, live_lines(3, 0))
+    look_at(mut o)
+    assert unread_of(o, LEO) == 3
+}
+
+test "history is not the end, and saved messages behind a failure are not the newest" {
+    let s = leo_open(60, 30)
+    look_at(mut s)
+    live_tell(mut s, DeviceEvent { event: "messages", chat: LEO, messages: live_lines(60, 0), earlier: true })
+    live_do(mut s, "liveOlder")
+    live_tell(mut s, DeviceEvent { event: "messages", chat: LEO, messages: [DeviceMessage { id: "old${m.id}", ts: m.ts - 86400, ..m.clone() } for m in live_lines(50, 0)], earlier: true, later: true })
+    look_at(mut s)
+    s.act(.Wheel(100000.0))
+    look_at(mut s)
+    let .Some(i) = s.live_at(LEO) else { assert false; return }
+    assert s.live.threads[i].later && s.live.threads[i].at_end() && unread_of(s, LEO) == 30
+    list_comes(mut s, leo_list(70, 30))
+    live_do(mut s, "liveLatest")
+    look_at(mut s)
+    assert unread_of(s, LEO) == 30
+    rows_come(mut s, LEO, live_lines(60, 0))
+    look_at(mut s)
+    assert !s.live.threads[i].later && unread_of(s, LEO) == 0
+
+    let t = leo_read(5, 2)
+    list_comes(mut t, leo_list(5, 3))
+    live_do(mut t, "liveOpen:$LEO")
+    look_at(mut t)
+    assert unread_of(t, LEO) == 1
+    live_tell(mut t, DeviceEvent { event: "error", code: "failed", chat: LEO })
+    look_at(mut t)
+    assert unread_of(t, LEO) == 1
+    let d = leo_read(5, 2)
+    live_tell(mut d, DeviceEvent { event: "error", code: "failed" })
+    list_comes(mut d, leo_list(5, 3))
+    d.live.down = true
+    live_do(mut d, "liveOpen:$LEO")
+    for _ in 0..2 { look_at(mut d); d.ms += 60000 }
+    assert unread_of(d, LEO) == 1
+}
+
+test "unread messages open at the first of them, which stays marked and still while they are read" {
+    let s = leo_open(60, 30)
+    look_at(mut s)
+    let .Some(i) = s.live_at(LEO) else { assert false; return }
+    let top = s.live.threads[i].list.offset()
+    assert s.live.threads[i].divider == "x30" && !s.live.threads[i].at_end() && unread_of(s, LEO) == 30
+    look_at(mut s)
+    assert s.live.threads[i].list.offset() == top
+    s.act(.Wheel(200.0))
+    look_at(mut s)
+    assert !s.live.threads[i].at_end() && unread_of(s, LEO) == 30
+    s.act(.Wheel(100000.0))
+    let end = s.live.threads[i].list.offset()
+    look_at(mut s)
+    assert unread_of(s, LEO) == 0 && s.live.threads[i].at_end() && s.live.threads[i].list.offset() >= end
+    s.act(.Wheel(-300.0))
+    look_at(mut s)
+    let kept = s.live.threads[i].list.offset()
+    rows_come(mut s, LEO, live_lines(60, 0))
+    list_comes(mut s, leo_list(59, 30))
+    look_at(mut s)
+    assert s.live.threads[i].divider == "x30" && s.live.threads[i].fresh == 30 && s.live.threads[i].list.offset() == kept && unread_of(s, LEO) == 0
+    let h = leo_open(60, 30)
+    look_at(mut h)
+    live_do(mut h, "liveOpen:$ANA")
+    live_do(mut h, "liveOpen:$LEO")
+    rows_come(mut h, LEO, live_lines(60, 0))
+    look_at(mut h)
+    assert h.live.threads[i].divider == "x30" && unread_of(h, LEO) == 30
+}
+
+test "what comes after reading is unread, and only that" {
+    let s = leo_read(60, 30)
+    list_comes(mut s, leo_list(61, 32))
+    assert unread_of(s, LEO) == 2
+    live_do(mut s, "liveOpen:$LEO")
+    rows_come(mut s, LEO, live_lines(62, 0))
+    let .Some(i) = s.live_at(LEO) else { assert false; return }
+    assert s.live.threads[i].fresh == 2 && s.live.threads[i].divider == "x60"
+    look_at(mut s)
+    assert unread_of(s, LEO) == 0
+
+    s.act(.Wheel(-600.0))
+    rows_come(mut s, LEO, live_lines(63, 0))
+    list_comes(mut s, leo_list(62, 33))
+    look_at(mut s)
+    assert unread_of(s, LEO) == 1 && s.live.threads[i].below == 1
+    s.act(.ToLatest)
+    look_at(mut s)
+    assert unread_of(s, LEO) == 0
+    rows_come(mut s, LEO, live_lines(64, 0))
+    list_comes(mut s, leo_list(63, 34))
+    look_at(mut s)
+    assert unread_of(s, LEO) == 0
+    s.active = false
+    rows_come(mut s, LEO, live_lines(65, 0))
+    list_comes(mut s, leo_list(64, 35))
+    look_at(mut s)
+    assert unread_of(s, LEO) == 1
+    s.active = true
+    look_at(mut s)
+    assert unread_of(s, LEO) == 0
+}
+
+priv struct CountStep { last: u64, all: u64, left: u64, kind: str = "" }
+priv struct CountCase { name: str, steps: Vec<CountStep> }
+
+test "a count that falls, starts over or stands still never hides something new" {
+    let cases: Vec<CountCase> = [
+        CountCase { name: "the same again", steps: [CountStep { last: 59, all: 3, left: 0 }] }
+        CountCase { name: "the phone read them, then two came", steps: [CountStep { last: 59, all: 0, left: 0 }, CountStep { last: 61, all: 2, left: 2 }] }
+        CountCase { name: "the phone read one of them, then one came", steps: [CountStep { last: 59, all: 2, left: 0 }, CountStep { last: 60, all: 3, left: 1 }] }
+        CountCase { name: "the phone read them and one came, in one go", steps: [CountStep { last: 60, all: 1, left: 1 }] }
+        CountCase { name: "the phone read them and as many came, in one go", steps: [CountStep { last: 62, all: 3, left: 3 }] }
+        CountCase { name: "the phone read them and more came, in one go", steps: [CountStep { last: 64, all: 5, left: 2 }] }
+        CountCase { name: "one came, then the phone read the three", steps: [CountStep { last: 60, all: 4, left: 1 }, CountStep { last: 60, all: 1, left: 1 }] }
+        CountCase { name: "two came, then the phone read four", steps: [CountStep { last: 61, all: 5, left: 2 }, CountStep { last: 61, all: 1, left: 1 }] }
+        CountCase { name: "a reaction moves only the time", steps: [CountStep { last: 62, all: 3, left: 0, kind: "text" }] }
+        CountCase { name: "a call moves the time and the words", steps: [CountStep { last: 62, all: 3, left: 0, kind: "call" }] }
+        CountCase { name: "marked unread on the phone after it read them", steps: [CountStep { last: 59, all: 0, left: 0 }, CountStep { last: 59, all: 1, left: 1 }] }
+    ]
+    for c in cases {
+        let s = leo_read(60, 3)
+        for x in c.steps {
+            let next = leo_list(x.last, x.all)
+            for o in mut next { if o.id == LEO && !x.kind.is_empty() { o.preview = if x.kind == "call" { "" } else { "Line 59" }; o.preview_kind = if x.kind == "call" { "call" } else { "" } } }
+            list_comes(mut s, move next)
+            assert "${c.name}: ${unread_of(s, LEO)}" == "${c.name}: ${x.left}"
+        }
+    }
+}
+
+test "reading outlives a lost connection and a list without the chat, but not the account" {
+    let s = leo_read(60, 3)
+    live_tell(mut s, DeviceEvent { event: "error", code: "failed" })
+    assert s.live.down && unread_of(s, LEO) == 0
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    list_comes(mut s, leo_list(59, 3))
+    live_tell(mut s, DeviceEvent { event: "online" })
+    assert unread_of(s, LEO) == 0
+    let next = leo_list(59, 3)
+    next.retain { c => c.id != LEO }
+    list_comes(mut s, move next)
+    list_comes(mut s, leo_list(60, 4))
+    assert unread_of(s, LEO) == 1
+    live_tell(mut s, DeviceEvent { event: "closed" })
+    s.device.running = true
+    s.setup.page = .Live
+    live_tell(mut s, DeviceEvent { event: "online" })
+    list_comes(mut s, leo_list(60, 4))
+    assert unread_of(s, LEO) == 4
+}
+
+test "a message the list already counts is unread until it is on screen" {
+    let s = leo_open(5, 1)
+    s.ms = 1000
+    look_at(mut s)
+    assert unread_of(s, LEO) == 0
+    list_comes(mut s, leo_list(5, 2))
+    look_at(mut s)
+    assert unread_of(s, LEO) == 1
+    let left = s.clone()
+    live_do(mut left, "liveOpen:$ANA")
+    look_at(mut left)
+    list_comes(mut left, leo_list(5, 2))
+    assert unread_of(left, LEO) == 1
+    let never = s.clone()
+    never.ms += 60000
+    look_at(mut never)
+    assert unread_of(never, LEO) == 0
+    rows_come(mut s, LEO, live_lines(6, 0))
+    look_at(mut s)
+    assert unread_of(s, LEO) == 0
+    let r = live_shown(820.0, 520.0, false, false, false)
+    list_comes(mut r, leo_list(9, 2))
+    live_do(mut r, "liveOpen:$LEO")
+    rows_come(mut r, LEO, live_lines(5, 0))
+    look_at(mut r)
+    assert unread_of(r, LEO) == 0
+    let edited = leo_list(12, 2)
+    for c in mut edited { if c.id == LEO { c.preview = "Line 4, edited" } }
+    list_comes(mut r, move edited)
+    assert unread_of(r, LEO) == 0
+}
+
+test "the unread filter keeps the open chat until it is left, and lets go of it then" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    look_at(mut s)
+    s.act(.Filter(.Unread))
+    look_at(mut s)
+    assert unread_of(s, TRAIL) == 0 && live_listed(s) == [TRAIL.clone(), OTHER_ANA.clone(), FAMILY.clone()] && s.live.side.len() == 3
+    s.act(.StepChat(1))
+    rows_come(mut s, OTHER_ANA, live_lines(3, 0))
+    look_at(mut s)
+    assert s.live.selected == OTHER_ANA && unread_of(s, OTHER_ANA) == 0
+    assert live_listed(s) == [OTHER_ANA.clone(), FAMILY.clone()] && s.live.side.len() == 2
+    s.live_edit("On my way")
+    s.act(.StepChat(1))
+    rows_come(mut s, FAMILY, live_lines(3, 0))
+    look_at(mut s)
+    assert s.live.selected == FAMILY && live_listed(s) == [FAMILY.clone()]
+    s.act(.Filter(.All))
+    live_do(mut s, "liveOpen:$OTHER_ANA")
+    s.act(.Filter(.Unread))
+    look_at(mut s)
+    assert s.live.selected == OTHER_ANA && s.live_draft() == "On my way" && s.live_editor() && live_listed(s).is_empty()
+
+    let t = leo_open(60, 0)
+    look_at(mut t)
+    t.act(.Filter(.Unread))
+    t.act(.Wheel(-600.0))
+    rows_come(mut t, LEO, live_lines(61, 0))
+    list_comes(mut t, leo_list(60, 1))
+    look_at(mut t)
+    assert live_listed(t) == [LEO.clone()] && unread_of(t, LEO) == 1
+    t.act(.ToLatest)
+    look_at(mut t)
+    assert live_listed(t) == [LEO.clone()] && unread_of(t, LEO) == 0 && t.live.side.len() == 1
+    live_do(mut t, "liveOpen:$ANA")
+    assert live_listed(t).is_empty()
+    live_do(mut t, "liveOpen:$LEO")
+    rows_come(mut t, LEO, live_lines(61, 0))
+    look_at(mut t)
+    assert t.live.selected == LEO && live_listed(t).is_empty()
+}

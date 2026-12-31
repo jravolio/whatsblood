@@ -4,6 +4,7 @@
 //   --attach    Opens the UI on an engine that is already running and does not manage it.
 //   --once ...  Becomes the CLI instead of the UI, on the running session if there is one.
 #include "common.h"
+#include "connector.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <copyfile.h>
@@ -28,7 +29,7 @@ enum { EXIT_USAGE = 64, EXIT_NO_ENGINE = 69, EXIT_LAUNCH = 70, EXIT_BUSY = 75 };
 
 static const double kStartupLimit = 20, kHandoverLimit = 12, kQueueLimit = 30, kOrphanGrace = 3;
 static const off_t kLogLimit = 1 << 20;
-static int data_lock = -1, socket_lock = -1;
+static int data_lock = -1, socket_lock = -1, connector = -1;
 static enum { OPEN, HEADLESS, ATTACH, ONCE } mode;
 static mode_t caller_umask;
 
@@ -57,6 +58,7 @@ __attribute__((noreturn, format(printf, 2, 3))) static void quit(int code, const
     }
     if (data_lock >= 0) close(data_lock);
     if (socket_lock >= 0) close(socket_lock);
+    if (connector >= 0) close(connector); // The worker stops now, not when the alert is dismissed.
     if (may_show_alert()) {
         CFStringRef text = CFStringCreateWithCString(NULL, message, kCFStringEncodingUTF8);
         CFStringRef title = code == EXIT_BUSY ? CFSTR("WhatsBlood is already open") : CFSTR("WhatsBlood could not open");
@@ -67,7 +69,8 @@ __attribute__((noreturn, format(printf, 2, 3))) static void quit(int code, const
     exit(code);
 }
 
-// The UI, supervisor and engine all inherit this. Unix sockets keep working.
+// The UI, supervisor and engine all inherit this. Unix sockets keep working. Only the connector,
+// which has already started by then, does not.
 static void go_offline(void) {
     static const char profile[] = "(version 1)(allow default)"
                                   "(deny network-outbound (remote ip))"
@@ -100,15 +103,43 @@ static void find_contents(char contents[PATH_MAX]) {
     }
 }
 
+static const char *home_folder(void) {
+    const char *home = getenv("HOME");
+    struct passwd *user = home && home[0] == '/' ? NULL : getpwuid(getuid());
+    if (user) home = user->pw_dir;
+    return home && home[0] == '/' ? home : NULL;
+}
+
+static const char *account_home(void) {
+    const char *home = getenv("HOME");
+    struct passwd *user = getpwuid(getuid());
+    const char *own = user ? user->pw_dir : NULL;
+    return own && own[0] == '/' && (!home || strcmp(home, own) == 0) ? own : NULL;
+}
+
+static void default_socket(char out[WBLOOD_SOCKET_MAX]) {
+    snprintf(out, WBLOOD_SOCKET_MAX, "/tmp/wblood-demo-%u/ipc", getuid());
+}
+
+// The sample chats work without it, so a failure only leaves the window with no connection.
+static void start_connector(const char *contents, int argc) {
+    extern char **environ;
+    char program[PATH_MAX], usual[WBLOOD_SOCKET_MAX];
+    const char *home = account_home();
+    default_socket(usual);
+    if (!home || !connector_wanted(argc, environ, usual)) return;
+    if (snprintf(program, sizeof program, "%s/Helpers/wblood-connector", contents) >= (int)sizeof program) return;
+    connector = connector_start(program, home);
+    if (connector < 0) fprintf(stderr, "WhatsBlood: %s\n", wblood_error);
+}
+
 static void choose_paths(char data[PATH_MAX], char sock[PATH_MAX]) {
     const char *override = getenv("WBLOOD_DATA_HOME");
     if (override && *override) {
         if (strlcpy(data, override, PATH_MAX) >= PATH_MAX) quit(EXIT_LAUNCH, "WBLOOD_DATA_HOME is too long.");
     } else {
-        const char *home = getenv("HOME");
-        struct passwd *user = home && home[0] == '/' ? NULL : getpwuid(getuid());
-        if (user) home = user->pw_dir;
-        if (!home || home[0] != '/') quit(EXIT_LAUNCH, "Could not find your home folder.");
+        const char *home = home_folder();
+        if (!home) quit(EXIT_LAUNCH, "Could not find your home folder.");
         if (snprintf(data, PATH_MAX, "%s/Library/Application Support/WhatsBlood Offline", home) >= PATH_MAX)
             quit(EXIT_LAUNCH, "Your home folder path is too long.");
     }
@@ -116,7 +147,7 @@ static void choose_paths(char data[PATH_MAX], char sock[PATH_MAX]) {
     if (override && *override) {
         if (strlcpy(sock, override, PATH_MAX) >= PATH_MAX) quit(EXIT_LAUNCH, "WBLOOD_SOCKET is too long.");
     } else {
-        snprintf(sock, PATH_MAX, "/tmp/wblood-demo-%u/ipc", getuid());
+        default_socket(sock);
     }
     if (strlen(sock) >= WBLOOD_SOCKET_MAX) quit(EXIT_LAUNCH, "WBLOOD_SOCKET must be shorter than %d bytes.", WBLOOD_SOCKET_MAX);
     if (sock[0] != '/' || !*path_leaf(sock)) quit(EXIT_LAUNCH, "WBLOOD_SOCKET must be an absolute path to a socket.");
@@ -130,7 +161,7 @@ static void check_test_paths(const char *data, const char *sock) {
     if ((!shot || !*shot) && (!probe || !*probe)) return;
     const char *override = getenv("WBLOOD_DATA_HOME"), *home = getenv("HOME");
     char default_sock[WBLOOD_SOCKET_MAX], default_data[PATH_MAX];
-    snprintf(default_sock, sizeof default_sock, "/tmp/wblood-demo-%u/ipc", getuid());
+    default_socket(default_sock);
     snprintf(default_data, sizeof default_data, "%s/Library/Application Support/WhatsBlood Offline", home ? home : "");
     if (!override || !*override || strcmp(data, default_data) == 0 || strcmp(sock, default_sock) == 0)
         quit(EXIT_USAGE, "Offscreen tests need a separate WBLOOD_DATA_HOME and WBLOOD_SOCKET.");
@@ -422,10 +453,12 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--once") == 0) mode = ONCE;
     if ((mode == HEADLESS || mode == ATTACH) && argc != 2) quit(EXIT_USAGE, "%s takes no other arguments.", argv[1]);
     caller_umask = umask(077);
-    go_offline();
+    unsetenv(CONNECTOR_ENV);
     char contents[PATH_MAX], engine[PATH_MAX], supervisor[PATH_MAX], seed[PATH_MAX], unused[PATH_MAX];
     char data[PATH_MAX], sock[PATH_MAX], archive[PATH_MAX];
     find_contents(contents);
+    if (mode == OPEN) start_connector(contents, argc);
+    go_offline();
     choose_paths(data, sock);
     check_test_paths(data, sock);
     if (mode == ATTACH) attach(contents, sock, argv);
@@ -469,5 +502,6 @@ int main(int argc, char **argv) {
     // Stdin, because NSTask passes that and nothing else to a window opened from this one.
     if (dup2(windows, STDIN_FILENO) != STDIN_FILENO || fcntl(STDIN_FILENO, F_SETFD, 0) != 0)
         quit(EXIT_LAUNCH, "Could not prepare the window: %s.", strerror(errno));
+    if (connector >= 0 && !connector_hand_over(connector)) quit(EXIT_LAUNCH, "Could not prepare the window: %s.", strerror(errno));
     become("MacOS/WhatsBloodUI", contents, sock, argv);
 }

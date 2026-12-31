@@ -4,13 +4,14 @@ This is the interface between `build/WhatsBloodUI` and the launcher, QA harness 
 
 ## Approach
 
-- The window, layout, text, lists, hit testing, keyboard routing and accessibility tree come from Blood `pkg/ui` (Metal). There is no WebView and no Swift.
+- The window, layout, text, lists, hit testing, keyboard routing and accessibility tree come from Blood `pkg/ui` (Metal). There is no web view.
 - All interaction state is Blood: the open chat, scroll anchors, one composer draft per chat, search, filters, agent suggestions and playback state.
 - `native.m` is a narrow shim. The composer is a real `NSTextView` (dead keys, press-and-hold accents, text replacement, spelling, undo, paste). Voice playback uses `AVAudioPlayer`. It also breaks message text into lines, because the renderer ignores line height for wrapped text, and reads a few system settings.
 - `paper.c` draws the chat wallpaper tile.
 - One loop body, `Stage.turn`, runs the live window, the snapshots and the probe.
 - Socket requests run on one worker thread, so a slow or missing engine never blocks typing or scrolling.
-- Unsent replies and the open chat outlive the app. `memory.blood` holds the rules and the engine stores the text (`resume`, `compose`, `remember` on the application socket only).
+- In the sample inbox, unsent replies and the open chat outlive the app. `memory.blood` holds the rules and the engine stores the text (`resume`, `compose`, `remember` on the application socket only).
+- Live chats come from [wblood-connector](../connector/README.md) over a private socket that `connector_io.c` reads without waiting. They never reach the engine.
 - The sample inbox asks the engine for changes every 150 ms while its window is active and every 500 ms otherwise. An answer with nothing new draws no frame.
 - Dependencies are Blood's own `ui` and `ui.tokens`, pinned in `package.lock`.
 
@@ -45,13 +46,15 @@ Two `blood test` runs cannot share a workspace at the same time: the second is r
 | `WBLOOD_SETUP_MS` | unsigned milliseconds | Clock for the landscape in `setup-*` snapshots. Default `0`. The loop lasts 24000 ms, so `0` and `24000` draw the same frame. When set, the snapshot fails if the [landscape shader](landscape_shader.blood) has no GPU pipeline. [Run the motion check](#setup-motion). |
 | `WBLOOD_SETUP_DRAG` | `dx,dy,ms` | Moves the hidden window before a `setup-*` snapshot. `dx` and `dy` are points and may be negative. The move eases over 320 ms. `ms` is the time since it began, including any settling after it. |
 
+The launcher also sets `WBLOOD_UI_LINK` to hand the connector's socket to the first window. Don't set it yourself. The launcher drops any value it is given. It starts no connector if any `WBLOOD_` variable is set other than `WBLOOD_VARIANT`, `WBLOOD_THEME`, `WBLOOD_LANGUAGE`, `WBLOOD_SIZE` or `WBLOOD_SOCKET` with its default path, or if `HOME` is not the account's own. See [which launches can connect](../packaging/README.md#which-launches-can-connect).
+
 If both `WBLOOD_PROBE` and `WBLOOD_SNAPSHOT` are set, the probe wins.
 
 ## Offscreen modes
 
 Snapshot and probe modes never open a window on screen, activate the app, show a Dock icon or post global input events. The scene renders through the same Metal pipeline as the live window. The composer is the same `NSTextView` class in a window that is never ordered in, drawn into the image at its laid-out position. The window frame and traffic lights are absent because there is no window. Neither mode touches the general pasteboard. Voice notes play through the real player at volume 0.
 
-A snapshot marks nothing as read. The probe stands in for a person, so it does.
+Neither mode gets a connector, reads a WhatsApp account folder or shows a real pairing code. A snapshot marks nothing as read. The probe stands in for a person, so it does.
 
 ### Snapshot scenes
 
@@ -59,6 +62,10 @@ A snapshot marks nothing as read. The probe stands in for a person, so it does.
 |---|---|
 | `setup-welcome` | Welcome in Lagoon, Dunes, Summit, Orbit or Blood (`WBLOOD_VARIANT` from 1 to 5). Lagoon without a variant, as on a fresh install |
 | `setup-tour` | The tour of the sample chats, over the closer view of the chosen landscape |
+| `setup-phone`, `setup-android` | The page that states the risks and offers both ways to connect, with iPhone or Android selected |
+| `setup-loading`, `setup-failed` | Offline previews of progress and recovery, each with its own treatment of the chosen landscape |
+| `setup-qr` | The pairing page with a placeholder where the code goes. It cannot link anything. No QA run captures it. |
+| `setup-live`, `setup-offline` | Invented live chats while online, and the same chats readable with sending off |
 | `inbox` | Chat 1 open at the newest message |
 | `nav`, `list`, `row`, `muteMenu`, `chat`, `message` | Profile navigation, list filters, conversation actions, mute durations and message actions |
 | `settings`, `moreSettings`, `settingsSearch` | Top, scrolled and filtered settings |
@@ -192,7 +199,7 @@ Timings are in microseconds and end when a frame is handed to the GPU. `arrival_
 
 [recorded.py](../qa/recorded.py) creates a two-second AAC file from the spoken fixture in a temporary archive, then runs the signed application in two dedicated probe scenes. `recorded` goes from the review screen through sending, seeking, waveform calculation and playback at zero volume. `missingClip` checks the same message after the test moves its file. Neither scene opens a microphone. The file picker, system authentication and microphone permission panel require a live user action.
 
-Settings describes the local sample under Account and About WhatsBlood. Every send appends to this archive only.
+Every send in a probe or snapshot appends to its sample archive only. The [linked window tests](../qa/link_window.md) have their own driver and never use this probe.
 
 ## Setup motion
 
@@ -204,9 +211,15 @@ The welcome runs in both themes for all five landscapes, at 23800, 23900, 0, 100
 - The ground must move between 0 and 6000 ms.
 - Every pair of landscapes must differ in all four regions.
 
-With no variant set, the welcome must match Lagoon. The run also checks that the starter sample contains the chats and voice note the tour mentions. It captures the tour in Lagoon at 1180x760 in English, and both pages at 820x520 in Portuguese, without comparing them.
+With no variant set, the welcome must match Lagoon. The run also checks that the starter sample contains the chats and voice note the tour mentions.
 
-In Lagoon and Blood it drags the hidden window right, left and along the vertical axis. Halfway through, each drag must differ from the others and from the landscape at rest. Ten seconds after the drag to the right began, the resting frame must be back. The 74 images go to `artifacts/setup/`. Check how a real drag feels in a live window.
+These pages are captured in Lagoon for review by eye, without comparing them:
+
+- `setup-phone`, `setup-android`, `setup-loading`, `setup-failed`, `setup-live` and `setup-offline` at 1180x760 in Portuguese
+- the tour at 1180x760 in English
+- the welcome and the tour at 820x520 in Portuguese
+
+In Lagoon and Blood it drags the hidden window right, left and along the vertical axis. Halfway through, each drag must differ from the others and from the landscape at rest. Ten seconds after the drag to the right began, the resting frame must be back. The images go to `artifacts/setup/`. Check how a real drag feels in a live window.
 
 CI runs `qa/desktop.py setup-smoke`, which renders Lagoon and Dunes once each. It fails if the Metal shader does not register or both show the same backdrop.
 
@@ -214,10 +227,12 @@ These snapshots skip preference files. Saving the first launch choice and reopen
 
 ### Live first launch
 
-Use a throwaway `WBLOOD_DATA_HOME` and `WBLOOD_SOCKET`. Pick a landscape, language and theme, then quit before opening the inbox. The next launch must show the welcome with those choices. Open the sample chats and relaunch. The inbox must open directly.
+Use a throwaway `WBLOOD_DATA_HOME` and `WBLOOD_SOCKET`. Such a launch has no WhatsApp connection. Pick a landscape, language and theme, then quit before opening the inbox. The next launch must show the welcome with those choices. Open the sample chats and relaunch. The inbox must open directly.
 
 ## README captures
 
 On Apple silicon, run `./scripts/local binaries seed` from the repository root, then `/usr/bin/python3 -B qa/desktop.py readme`. This captures the English interface in light and dark, starting with `setup-welcome`, using a separate synthetic archive for each scene. The welcome files end in `-at0ms.png` because that scene sets the shader clock. Full windows go to `artifacts/readme/`.
+
+`./scripts/local gallery` also captures `setup-welcome`, `setup-phone` and `setup-live` in English, in both themes. They go to `artifacts/designs/`.
 
 Run `/usr/bin/python3 -B qa/customization.py` for the [Slate comparison](../docs/screenshots/README.md#try-slate). In `artifacts/customization/`, `none-*` shows the original inbox, `example-slate-*` shows Slate and `custom-look-*` shows its settings.

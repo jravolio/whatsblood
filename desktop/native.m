@@ -32,7 +32,11 @@ extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods,
 #define QUEUE_CAP 64
 
 enum { MOD_CMD = 1, MOD_SHIFT = 2, MOD_OPT = 4, MOD_CTRL = 8 };
-enum { CMD_SEND = 1, CMD_ESCAPE = 2, CMD_TEXT = 3, CMD_FOCUS = 4, CMD_AUTH_YES = 5, CMD_AUTH_NO = 6, CMD_OFFER = 7, CMD_CHORD = 100 };
+enum { CMD_SEND = 1, CMD_ESCAPE = 2, CMD_TEXT = 3, CMD_FOCUS = 4, CMD_AUTH_YES = 5, CMD_AUTH_NO = 6, CMD_OFFER = 7, CMD_RETURN = 8, CMD_CHORD = 100 };
+// message_views.blood and device_window.blood name these: an edited message or caption, and the reply
+// to a chat of a linked account. Every other number is a sample chat's own.
+#define EDITOR UINT64_MAX
+#define LIVE_EDITOR (UINT64_MAX - 1)
 // paste.blood names these.
 enum { OFFER_NOTHING, OFFER_FILE, OFFER_PICTURE, OFFER_MANY, OFFER_TOO_LARGE, OFFER_UNREADABLE };
 
@@ -68,10 +72,13 @@ static NSColor *color_of(uint32_t rgb) {
 
 void wblood_ui_wake(uint64_t host) { (void)blood_ui_post_event(host, WBLOOD_WAKE_KIND, 0, 0, 0); }
 
-static void enqueue(uint64_t command) {
-    if (g_queue_len > 0 && g_queue[g_queue_len - 1] == command && command < CMD_CHORD && command != CMD_SEND) return;
-    if (g_queue_len < QUEUE_CAP) g_queue[g_queue_len++] = command;
+static BOOL enqueue(uint64_t command) {
+    BOOL each = command >= CMD_CHORD || command == CMD_SEND || command == CMD_RETURN;
+    if (g_queue_len > 0 && g_queue[g_queue_len - 1] == command && !each) return YES;
+    BOOL room = g_queue_len < QUEUE_CAP;
+    if (room) g_queue[g_queue_len++] = command;
     if (!g_offscreen) wblood_ui_wake(g_host);
+    return room;
 }
 
 uint64_t wblood_ui_take_command(void) {
@@ -190,14 +197,82 @@ uint64_t wblood_ui_offer_take(uint64_t *info, size_t info_cap, uint8_t *name, si
 
 void wblood_ui_offer_release(void) { forget_offer(); }
 
+// The clock of the window's own events, so a click and an edit can be put in order.
+static uint64_t uptime_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+static uint64_t bytes_before(NSUInteger at, NSString *s) {
+    return at == NSNotFound ? UINT64_MAX : [[s substringToIndex:MIN(at, s.length)] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+}
+
+@interface WBReturn : NSObject
+@property(nonatomic, copy) NSString *text;
+@property(nonatomic) uint64_t from, at;
+@end
+@implementation WBReturn
+@end
+
+// One edit: where it starts, the words it left, whether some of them are still being composed and when.
+@interface WBStep : NSObject
+@property(nonatomic, copy) NSString *text;
+@property(nonatomic) NSUInteger from;
+@property(nonatomic) BOOL composing;
+@property(nonatomic) uint64_t at;
+@end
+@implementation WBStep
+@end
+
+@interface WBEdits : NSObject <NSTextStorageDelegate>
+@property(nonatomic) NSUInteger from, count;
+// The edits since the window last looked, the words it saw then and when the last of those came in.
+@property(nonatomic, strong) NSMutableArray<WBStep *> *steps;
+@property(nonatomic, copy) NSString *seen;
+@property(nonatomic) BOOL seenComposing;
+@property(nonatomic) uint64_t seenAt;
+@end
+@implementation WBEdits
+- (void)sawText:(NSString *)text {
+    self.from = NSNotFound;
+    if (self.steps.count) {
+        self.seenAt = self.steps.lastObject.at;
+        self.seenComposing = self.steps.lastObject.composing;
+    }
+    [self.steps removeAllObjects];
+    self.seen = text;
+}
+- (void)textStorage:(NSTextStorage *)storage didProcessEditing:(NSTextStorageEditActions)mask range:(NSRange)range changeInLength:(NSInteger)delta {
+    if (!(mask & NSTextStorageEditedCharacters)) return;
+    self.from = MIN(self.from, range.location);
+    self.count++;
+    WBStep *step = [WBStep new];
+    step.text = storage.string;
+    step.from = range.location;
+    step.composing = storage.layoutManagers.firstObject.firstTextView.hasMarkedText;
+    step.at = uptime_ns();
+    [self.steps addObject:step];
+    // The hint can be wider than the letters that replace it.
+    for (NSLayoutManager *lines in storage.layoutManagers) lines.firstTextView.needsDisplay = YES;
+}
+@end
+
 @interface WBTextView : NSTextView
 @property(nonatomic, strong) NSUndoManager *ownUndo;
 @property(nonatomic) uint64_t chat;
 @property(nonatomic) BOOL droppingFile;
+@property(nonatomic, strong) WBEdits *edits;
+@property(nonatomic, strong) NSMutableArray<WBReturn *> *returns;
+@property(nonatomic, copy) NSString *killed, *hint;
+@property(nonatomic) NSUInteger killSpot, killCount;
 @end
 
 @implementation WBTextView
 - (NSUndoManager *)undoManager { return self.ownUndo; }
+
+- (uint64_t)takeEdits {
+    if (!self.edits || self.textStorage.delegate != self.edits) return 0;
+    NSUInteger from = self.edits.from;
+    self.edits.from = NSNotFound;
+    return bytes_before(from, self.string);
+}
 
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
     if (self.window.firstResponder == self && !self.hasMarkedText && take_chord(e, self.string.length == 0)) return YES;
@@ -217,16 +292,82 @@ void wblood_ui_offer_release(void) { forget_offer(); }
     BOOL plain = !(e.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagOption));
     // The Return that opened the inbox can still be down when a kept draft takes the keyboard.
     if (plain && e.type == NSEventTypeKeyDown && e.isARepeat && !self.hasMarkedText) return;
-    if (plain && !self.hasMarkedText) enqueue(CMD_SEND);
-    else [self insertNewlineIgnoringFieldEditor:sender];
+    if (!plain || self.hasMarkedText) [self insertNewlineIgnoringFieldEditor:sender];
+    else if (self.chat != LIVE_EDITOR) enqueue(CMD_SEND);
+    else if (enqueue(CMD_RETURN)) {
+        WBReturn *found = [WBReturn new];
+        found.text = self.string;
+        found.from = [self takeEdits];
+        found.at = uptime_ns();
+        [self.returns addObject:found];
+    }
 }
 
 - (void)cancelOperation:(id)sender { enqueue(CMD_ESCAPE); }
 
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selected replacementRange:(NSRange)range {
+    [super setMarkedText:string selectedRange:selected replacementRange:range];
+    // Taking back a half-typed accent still counts as marked text while its own edit is processed.
+    self.edits.steps.lastObject.composing = self.hasMarkedText;
+}
+
+// An empty live reply shows its hint, laid out like typed words so the first letter lands where the
+// hint was. It is only drawn: never part of the text, a selection or a draft.
+- (void)drawRect:(NSRect)dirty {
+    [super drawRect:dirty];
+    if (self.chat != LIVE_EDITOR || self.string.length || !self.hint.length) return;
+    NSMutableDictionary *look = [self.typingAttributes mutableCopy];
+    look[NSForegroundColorAttributeName] = g_faint;
+    // A layout manager does not keep its text alive.
+    NS_VALID_UNTIL_END_OF_SCOPE NSTextStorage *words = [[NSTextStorage alloc] initWithString:self.hint attributes:look];
+    NSLayoutManager *lines = [[NSLayoutManager alloc] init];
+    NSTextContainer *room = [[NSTextContainer alloc] initWithSize:self.textContainer.size];
+    room.lineFragmentPadding = 0;
+    room.maximumNumberOfLines = 1;
+    room.lineBreakMode = NSLineBreakByTruncatingTail;
+    [lines addTextContainer:room];
+    [words addLayoutManager:lines];
+    [lines drawGlyphsForGlyphRange:[lines glyphRangeForTextContainer:room] atPoint:self.textContainerOrigin];
+}
+
+- (BOOL)kill:(SEL)extend orNext:(SEL)next {
+    if (self.chat != LIVE_EDITOR) return NO;
+    if (self.hasMarkedText || !self.isEditable) return YES;
+    NSRange was = self.selectedRange;
+    BOOL more = self.killed && !was.length && was.location == self.killSpot && self.edits.count == self.killCount;
+    if (!was.length || !next) [self tryToPerform:extend with:self];
+    if (next && !self.selectedRange.length) [self tryToPerform:next with:self];
+    NSRange gone = self.selectedRange;
+    if (!gone.length) return YES;
+    NSString *words = [self.string substringWithRange:gone];
+    [self breakUndoCoalescing];
+    [self insertText:@"" replacementRange:gone];
+    if (!more) self.killed = words;
+    else self.killed = gone.location < was.location ? [words stringByAppendingString:self.killed] : [self.killed stringByAppendingString:words];
+    self.killSpot = self.selectedRange.location;
+    self.killCount = self.edits.count;
+    return YES;
+}
+- (BOOL)killForward:(SEL)extend { return [self kill:extend orNext:@selector(moveForwardAndModifySelection:)]; }
+- (BOOL)killBackward:(SEL)extend { return [self kill:extend orNext:@selector(moveBackwardAndModifySelection:)]; }
+- (void)deleteToEndOfLine:(id)sender { if (![self killForward:@selector(moveToEndOfLineAndModifySelection:)]) [super deleteToEndOfLine:sender]; }
+- (void)deleteToBeginningOfLine:(id)sender { if (![self killBackward:@selector(moveToBeginningOfLineAndModifySelection:)]) [super deleteToBeginningOfLine:sender]; }
+- (void)deleteToEndOfParagraph:(id)sender { if (![self killForward:@selector(moveToEndOfParagraphAndModifySelection:)]) [super deleteToEndOfParagraph:sender]; }
+- (void)deleteToBeginningOfParagraph:(id)sender { if (![self killBackward:@selector(moveToBeginningOfParagraphAndModifySelection:)]) [super deleteToBeginningOfParagraph:sender]; }
+- (void)deleteWordForward:(id)sender { if (![self killForward:@selector(moveWordForwardAndModifySelection:)]) [super deleteWordForward:sender]; }
+- (void)deleteWordBackward:(id)sender { if (![self killBackward:@selector(moveWordBackwardAndModifySelection:)]) [super deleteWordBackward:sender]; }
+- (void)deleteToMark:(id)sender { if (![self kill:@selector(selectToMark:) orNext:NULL]) [super deleteToMark:sender]; }
+- (void)yank:(id)sender {
+    if (self.chat != LIVE_EDITOR) { [super yank:sender]; return; }
+    if (!self.killed.length || self.hasMarkedText) return;
+    [self breakUndoCoalescing];
+    [self insertText:self.killed replacementRange:self.selectedRange];
+}
+
 // Only a conversation's own composer in a window someone uses takes files, and never in the middle of
 // a half-typed accent.
 - (BOOL)takesFiles {
-    return !g_offscreen && self.chat && self.chat == g_shown && self.chat != UINT64_MAX && self.isEditable && !self.hasMarkedText;
+    return !g_offscreen && self.chat && self.chat == g_shown && self.chat < LIVE_EDITOR && self.isEditable && !self.hasMarkedText;
 }
 
 - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
@@ -242,7 +383,15 @@ void wblood_ui_offer_release(void) { forget_offer(); }
     [super paste:sender];
 }
 
+// Every paste, drop and service ends here. A linked chat only sends words, and a file would put its
+// name or path in the message.
+- (BOOL)readSelectionFromPasteboard:(NSPasteboard *)pb type:(NSPasteboardType)type {
+    if (self.chat == LIVE_EDITOR && offers_attachment(pb)) return NO;
+    return [super readSelectionFromPasteboard:pb type:type];
+}
+
 - (NSArray<NSPasteboardType> *)acceptableDragTypes {
+    if (self.chat == LIVE_EDITOR) return @[ NSPasteboardTypeString ];
     NSMutableArray<NSPasteboardType> *types = [[super acceptableDragTypes] mutableCopy] ?: [NSMutableArray array];
     for (NSPasteboardType t in @[ NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF, UTTypeJPEG.identifier, UTTypeHEIC.identifier, UTTypeGIF.identifier ])
         if (![types containsObject:t]) [types addObject:t];
@@ -255,11 +404,13 @@ void wblood_ui_offer_release(void) { forget_offer(); }
 }
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
+    if (self.chat == LIVE_EDITOR && offers_attachment(info.draggingPasteboard)) return NSDragOperationNone;
     self.droppingFile = info.draggingSource != self && [self takesFiles] && offers_attachment(info.draggingPasteboard);
     return self.droppingFile ? info.draggingSourceOperationMask & NSDragOperationCopy : [super draggingEntered:info];
 }
 
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
+    if (self.chat == LIVE_EDITOR && offers_attachment(info.draggingPasteboard)) return NSDragOperationNone;
     return self.droppingFile ? info.draggingSourceOperationMask & NSDragOperationCopy : [super draggingUpdated:info];
 }
 
@@ -350,6 +501,7 @@ static void restyle(WBTextView *tv) {
     tv.appearance = [NSAppearance appearanceNamed:g_dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     if (tv.string.length > 0)
         [tv.textStorage setAttributes:tv.typingAttributes range:NSMakeRange(0, tv.textStorage.length)];
+    else if (tv.hint) tv.needsDisplay = YES;
 }
 
 static NSScrollView *composer_for(uint64_t chat) {
@@ -380,6 +532,14 @@ static NSScrollView *composer_for(uint64_t chat) {
     tv.textContainer.lineFragmentPadding = 0;
     tv.textContainer.widthTracksTextView = YES;
     restyle(tv);
+    if (chat == LIVE_EDITOR) {
+        (void)tv.layoutManager;
+        tv.returns = [NSMutableArray array];
+        tv.edits = [WBEdits new];
+        tv.edits.steps = [NSMutableArray array];
+        [tv.edits sawText:@""];
+        tv.textStorage.delegate = tv.edits;
+    }
     box.documentView = tv;
     [g_holder addSubview:box];
     [tv updateDragTypeRegistration];
@@ -388,6 +548,7 @@ static NSScrollView *composer_for(uint64_t chat) {
 }
 
 static WBTextView *view_for(uint64_t chat) { return (WBTextView *)composer_for(chat).documentView; }
+void wblood_ui_focus_scene(void);
 
 // `host` is a live pkg/ui window, or a headless one with `offscreen` set. Offscreen, the composer
 // lives in a window that is never ordered in, and the app never activates or shows a Dock icon. That
@@ -407,6 +568,8 @@ uint64_t wblood_ui_init(uint64_t host, uint64_t offscreen, double w, double h) {
             g_window.releasedWhenClosed = NO;
         } else {
             g_window = (__bridge NSWindow *)blood_mac_nswindow(host);
+            // macOS would keep a picture of the window, and a linked chat with it, to restore later.
+            g_window.restorable = NO;
         }
         g_holder = g_window.contentView;
         return g_holder != nil;
@@ -435,7 +598,9 @@ void wblood_ui_composer_place(uint64_t chat, double x, double y, double w, doubl
         g_shown = chat;
         if (!box) return;
         NSString *next = text_of(hint, hint_len);
-        ((WBTextView *)box.documentView).accessibilityLabel = next;
+        WBTextView *tv = (WBTextView *)box.documentView;
+        tv.accessibilityLabel = next;
+        if (chat == LIVE_EDITOR && ![tv.hint isEqualToString:next]) { tv.hint = next; tv.needsDisplay = YES; }
         CGFloat top = g_holder.isFlipped ? y : g_holder.bounds.size.height - y - h;
         NSRect frame = NSMakeRect(x, top, w, h);
         if (!NSEqualRects(box.frame, frame)) box.frame = frame;
@@ -499,7 +664,117 @@ void wblood_ui_composer_set(uint64_t chat, const uint8_t *bytes, size_t len) {
                                                                             attributes:tv.typingAttributes]];
         tv.selectedRange = NSMakeRange(tv.string.length, 0);
         [tv.ownUndo removeAllActions];
+        [tv.edits sawText:tv.string];
+        [tv.returns removeAllObjects];
         tv.needsDisplay = YES;
+    }
+}
+
+static WBTextView *existing_view(uint64_t chat) { return (WBTextView *)g_composers[@(chat)].documentView; }
+
+uint64_t wblood_ui_composer_changed(uint64_t chat) {
+    @autoreleasepool {
+        WBTextView *tv = existing_view(chat);
+        if (!tv) return UINT64_MAX;
+        uint64_t from = [tv takeEdits];
+        [tv.edits sawText:tv.string];
+        return from;
+    }
+}
+
+// How many Returns the window has not handled yet.
+uint64_t wblood_ui_composer_waiting(uint64_t chat) {
+    @autoreleasepool { return existing_view(chat).returns.count; }
+}
+
+// Makes a click on Send the Return it stands for: next in line, with the words of that moment. By the
+// time the window hears of a click, the editor has every key of the same poll. The click came at `first`,
+// or by `last` when the window can't tell which event it was. Returns 0 and changes nothing when that
+// leaves the words in doubt, when a Return was there before it, or while an accent or a Japanese word was
+// still being composed. VoiceOver can press Send in the middle of one, with the keyboard still in the reply.
+uint64_t wblood_ui_composer_click(uint64_t chat, uint64_t first, uint64_t last) {
+    @autoreleasepool {
+        WBTextView *tv = existing_view(chat);
+        WBEdits *edits = tv.edits;
+        WBReturn *next = tv.returns.firstObject;
+        if (!edits || tv.textStorage.delegate != edits || first < edits.seenAt || (next && next.at <= last)) return 0;
+        NSString *text = edits.seen;
+        BOOL composing = edits.seenComposing;
+        NSUInteger before = NSNotFound, after = NSNotFound;
+        for (WBStep *step in edits.steps) {
+            if (step.at > first && step.at <= last) return 0;
+            if (step.at <= first) {
+                text = step.text;
+                composing = step.composing;
+                before = MIN(before, step.from);
+            } else if (!next || step.at <= next.at) after = MIN(after, step.from);
+        }
+        if (composing) return 0;
+        WBReturn *click = [WBReturn new];
+        click.text = text;
+        click.from = bytes_before(before, text);
+        click.at = first;
+        if (next) next.from = bytes_before(after, next.text);
+        else edits.from = after;
+        [tv.returns insertObject:click atIndex:0];
+        return 1;
+    }
+}
+
+uint64_t wblood_ui_composer_return(uint64_t chat, uint64_t *info, size_t info_cap, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        NSMutableArray<WBReturn *> *returns = existing_view(chat).returns;
+        if (info_cap < 3 || !returns.count) return 0;
+        const char *s = returns[0].text.UTF8String ?: "";
+        size_t n = strlen(s);
+        info[0] = n;
+        info[1] = returns[0].from;
+        info[2] = returns[0].at;
+        if (n > cap) return 1;
+        memcpy(out, s, n);
+        [returns removeObjectAtIndex:0];
+        return 1;
+    }
+}
+
+uint64_t wblood_ui_composer_cut(uint64_t chat, uint64_t bytes) {
+    @autoreleasepool {
+        WBTextView *tv = existing_view(chat);
+        if (!tv || tv.hasMarkedText) return 0;
+        const char *s = tv.string.UTF8String;
+        NSString *sent = s && bytes <= strlen(s) ? [[NSString alloc] initWithBytes:s length:bytes encoding:NSUTF8StringEncoding] : nil;
+        NSUInteger n = sent.length;
+        if (!n || tv.edits.from < n) return 0;
+        NSRange at = tv.selectedRange;
+        NSUInteger start = MAX(at.location, n) - n, end = MAX(NSMaxRange(at), n) - n;
+        [tv breakUndoCoalescing];
+        [tv.textStorage deleteCharactersInRange:NSMakeRange(0, n)];
+        [tv.ownUndo removeAllActions];
+        tv.selectedRange = NSMakeRange(start, end - start);
+        [tv scrollRangeToVisible:tv.selectedRange];
+        [tv.edits sawText:tv.string];
+        tv.needsDisplay = YES;
+        return 1;
+    }
+}
+
+// The next composer for `chat` is a new view, so nothing typed, undone or ignored by the spelling
+// checker in this one can come back.
+void wblood_ui_composer_drop(uint64_t chat) {
+    @autoreleasepool {
+        NSScrollView *box = g_composers[@(chat)];
+        if (!box) return;
+        WBTextView *tv = (WBTextView *)box.documentView;
+        if (g_window.firstResponder == tv) wblood_ui_focus_scene();
+        [tv unmarkText];
+        [tv.ownUndo removeAllActions];
+        [NSSpellChecker.sharedSpellChecker closeSpellDocumentWithTag:tv.spellCheckerDocumentTag];
+        tv.string = @"";
+        [tv.returns removeAllObjects];
+        tv.killed = nil;
+        [box removeFromSuperview];
+        [g_composers removeObjectForKey:@(chat)];
+        if (g_shown == chat) g_shown = 0;
     }
 }
 

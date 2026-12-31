@@ -52,7 +52,8 @@ pub fn Inbox.option_value(s: Inbox, key: str) -> str {
 
 priv fn Inbox.keywords(s: Inbox, key: str) -> str {
     match key {
-        "account" => s.tr("Tour de boas-vindas | Configuração inicial", "Welcome tour | Setup")
+        "account" => s.tr("WhatsApp | Conectar | Aparelhos conectados | QR | Tour de boas-vindas | Configuração inicial",
+            "WhatsApp | Link a device | Linked devices | QR | Welcome tour | Setup")
         "chats" => s.tr("Salvar em Downloads | Baixar | Verificar ortografia | Arquivar todas as conversas | Limpar todas as conversas | Apagar todas as conversas | Rascunhos",
             "Save to Downloads | Check spelling | Archive all chats | Clear all chats | Delete all chats | Drafts")
         "privacy" => s.tr("Mostrar prévias das mensagens | Marcar como lidas ao visualizar | Leitura | Agentes", "Show message previews | Mark as read when viewed | Agents")

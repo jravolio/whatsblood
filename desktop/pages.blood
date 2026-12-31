@@ -20,7 +20,7 @@ priv fn Inbox.options_for(s: Inbox) -> Vec<Choice> {
             rows
         }
         "account" => [
-            item("setup", s.tr("Tour de boas-vindas", "Welcome tour"), "sparkles")
+            item("setup", s.tr("Configurar o WhatsApp", "Set up WhatsApp"), "qrcode.viewfinder")
             item("profile", s.tr("Editar perfil", "Edit profile"), "person.crop.circle")
             item("language", s.tr("Idioma do app", "App language"), "globe")
             item("privacy", s.tr("Privacidade", "Privacy"), "lock")
@@ -84,7 +84,7 @@ priv fn Inbox.explanation(s: Inbox) -> str {
         "profile" => s.tr("Seu nome, foto e recado aparecem só neste Mac.", "Your name, photo and about text are shown only on this Mac.")
         "appearance" => s.tr("Escolha se os GIFs serão reproduzidos automaticamente ao abrir a prévia.", "Choose whether GIFs play automatically when you open a preview.")
         "animations" => s.tr("O WhatsBlood respeita a opção Reduzir Movimento do Mac. GIFs muito grandes são exibidos como imagens estáticas.", "WhatsBlood respects Reduce Motion on your Mac. Very large GIFs appear as still images.")
-        "infoApp" => s.tr("WhatsBlood é um cliente experimental feito em Blood. As conversas são fictícias. Nada é enviado ao WhatsApp.", "WhatsBlood is an experimental client built in Blood. The chats are fictional. Nothing is sent to WhatsApp.")
+        "infoApp" => s.tr("O WhatsBlood é feito em Blood. As conversas de exemplo ficam neste Mac. Para usar sua conta, abra Conta e escolha Configurar o WhatsApp.", "WhatsBlood is built in Blood. Sample chats stay on this Mac. To use your account, choose Set up WhatsApp under Account.")
         "helpPage" => s.tr("Ao copiar, você obtém apenas a versão, o idioma e o tema. Nenhuma mensagem é incluída ou enviada.", "Copies only the version, language and theme. No messages are included or sent.")
         _ => ""
     }
@@ -138,8 +138,8 @@ pub fn panel_page(s: Inbox, mut v: ui.View<Msg>) {
         "export" => empty_tip(s,mut v,"square.and.arrow.up",s.tr("Preparando arquivo…","Preparing file…"),s.tr("${s.transcript.count} mensagens", "${s.transcript.count} messages"))
         "voiceFile" | "voiceFileAll" => empty_tip(s,mut v,"text.quote",s.tr("Preparando arquivo…","Preparing file…"),s.voice_file_scope())
         "calls" => empty_tip(s,mut v,"phone",s.tr("Nenhuma ligação", "No calls"),s.tr("Chamadas de voz e vídeo precisam de uma conta conectada. Este arquivo local não possui um histórico de ligações.", "Voice and video calls require a connected account. This local archive has no call history."))
-        "updates" => empty_tip(s,mut v,"circle.dashed",s.tr("Nenhuma atualização","No updates"),s.tr("Status e canais precisam de uma conta conectada. Esta versão usa somente conversas locais.", "Status and channels require a connected account. This version only uses local chats."))
-        "ai" => empty_tip(s,mut v,"circle.hexagongrid","Meta AI",s.tr("O Meta AI precisa de uma conta conectada. Os agentes locais podem sugerir respostas na conversa. Nenhum dado sai deste Mac pelo WhatsBlood.", "Meta AI needs a connected account. Local agents can suggest replies in the conversation. WhatsBlood keeps your data on this Mac."))
+        "updates" => empty_tip(s,mut v,"circle.dashed",s.tr("Nenhuma atualização","No updates"),s.tr("O arquivo de exemplo não inclui status nem canais.", "Sample chats don’t include status updates or channels."))
+        "ai" => empty_tip(s,mut v,"circle.hexagongrid","Meta AI",s.tr("O Meta AI não está disponível nas conversas de exemplo. Os agentes locais podem sugerir respostas aqui.", "Meta AI is unavailable in sample chats. Local agents can suggest replies here."))
         "file" => media_card(s,mut v)
         _ => empty_tip(s,mut v,"paperclip",s.heading(),s.menu.detail)
     }

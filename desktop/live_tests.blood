@@ -1,0 +1,833 @@
+/// Made-up chats and events only. No test here has an account, a worker or anyone to write to.
+namespace desktop
+
+priv const ANA: str = "5511900004321@s.whatsapp.net"
+priv const OTHER_ANA: str = "5521900008765@s.whatsapp.net"
+priv const TRAIL: str = "120363000000000001@g.us"
+priv const NOTICES: str = "120363000000000003@g.us"
+priv const LEO: str = "5551900004444@s.whatsapp.net"
+priv const LIVE_NOW: i64 = 1767100000
+
+priv fn live_page(w: f32, h: f32, dark: bool, pt: bool) -> Inbox {
+    let s = Inbox.new(look_of(1, dark))
+    s.w = w
+    s.h = h
+    s.pt = pt
+    s.now = LIVE_NOW
+    s.setup.reduced = true
+    s.device.running = true
+    s.setup.page = .Live
+    s
+}
+
+/// The made-up inbox with its first chat open, as the offscreen scenes show it.
+priv fn live_shown(w: f32, h: f32, dark: bool, pt: bool, offline: bool) -> Inbox {
+    let s = live_page(w, h, dark, pt)
+    s.preview_live(offline)
+    s
+}
+
+priv fn live_do(mut s: Inbox, name: str) { s.act(.Menu { name: name.clone(), chat: 0, id: 0 }) }
+
+/// What the window does with Return or a click on Send, once it has read the editor.
+priv fn live_press_send(mut s: Inbox) { s.live_action(.Send) }
+
+priv fn live_tell(mut s: Inbox, move e: DeviceEvent) { s.device_event(DeviceEvent { gen: s.device.gen, managed: true, ..e }) }
+
+priv fn live_answered(mut s: Inbox, event: str, code: str, chat: str, seq: u64) {
+    live_tell(mut s, DeviceEvent { event: event.clone(), code: code.clone(), chat: chat.clone(), seq, id: if event == "sent" { "sent$seq" } else { "" } })
+}
+
+/// The requests for `op` still waiting for the worker.
+priv fn live_asks(s: Inbox, op: str) -> Vec<DeviceRequest> {
+    let out: Vec<DeviceRequest> = []
+    for r in s.device.out { if r.op == op { out.push(r.clone()) } }
+    out
+}
+
+priv fn live_lines(n: u64, from: u64) -> Vec<DeviceMessage> {
+    let out: Vec<DeviceMessage> = []
+    for i in from..from + n { out.push(DeviceMessage { id: "x$i", sender: "Leo", body: "Line $i", ts: 1767000000 + i * 60, kind: "text" }) }
+    out
+}
+
+/// Draws until nothing moves, as the window does.
+priv fn live_draw(mut s: Inbox, mut w: ui.Scene<Msg>, mut sh: ui.FakeShell) {
+    for _ in 0..6 {
+        w.invalidate()
+        let _ = w.step(s, mut sh, ui.OutlineText {})
+        if !s.fit_live(w) { return }
+    }
+}
+
+priv fn live_click(mut s: Inbox, mut w: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    w.input(mut s, .Move { x, y })
+    w.input(mut s, .Down { x, y })
+    w.input(mut s, .Up { x, y })
+}
+
+priv fn live_inside_window(s: Inbox, w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    r.w > 0.0 && r.h > 0.0 && r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= s.w + 0.01 && r.y + r.h <= s.h + 0.01
+}
+
+/// What VoiceOver says a click on `id` does.
+priv fn live_label(w: ui.Scene<Msg>, id: ui.Id) -> str {
+    let .Some(node) = w.slab.v.decl.find(id) else { return "" }
+    for m in w.slab.v.decl.marks {
+        if m.node == node && m.extra == ui.engine.MARK_CLICK_LABEL { return std.text.from_utf8(w.slab.v.decl.bytes[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()].to_vec()) ?? "" }
+    }
+    ""
+}
+
+priv fn live_talk_id() -> ui.Id { ui.key("root").child("cols").child("talk") }
+priv fn live_send_id() -> ui.Id { live_talk_id().child("reply").child("composer").child("send") }
+priv fn live_note_id() -> ui.Id { live_talk_id().child("reply").child("above").child("note") }
+
+// Who gets a message
+
+test "words typed for a chat are kept before it has been opened" {
+    let s = live_page(820.0, 520.0, false, false)
+    s.live_edit("Nowhere")
+    assert s.live.threads.is_empty()
+    s.live.selected = ANA
+    s.live_edit("Early")
+    live_tell(mut s, DeviceEvent { event: "online" })
+    live_tell(mut s, DeviceEvent { event: "chats", chats: preview_chats(LIVE_NOW.to_u64()) })
+    live_do(mut s, "liveOpen:$ANA")
+    assert s.live_draft() == "Early" && s.live.threads.len() == 1
+}
+
+test "a reply goes to the open chat's id, whatever its name or place in the list" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    live_do(mut s, "liveOpen:$ANA")
+    assert live_asks(s, "open")[0].chat == ANA
+    s.live_edit("  See you at 9  ")
+    // The other Ana moves to where this one was.
+    let next = preview_chats(LIVE_NOW.to_u64())
+    let moved = next.try_remove(2)
+    if move moved is .Some(c) { next.insert(0, move c) catch { _ => assert false } }
+    live_tell(mut s, DeviceEvent { event: "chats", chats: move next })
+    assert s.live.selected == ANA && s.live_draft() == "  See you at 9  "
+    live_press_send(mut s)
+    let sent = live_asks(s, "send")
+    assert sent.len() == 1 && sent[0].chat == ANA && sent[0].body == "See you at 9" && sent[0].seq > 0
+}
+
+test "two chats with one name are told apart by the end of their number" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    assert s.live_mark(ANA) == "4321" && s.live_mark(OTHER_ANA) == "8765" && s.live_mark(TRAIL) == ""
+    let chats: Vec<DeviceChat> = [
+        DeviceChat { id: "551190004321@s.whatsapp.net", title: "Ana" }
+        // The same to the eye, and the same last four digits.
+        DeviceChat { id: "552190114321@s.whatsapp.net", title: "ana " }
+        DeviceChat { id: "77@lid", title: "Rui", group: false }
+        DeviceChat { id: "77@s.whatsapp.net", title: "Rui" }
+    ]
+    live_tell(mut s, DeviceEvent { event: "chats", chats: move chats })
+    assert s.live_mark("551190004321@s.whatsapp.net") == "90004321" && s.live_mark("552190114321@s.whatsapp.net") == "90114321"
+    assert s.live_mark("77@lid") == "77@lid"
+}
+
+test "a chat that left the list keeps its draft and can't be written to" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    live_do(mut s, "liveOpen:$ANA")
+    s.live_edit("Still here")
+    let next = preview_chats(LIVE_NOW.to_u64())
+    next.retain { c => c.id != ANA }
+    live_tell(mut s, DeviceEvent { event: "chats", chats: next.clone() })
+    assert s.live_gate() == .Closed && !s.live_editor() && s.live.selected == ANA
+    live_press_send(mut s)
+    assert live_asks(s, "send").is_empty() && s.live_draft() == "Still here"
+    live_tell(mut s, DeviceEvent { event: "chats", chats: preview_chats(LIVE_NOW.to_u64()) })
+    assert s.live_gate() == .Ready && s.live_draft() == "Still here"
+}
+
+test "every chat has its own draft, and one that takes no messages has no reply box" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.live_edit("For the group")
+    live_do(mut s, "liveOpen:$ANA")
+    assert s.live_draft() == ""
+    s.live_edit("For Ana")
+    live_do(mut s, "liveOpen:$NOTICES")
+    assert !s.live_editor() && s.live_gate() == .Closed && s.live_unsent() == 2
+    live_do(mut s, "liveOpen:$TRAIL")
+    assert s.live_draft() == "For the group"
+}
+
+// What became of a message
+
+test "an accepted message leaves the reply, but not what was typed after it" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.live_edit("First")
+    live_press_send(mut s)
+    assert s.live_gate() == .Busy && s.live_draft() == "First"
+    // Return again while it is out.
+    live_press_send(mut s)
+    assert live_asks(s, "send").len() == 1
+    s.live_edit("First and more")
+    live_answered(mut s, "sent", "", TRAIL, s.device.seq)
+    assert s.live_draft() == " and more"
+    let .Some(i) = s.live_at(TRAIL) else { assert false; return }
+    let t = s.live.threads[i].clone()
+    assert t.rows[t.rows.len() - 1].id == "sent1" && t.rows[t.rows.len() - 1].body == "First" && t.just_sent("sent1")
+    // The conversation has it now, once.
+    let rows = preview_messages(LIVE_NOW.to_u64())
+    rows.push(DeviceMessage { id: "sent1", body: "First", ts: LIVE_NOW.to_u64(), mine: true, kind: "text" })
+    let n = rows.len()
+    live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: move rows })
+    assert s.live.threads[i].rows.len() == n && !s.live.threads[i].just_sent("sent1") && s.live.threads[i].sends.is_empty()
+}
+
+test "a reply that was rewritten while the message was out stays whole" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.live_edit("First")
+    live_press_send(mut s)
+    s.live_edit("Second thoughts")
+    live_answered(mut s, "sent", "", TRAIL, s.device.seq)
+    assert s.live_draft() == "Second thoughts"
+}
+
+test "an answer finds its own chat after another one was opened" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.live_edit("For the group")
+    live_press_send(mut s)
+    let seq = s.device.seq
+    live_do(mut s, "liveOpen:$ANA")
+    s.live_edit("For the group")
+    // Neither the wrong chat nor the wrong number settles anything.
+    live_answered(mut s, "sent", "", ANA, seq)
+    live_answered(mut s, "sent", "", TRAIL, seq + 9)
+    assert s.live_draft() == "For the group" && s.live_gate() == .Ready
+    live_answered(mut s, "sent", "", TRAIL, seq)
+    assert s.live_draft() == "For the group"
+    live_do(mut s, "liveOpen:$TRAIL")
+    assert s.live_draft() == ""
+}
+
+test "a refused message stays in the reply and is only sent again by hand" {
+    for code in ["send_failed", "offline", "busy"] {
+        let s = live_shown(1180.0, 760.0, false, false, false)
+        s.live_edit("Hello")
+        live_press_send(mut s)
+        live_answered(mut s, "error", code, TRAIL, s.device.seq)
+        assert s.live_draft() == "Hello" && s.live_gate() == .Ready && live_asks(s, "send").len() == 1
+        live_press_send(mut s)
+        let sent = live_asks(s, "send")
+        assert sent.len() == 2 && sent[0].seq != sent[1].seq
+    }
+}
+
+test "a message nobody can vouch for blocks the next one until the person settles it" {
+    // `failed` can stand for a code this app doesn't know, so it proves nothing either.
+    for code in ["uncertain", "failed"] {
+        for went in [true, false] {
+            let s = live_shown(1180.0, 760.0, false, false, false)
+            s.live_edit("Hello")
+            live_press_send(mut s)
+            live_answered(mut s, "error", code, TRAIL, s.device.seq)
+            assert s.live_gate() == .Unsure && s.live_draft() == "Hello"
+            live_press_send(mut s)
+            live_tell(mut s, DeviceEvent { event: "offline" })
+            live_tell(mut s, DeviceEvent { event: "online" })
+            assert live_asks(s, "send").len() == 1 && s.live_gate() == .Unsure
+            live_do(mut s, if went { "liveWent:$TRAIL" } else { "liveDidnt:$TRAIL" })
+            assert s.live_draft() == (if went { "" } else { "Hello" })
+            assert live_asks(s, "send").len() == 1 && s.live_gate() == (if went { .Empty } else { .Ready })
+        }
+    }
+}
+
+test "the conversation settles an unconfirmed message, but an older one with the same words doesn't" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    let .Some(i) = s.live_at(TRAIL) else { assert false; return }
+    let rows = preview_messages(LIVE_NOW.to_u64())
+    rows.push(DeviceMessage { id: "before", body: "ok", ts: LIVE_NOW.to_u64() - 20, mine: true, kind: "text" })
+    live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: rows.clone() })
+    s.live_edit("ok")
+    live_press_send(mut s)
+    live_answered(mut s, "error", "uncertain", TRAIL, s.device.seq)
+    live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: rows.clone() })
+    assert s.live_gate() == .Unsure && s.live_draft() == "ok"
+    rows.push(DeviceMessage { id: "after", body: "ok", ts: LIVE_NOW.to_u64() + 2, mine: true, kind: "text" })
+    live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: move rows })
+    assert s.live_gate() == .Empty && s.live_draft() == "" && s.live.threads[i].sends.is_empty()
+}
+
+test "a late answer settles a message that was given up on, and nothing is sent twice" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.live_edit("Hello")
+    live_press_send(mut s)
+    let seq = s.device.seq
+    live_answered(mut s, "error", "uncertain", TRAIL, seq)
+    live_answered(mut s, "sent", "", TRAIL, seq)
+    assert s.live_gate() == .Empty && s.live_draft() == "" && live_asks(s, "send").len() == 1
+}
+
+test "a message that is out survives a reconnect, and is in doubt once the worker is gone" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.live_edit("Hello")
+    live_press_send(mut s)
+    let seq = s.device.seq
+    live_tell(mut s, DeviceEvent { event: "error", code: "failed" })
+    assert s.live.down && !s.device.online && s.live_gate() == .Busy
+    live_do(mut s, "liveReconnect")
+    assert s.device.trying && live_asks(s, "reconnect").len() == 1
+    live_tell(mut s, DeviceEvent { event: "online" })
+    assert !s.live.down && s.live_gate() == .Busy && live_asks(s, "send").len() == 1
+    live_answered(mut s, "sent", "", TRAIL, seq)
+    assert s.live_draft() == ""
+    s.live_edit("Again")
+    live_press_send(mut s)
+    s.device_lost()
+    assert s.device.gone && s.live_gate() == .Unsure && s.live_draft() == "Again"
+}
+
+test "nothing goes out while offline, while leaving, or without words" {
+    let s = live_shown(1180.0, 760.0, false, false, true)
+    s.live_edit("Hello")
+    assert s.live_gate() == .Offline
+    live_press_send(mut s)
+    s.device.online = true
+    s.live_edit(" \n ")
+    assert s.live_gate() == .Empty
+    live_press_send(mut s)
+    s.live_edit("Hello")
+    s.device.leaving = "disconnect"
+    assert s.live_gate() == .Offline
+    live_press_send(mut s)
+    assert live_asks(s, "send").is_empty() && s.live_draft() == "Hello"
+}
+
+test "a quoted reply names a loaded message, or can't go out" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    live_do(mut s, "liveReply:m11")
+    s.live_edit("On it")
+    let .Some(i) = s.live_at(TRAIL) else { assert false; return }
+    assert s.live.threads[i].reply.who == "Carla" && s.live.threads[i].reply.text == "Sunscreen!"
+    live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: live_lines(3, 0) })
+    assert s.live_gate() == .Orphan
+    live_press_send(mut s)
+    assert live_asks(s, "send").is_empty()
+    live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: preview_messages(LIVE_NOW.to_u64()) })
+    live_press_send(mut s)
+    assert live_asks(s, "send")[0].reply == "m11"
+    live_answered(mut s, "sent", "", TRAIL, s.device.seq)
+    assert s.live.threads[i].reply.id.is_empty() && s.live_draft() == ""
+    live_do(mut s, "liveReply:nothing")
+    assert s.live.threads[i].reply.id.is_empty()
+}
+
+test "a message WhatsApp can't quote is never offered or taken as a reply" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    let rows: Vec<DeviceMessage> = [
+        DeviceMessage { id: "words", sender: "Carla", body: "Sunscreen!", ts: 1767000000, kind: "text" }
+        DeviceMessage { id: "photo", sender: "Carla", ts: 1767000001, kind: "image" }
+        DeviceMessage { id: "call", sender: "Carla", ts: 1767000002, kind: "call", no_reply: true }
+        DeviceMessage { id: "mine", body: "Pick one", ts: 1767000003, mine: true, kind: "text", no_reply: true }
+    ]
+    live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: rows.clone() })
+    let .Some(i) = s.live_at(TRAIL) else { assert false; return }
+    for (id, can) in [("words", true), ("photo", true), ("call", false), ("mine", false)] {
+        let .Some(row) = s.live.threads[i].row_of(id) else { assert false; return }
+        live_do(mut s, "livePick:$id")
+        live_draw(mut s, mut w, mut sh)
+        let answer = live_log_id().index(row).child("m").child("b").child("line").child("answer_at").child("answer")
+        assert s.live.threads[i].picked == id && (w.rect_of(answer) is .Some(_)) == can
+        // Return with nothing written answers the picked message.
+        live_press_send(mut s)
+        assert (s.live.threads[i].reply.id == id) == can
+        live_do(mut s, "liveNoReply")
+        live_do(mut s, "liveReply:$id")
+        assert (s.live.threads[i].reply.id == id) == can
+        live_do(mut s, "liveNoReply")
+    }
+    // Chosen while it could still be quoted.
+    live_do(mut s, "liveReply:photo")
+    s.live_edit("Nice")
+    assert s.live_gate() == .Ready
+    rows[1].no_reply = true
+    live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: move rows })
+    assert s.live_gate() == .Orphan
+    live_press_send(mut s)
+    assert live_asks(s, "send").is_empty()
+    live_do(mut s, "liveNoReply")
+    assert s.live_gate() == .Ready && s.live_draft() == "Nice"
+}
+
+// Lists that change underneath
+
+test "new messages follow the end, and leave someone reading history where they are" {
+    let s = live_shown(820.0, 520.0, false, false, false)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_do(mut s, "liveOpen:$LEO")
+    live_tell(mut s, DeviceEvent { event: "messages", chat: LEO, messages: live_lines(120, 0) })
+    live_draw(mut s, mut w, mut sh)
+    let .Some(i) = s.live_at(LEO) else { assert false; return }
+    assert s.live.threads[i].stick && s.live.threads[i].at_end()
+    live_tell(mut s, DeviceEvent { event: "messages", chat: LEO, messages: live_lines(121, 0) })
+    live_draw(mut s, mut w, mut sh)
+    assert s.live.threads[i].at_end() && s.live.threads[i].below == 0
+    s.act(.Wheel(-900.0))
+    live_draw(mut s, mut w, mut sh)
+    let top = s.live.threads[i].list.anchor.row
+    let id = s.live.threads[i].rows[top].id.clone()
+    let .Some(before) = w.rect_of(live_log_id().index(top)) else { assert false; return }
+    // The oldest ones fall off as new ones come.
+    live_tell(mut s, DeviceEvent { event: "messages", chat: LEO, messages: live_lines(121, 5) })
+    live_draw(mut s, mut w, mut sh)
+    let .Some(row) = s.live.threads[i].row_of(id) else { assert false; return }
+    let .Some(after) = w.rect_of(live_log_id().index(row)) else { assert false; return }
+    assert row == top - 5 && std.f32.abs(after.y - before.y) < 1.0
+    assert s.live.threads[i].below == 5 && !s.live.threads[i].stick
+    live_click(mut s, mut w, live_talk_id().child("pane").child("corner").child("down"))
+    live_draw(mut s, mut w, mut sh)
+    assert s.live.threads[i].at_end() && s.live.threads[i].below == 0
+}
+
+test "a chat opened at its unread messages follows new ones once they are all on screen" {
+    let s = live_shown(820.0, 520.0, false, false, false)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    let .Some(i) = s.live_at(TRAIL) else { assert false; return }
+    live_draw(mut s, mut w, mut sh)
+    assert s.live.threads[i].divider == "m11" && s.live.threads[i].at_end()
+    let rows = preview_messages(LIVE_NOW.to_u64())
+    for n in 0..12u64 {
+        rows.push(DeviceMessage { id: "new$n", sender: "Carla", body: "And another", ts: LIVE_NOW.to_u64() + n, kind: "text" })
+        live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: rows.clone() })
+        live_draw(mut s, mut w, mut sh)
+        assert s.live.threads[i].at_end() && s.live.threads[i].below == 0
+    }
+    assert s.live.threads[i].divider == "m11"
+}
+
+test "the chat list holds still while a refresh reorders it, and the open chat stays open" {
+    let s = live_shown(820.0, 520.0, false, false, false)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    let chats: Vec<DeviceChat> = []
+    for i in 0..300u64 { chats.push(DeviceChat { id: "c$i@s.whatsapp.net", title: "Person $i", preview: "Hi", ts: 1767000000 - i, can_send: true }) }
+    live_tell(mut s, DeviceEvent { event: "chats", chats: chats.clone() })
+    live_draw(mut s, mut w, mut sh)
+    s.act(.ListWheel(2000.0))
+    live_draw(mut s, mut w, mut sh)
+    let top = s.live.side.anchor.row
+    let .Some(before) = w.rect_of(live_chats_id().index(top)) else { assert false; return }
+    // The last chat gets a message and jumps to the first place.
+    if chats.try_pop() is .Some(c) { chats.insert(0, DeviceChat { ts: 1767000500, unread: 1, ..c }) catch { _ => assert false } }
+    live_tell(mut s, DeviceEvent { event: "chats", chats: move chats })
+    live_draw(mut s, mut w, mut sh)
+    let .Some(after) = w.rect_of(live_chats_id().index(top + 1)) else { assert false; return }
+    assert std.f32.abs(after.y - before.y) < 1.0
+    // Only what is near the view is ever laid out.
+    assert w.rect_of(live_chats_id().index(299)) is .None
+}
+
+test "opening a chat asks for it once, and a failure can be tried again" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    live_do(mut s, "liveOpen:$ANA")
+    live_do(mut s, "liveOpen:$ANA")
+    live_tell(mut s, DeviceEvent { event: "error", code: "invalid", chat: ANA })
+    let .Some(i) = s.live_at(ANA) else { assert false; return }
+    assert s.live.threads[i].failed && !s.live.threads[i].asking && !s.live.down
+    let before = live_asks(s, "open").len()
+    live_do(mut s, "liveAgain")
+    assert live_asks(s, "open").len() == before + 1 && s.live.threads[i].asking
+    live_tell(mut s, DeviceEvent { event: "messages", chat: ANA })
+    assert s.live.threads[i].loaded && s.live.threads[i].rows.is_empty() && !s.live.threads[i].failed
+    // A chat nobody opened has nowhere to put messages.
+    live_tell(mut s, DeviceEvent { event: "messages", chat: LEO, messages: live_lines(2, 0) })
+    assert s.live_at(LEO) is .None
+}
+
+test "a chat chosen while nothing answers is asked for once the connection is back" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    live_tell(mut s, DeviceEvent { event: "error", code: "failed" })
+    live_do(mut s, "liveOpen:$ANA")
+    assert live_asks(s, "open").is_empty()
+    live_do(mut s, "liveRefresh")
+    assert live_asks(s, "refresh").is_empty()
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    assert live_asks(s, "open").len() == 1 && live_asks(s, "open")[0].chat == ANA
+}
+
+test "a chat or a refresh the worker could not take can be asked for again" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    live_do(mut s, "liveOpen:$ANA")
+    let .Some(i) = s.live_at(ANA) else { assert false; return }
+    s.device_refused(DeviceRequest { op: "open", gen: s.device.gen, chat: ANA })
+    assert s.live.threads[i].failed && !s.live.threads[i].asking && s.device.online && !s.live.down
+    s.device.out.clear()
+    live_do(mut s, "liveAgain")
+    assert live_asks(s, "open").len() == 1 && s.live.threads[i].asking
+    live_do(mut s, "liveRefresh")
+    s.device_refused(DeviceRequest { op: "refresh", gen: s.device.gen })
+    live_do(mut s, "liveRefresh")
+    assert live_asks(s, "refresh").len() == 2
+    // One from an earlier connection says nothing about this one.
+    s.device_refused(DeviceRequest { op: "open", gen: s.device.gen + 1, chat: ANA })
+    assert !s.live.threads[i].failed
+}
+
+test "refresh is asked for once until the list comes" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    live_do(mut s, "liveRefresh")
+    live_do(mut s, "liveRefresh")
+    assert live_asks(s, "refresh").len() == 1 && s.live.refreshing
+    live_tell(mut s, DeviceEvent { event: "chats", chats: preview_chats(LIVE_NOW.to_u64()) })
+    assert !s.live.refreshing
+}
+
+test "search ignores case and accents, and Return opens the marked result" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.act(.FindAnywhere)
+    s.live.field.set("vasconcelos")
+    assert s.live_order().len() == 1
+    s.live.field.set("ana")
+    assert s.live_order().len() == 2
+    s.act(.FindStep(-1))
+    assert s.live.cursor == ANA
+    s.act(.FindStep(1))
+    assert s.live.cursor == OTHER_ANA
+    s.act(.FindOpen)
+    assert s.live.selected == OTHER_ANA && !s.live.finding
+    s.act(.FindAnywhere)
+    s.live.field.set("zzz")
+    assert s.live_order().is_empty()
+    s.act(.Escape)
+    assert !s.live.finding && s.live.selected == OTHER_ANA
+}
+
+// Leaving
+
+test "leaving takes a second yes, and unlinking is only for a link made here" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    live_do(mut s, "liveDisconnect")
+    assert s.live.leave == .Disconnect && !s.live_editor() && live_asks(s, "disconnect").is_empty()
+    s.act(.Escape)
+    assert s.live.leave == .No && s.live_editor()
+    live_do(mut s, "liveLogout")
+    live_do(mut s, "liveGo")
+    assert s.device.leaving == "logout" && live_asks(s, "logout").len() == 1
+    // Neither a second press nor Escape changes a request that is out.
+    live_do(mut s, "liveGo")
+    s.act(.Escape)
+    assert live_asks(s, "logout").len() == 1 && s.live.leave == .Logout
+    live_tell(mut s, DeviceEvent { event: "error", code: "logout_failed" })
+    assert s.live.leave == .No && s.live.stuck == .Logout && !s.live.down && s.device.online
+    s.device.managed = false
+    live_do(mut s, "liveLogout")
+    assert s.live.leave == .No && live_asks(s, "logout").len() == 1
+}
+
+test "a finished disconnect forgets every chat and draft" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.live_edit("Private")
+    live_do(mut s, "liveDisconnect")
+    live_do(mut s, "liveGo")
+    assert live_asks(s, "disconnect").len() == 1
+    live_tell(mut s, DeviceEvent { event: "closed" })
+    assert s.setup.page != .Live && s.live.chats.is_empty() && s.live.threads.is_empty() && s.live_unsent() == 0
+}
+
+test "a disconnect nobody confirmed says so and leaves the account as it was" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    live_do(mut s, "liveDisconnect")
+    live_do(mut s, "liveGo")
+    s.device_refused(DeviceRequest { op: "disconnect", gen: s.device.gen })
+    assert s.setup.page == .Live && s.live.stuck == .Disconnect && s.live.leave == .No && !s.live.down && s.device.online
+}
+
+// On screen
+
+test "the list names a message without words in the window's language, and never someone's own words" {
+    let chats: Vec<DeviceChat> = [
+        DeviceChat { id: "1@s.whatsapp.net", title: "Leo", preview_kind: "image" }
+        DeviceChat { id: "2@g.us", title: "Trail", group: true, preview: "Ana", preview_kind: "audio" }
+        DeviceChat { id: "3@s.whatsapp.net", title: "Rui", preview: "Photo" }
+        DeviceChat { id: "4@g.us", title: "Unknown contact", group: true, preview: "Ana: Photo" }
+        DeviceChat { id: "5@s.whatsapp.net", title: "Eva", preview_kind: "call" }
+        DeviceChat { id: "6@g.us", group: true }
+        DeviceChat { id: "7@lid" }
+    ]
+    for (pt, gists, group, person) in [
+        (false, ["Photo", "Ana: Audio", "Photo", "Ana: Photo", "Call", "", ""], "Unnamed group", "Unnamed contact")
+        (true, ["Foto", "Ana: Áudio", "Photo", "Ana: Photo", "Ligação", "", ""], "Grupo sem nome", "Contato sem nome")
+    ] {
+        let s = live_shown(1180.0, 760.0, false, pt, false)
+        live_tell(mut s, DeviceEvent { event: "chats", chats: chats.clone() })
+        for k in 0..gists.len() { assert s.live_gist(s.live.chats[k]).text == gists[k] }
+        assert s.live_name(s.live.chats[3]) == "Unknown contact" && s.live_name(s.live.chats[5]) == group && s.live_name(s.live.chats[6]) == person
+    }
+}
+
+test "the end of the linked number is on screen before anything is sent, online or not" {
+    let title = ui.key("root").child("cols").child("list").child("top").child("title")
+    for size in [(820.0f32, 520.0f32), (1180.0f32, 760.0f32)] { for pt in [false, true] { for offline in [false, true] { for side in [260.0f32, 320.0f32] {
+        let s = live_shown(size.0, size.1, false, pt, offline)
+        s.look.side = side
+        s.rail.side = side
+        s.device.account = "4321"
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        assert live_inside_window(s, w, title.child("t")) && live_inside_window(s, w, title.child("u"))
+        assert w.a11y.speak(title.child("u")).contains("4321")
+        let .Some(words) = w.rect_of(title.child("u")) else { assert false; return }
+        let .Some(menu) = w.rect_of(ui.key("root").child("cols").child("list").child("top").child("lead").child("menu")) else { assert false; return }
+        let .Some(fresh) = w.rect_of(ui.key("root").child("cols").child("list").child("top").child("act").child("refresh")) else { assert false; return }
+        assert menu.x + menu.w <= words.x && words.x + words.w <= fresh.x
+        // Without a number there is nothing to say.
+        s.device.account = ""
+        live_draw(mut s, mut w, mut sh)
+        assert w.rect_of(title.child("u")) is .None
+    } } } }
+}
+
+test "an app that is too old for WhatsApp says to update and offers no way to reconnect" {
+    let strip = ui.key("root").child("cols").child("list").child("offline")
+    for size in [(820.0f32, 520.0f32), (1180.0f32, 760.0f32)] { for pt in [false, true] {
+        let s = live_shown(size.0, size.1, false, pt, false)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        s.live_edit("Hello")
+        live_tell(mut s, DeviceEvent { event: "error", code: "outdated" })
+        live_draw(mut s, mut w, mut sh)
+        let update = if pt { "Atualize" } else { "Update" }
+        assert w.a11y.speak(strip.child("words").child("state")).contains(update) && live_inside_window(s, w, strip.child("words").child("why"))
+        assert w.rect_of(strip.child("again")) is .None
+        assert w.a11y.speak(live_note_id().child("t")).contains("WhatsBlood") && live_inside_window(s, w, live_send_id())
+        live_do(mut s, "list")
+        live_draw(mut s, mut w, mut sh)
+        let offered = packed_buttons(mut w)
+        assert offered.contains(s.tr("Desconectar…", "Disconnect…")) && !offered.contains(s.tr("Reconectar", "Reconnect"))
+        live_do(mut s, "liveReconnect")
+        assert live_asks(s, "reconnect").is_empty() && s.live_gate() == .Offline && s.live_draft() == "Hello"
+        // Any other end still offers it.
+        let t = live_shown(size.0, size.1, false, pt, false)
+        live_tell(mut t, DeviceEvent { event: "error", code: "failed" })
+        live_do(mut t, "liveReconnect")
+        assert live_asks(t, "reconnect").len() == 1
+        // The same before any chat has come.
+        let u = live_page(size.0, size.1, false, pt)
+        live_tell(mut u, DeviceEvent { event: "offline" })
+        live_tell(mut u, DeviceEvent { event: "error", code: "outdated" })
+        let x = ui.Scene.new<Msg>(u.w, u.h)
+        live_draw(mut u, mut x, mut sh)
+        assert !packed_buttons(mut x).contains(u.tr("Reconectar", "Reconnect"))
+    } }
+}
+
+test "nothing from the sample archive shows in a linked inbox, or the other way round" {
+    let s = at_home()
+    s.set_draft(1, "Sample draft")
+    let jobs = s.jobs.len()
+    s.device.running = true
+    s.setup.page = .Live
+    s.preview_live(false)
+    s.live_edit("Real draft")
+    live_press_send(mut s)
+    live_do(mut s, "liveReply:m1")
+    s.act(.Filter(.Unread))
+    s.act(.StepChat(1))
+    assert s.draft(1) == "Sample draft" && s.open == 1 && s.jobs.len() == jobs
+}
+
+test "a chat opens and a message goes out by pointer, at both window sizes" {
+    for size in [(820.0f32, 520.0f32), (1180.0f32, 760.0f32)] { for dark in [false, true] { for pt in [false, true] {
+        let s = live_shown(size.0, size.1, dark, pt, false)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        assert live_label(w, live_chats_id().index(1).child("row")).contains(if pt { "Número com final 4321" } else { "Number ending in 4321" })
+        live_click(mut s, mut w, live_chats_id().index(1).child("row"))
+        assert s.live.selected == ANA
+        s.live_edit("Hello")
+        live_draw(mut s, mut w, mut sh)
+        assert live_inside_window(s, w, live_send_id()) && w.surface(COMPOSER_SLOT) is .Some(_)
+        assert live_label(w, live_send_id()).contains("Ana Souza (…4321)")
+        live_click(mut s, mut w, live_send_id())
+        // The window reads the editor before anything goes out.
+        assert live_asks(s, "send").is_empty()
+        let queued = false
+        for a in s.acts { if a is .LiveSend { chat, .. } { queued = chat == ANA } }
+        assert queued
+    } } }
+}
+
+/// The buttons the window hands to macOS, as VoiceOver gets them: "name" or "name, dimmed".
+priv fn packed_buttons(mut w: ui.Scene<Msg>) -> Vec<str> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let out: Vec<str> = []
+    for n in nodes {
+        if n.role != ui.engine.Role.Button.raw() { continue }
+        let name = std.text.from_utf8(bytes[n.label_at.to_u64()..(n.label_at + n.label_len).to_u64()].to_vec()) ?? "?"
+        out.push(if (n.flags & ui.DISABLED) != 0 { "$name, dimmed" } else { name })
+    }
+    out
+}
+
+test "macOS gets a name for every button, and hears which ones can't be pressed" {
+    for pt in [false, true] {
+        let s = live_shown(820.0, 520.0, false, pt, false)
+        s.live.stuck = .Logout
+        live_do(mut s, "liveReply:m11")
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let said = packed_buttons(mut w)
+        assert said.len() > 8 && !said.contains("") && !said.contains(", dimmed")
+        for name in [s.tr("Opções da lista", "List options"), s.tr("Atualizar conversas", "Refresh chats"), s.label(.Close), s.tr("Cancelar resposta", "Cancel reply"),
+            s.tr("Enviar. Escreva uma mensagem primeiro., dimmed", "Send. Write a message first., dimmed")] { assert said.contains(name) }
+        s.live_edit("Hello")
+        s.act(.FindAnywhere)
+        live_do(mut s, "liveRefresh")
+        live_draw(mut s, mut w, mut sh)
+        let ready = packed_buttons(mut w)
+        assert !ready.contains("") && ready.contains(s.tr("Enviar para Trilha de sábado", "Send to Trilha de sábado")) && ready.contains(s.label(.CloseSearch))
+        assert ready.contains(s.tr("Atualizando conversas, dimmed", "Refreshing chats, dimmed"))
+        // A dimmed button takes the click and does nothing with it.
+        let before = s.device.out.len()
+        live_click(mut s, mut w, ui.key("root").child("cols").child("list").child("top").child("act").child("refresh"))
+        assert s.device.out.len() == before
+    }
+}
+
+test "the sample inbox names its symbol buttons too" {
+    let s = at_home()
+    s.w = 1180.0
+    s.h = 760.0
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step(s, mut sh, ui.OutlineText {})
+    assert packed_buttons(mut w).contains(s.tr("Opções da lista", "List options"))
+}
+
+test "a message is answered by pointer" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_draw(mut s, mut w, mut sh)
+    let .Some(i) = s.live_at(TRAIL) else { assert false; return }
+    let .Some(row) = s.live.threads[i].row_of("m11") else { assert false; return }
+    live_click(mut s, mut w, live_log_id().index(row).child("m"))
+    assert s.live.threads[i].picked == "m11"
+    live_draw(mut s, mut w, mut sh)
+    live_click(mut s, mut w, live_log_id().index(row).child("m").child("b").child("line").child("answer_at").child("answer"))
+    assert s.live.threads[i].reply.id == "m11" && s.live.threads[i].picked.is_empty()
+    live_draw(mut s, mut w, mut sh)
+    live_click(mut s, mut w, live_talk_id().child("reply").child("answering").child("cancel"))
+    assert s.live.threads[i].reply.id.is_empty()
+}
+
+test "a notice names the chat and never pushes the reply out of the smallest window" {
+    for pt in [false, true] { for code in ["send_failed", "offline", "busy", "uncertain"] {
+        let s = live_shown(820.0, 520.0, false, pt, false)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_do(mut s, "liveOpen:$OTHER_ANA")
+        s.live_edit("Hello")
+        live_press_send(mut s)
+        live_answered(mut s, "error", code, OTHER_ANA, s.device.seq)
+        live_draw(mut s, mut w, mut sh)
+        assert w.a11y.speak(live_note_id().child("t")).contains("8765)")
+        assert live_inside_window(s, w, live_note_id()) && live_inside_window(s, w, live_send_id())
+        if code != "uncertain" {
+            live_click(mut s, mut w, live_note_id().child("resend"))
+            assert live_asks(s, "send").len() == 1
+            continue
+        }
+        assert w.rect_of(live_note_id().child("resend")) is .None
+        live_click(mut s, mut w, live_note_id().child("settle").child("went"))
+        assert s.live_draft() == "" && live_asks(s, "send").len() == 1
+    } }
+}
+
+test "the question before leaving fits, names what is lost and takes over the window" {
+    for pt in [false, true] { for logout in [false, true] {
+        let s = live_shown(820.0, 520.0, true, pt, false)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_do(mut s, "liveOpen:$ANA")
+        s.live_edit("Not sent yet")
+        live_do(mut s, if logout { "liveLogout" } else { "liveDisconnect" })
+        live_draw(mut s, mut w, mut sh)
+        let card = ui.key("root").child("leave").child("card")
+        assert live_inside_window(s, w, card) && live_inside_window(s, w, card.child("do").child("go")) && w.surface(COMPOSER_SLOT) is .None
+        assert w.a11y.speak(card.child("lost").child("t")).contains("4321)")
+        // Nothing behind it answers.
+        live_click(mut s, mut w, live_chats_id().index(3).child("row"))
+        assert s.live.selected == ANA
+        w.input(mut s, .Key { key: .Enter, mods: ui.Mods {} })
+        assert s.device.leaving.is_empty()
+        live_click(mut s, mut w, card.child("do").child("stay"))
+        assert s.live.leave == .No && s.live_draft() == "Not sent yet"
+        live_do(mut s, if logout { "liveLogout" } else { "liveDisconnect" })
+        live_draw(mut s, mut w, mut sh)
+        live_click(mut s, mut w, card.child("do").child("go"))
+        assert s.device.leaving == (if logout { "logout" } else { "disconnect" })
+    } }
+}
+
+test "each state before the first message says what is going on, and never that a history is complete" {
+    let s = live_page(820.0, 520.0, false, false)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_draw(mut s, mut w, mut sh)
+    let list = ui.key("root").child("cols").child("list")
+    assert w.rect_of(list.child("waiting")) is .Some(_) && w.surface(COMPOSER_SLOT) is .None
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    live_tell(mut s, DeviceEvent { event: "chats" })
+    live_draw(mut s, mut w, mut sh)
+    assert w.rect_of(list.child("none")) is .Some(_) && w.rect_of(list.child("offline")) is .Some(_)
+    live_tell(mut s, DeviceEvent { event: "chats", chats: preview_chats(LIVE_NOW.to_u64()) })
+    live_draw(mut s, mut w, mut sh)
+    // Nothing opens by itself.
+    assert s.live.selected.is_empty() && live_asks(s, "open").is_empty() && w.surface(COMPOSER_SLOT) is .None
+    live_do(mut s, "liveOpen:$ANA")
+    live_draw(mut s, mut w, mut sh)
+    assert w.rect_of(live_talk_id().child("pane").child("loading")) is .Some(_)
+    live_tell(mut s, DeviceEvent { event: "messages", chat: ANA })
+    live_draw(mut s, mut w, mut sh)
+    assert w.rect_of(live_talk_id().child("pane").child("loading")) is .None && w.surface(COMPOSER_SLOT) is .Some(_)
+}
+
+test "very long names, words and quotes stay inside the window" {
+    for size in [(820.0f32, 520.0f32), (1180.0f32, 760.0f32)] {
+        let s = live_shown(size.0, size.1, false, true, false)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        let long = "Wolfeschlegelsteinhausenbergerdorff".repeat(12)
+        let chats = preview_chats(LIVE_NOW.to_u64())
+        chats[0].title = long.clone()
+        chats[0].preview = long.clone()
+        live_tell(mut s, DeviceEvent { event: "chats", chats: move chats })
+        let rows: Vec<DeviceMessage> = [
+            DeviceMessage { id: "a", sender: long.clone(), body: long.clone(), ts: 1767000000, kind: "text", quote: long.clone() }
+            DeviceMessage { id: "b", sender: "Leo", body: "👩‍👩‍👧‍👦".repeat(80), ts: 1767000060, kind: "text" }
+            DeviceMessage { id: "c", body: "one\n\n\ntwo\n".repeat(20), ts: 0, mine: true, kind: "document" }
+            DeviceMessage { id: "d", sender: "", body: "", ts: 1767000070, kind: "something_new" }
+        ]
+        live_tell(mut s, DeviceEvent { event: "messages", chat: TRAIL, messages: move rows })
+        live_draw(mut s, mut w, mut sh)
+        for id in ["a", "b", "c", "d"] {
+            let .Some(i) = s.live_at(TRAIL) else { assert false; return }
+            s.live.threads[i].goal = id.clone()
+            s.live.threads[i].settle()
+            live_draw(mut s, mut w, mut sh)
+            let .Some(row) = s.live.threads[i].row_of(id) else { assert false; return }
+            let .Some(r) = w.rect_of(live_log_id().index(row).child("m").child("b").child("line")) else { assert false; return }
+            assert r.x >= s.main_x() && r.x + r.w <= s.main_end() + 0.01 && r.h > 0.0
+        }
+        assert live_inside_window(s, w, live_talk_id().child("header").child("name"))
+    }
+}

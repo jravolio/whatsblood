@@ -1,0 +1,283 @@
+namespace desktop
+
+priv const STATE_SIZES: [(f32, f32); 2] = [(820.0, 520.0), (1180.0, 760.0)]
+
+priv fn state_strip() -> ui.Id { ui.key("root").child("cols").child("list").child("offline") }
+priv fn state_again() -> ui.Id { state_strip().child("again") }
+
+priv fn state_said(w: ui.Scene<Msg>) -> str {
+    if w.rect_of(state_strip()) is .None { return "" }
+    let words = state_strip().child("words")
+    "${state_read(w, words.child("state"))} | ${state_read(w, words.child("why"))}"
+}
+
+priv fn state_read(w: ui.Scene<Msg>, id: ui.Id) -> str {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = w.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    for n in nodes {
+        if n.id == id.bits { return std.text.from_utf8_lossy(bytes.view_of()[n.label_at.to_u64()..(n.label_at + n.label_len).to_u64()]) }
+    }
+    ""
+}
+
+priv fn state_draw(mut s: Inbox, mut w: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step(s, mut sh, ui.OutlineText {})
+}
+
+priv fn state_event(mut s: Inbox, managed: bool, event: str, code: str) {
+    s.device_event(DeviceEvent { gen: s.device.gen, managed, event: event.clone(), code: code.clone() })
+}
+
+priv fn state_reopened(size: (f32, f32), dark: bool, pt: bool, managed: bool) -> Inbox {
+    let s = live_page(size.0, size.1, dark, pt)
+    state_event(mut s, managed, "offline", "")
+    live_tell_as(mut s, managed)
+    s
+}
+
+priv fn live_tell_as(mut s: Inbox, managed: bool) {
+    s.device_event(DeviceEvent { gen: s.device.gen, managed, event: "chats", chats: preview_chats(LIVE_NOW.to_u64()) })
+}
+
+priv fn state_has_digit(text: str) -> bool { std.text.find_byte_from(text, 0, { b => b >= 48 && b <= 57 }) is .Some(_) }
+
+test "an account another program holds says so and offers Reconnect, instead of connecting forever" {
+    for size in STATE_SIZES { for dark in [false, true] { for pt in [false, true] { for managed in [false, true] {
+        let s = state_reopened(size, dark, pt, managed)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        assert state_said(w).contains(s.tr("Conectando ao WhatsApp…", "Connecting to WhatsApp…"))
+        state_event(mut s, managed, "error", "busy")
+        live_draw(mut s, mut w, mut sh)
+        let said = state_said(w)
+        assert said.contains(s.tr("Sessão em uso", "Session in use")) && said.contains(s.tr("Outro programa", "Another program"))
+        for part in ["state", "why"] { assert live_inside_window(s, w, state_strip().child("words").child(part)) }
+        assert live_inside_window(s, w, state_again()) && live_inside_window(s, w, live_chats_id())
+        live_click(mut s, mut w, state_again())
+        assert live_asks(s, "reconnect").len() == 1 && s.setup.page == .Live
+        live_draw(mut s, mut w, mut sh)
+        assert state_said(w).contains(s.tr("Reconectando…", "Reconnecting…")) && !state_said(w).contains(s.tr("Outro programa", "Another program"))
+        assert w.rect_of(state_again()) is .None
+        state_event(mut s, managed, "offline", "")
+        live_draw(mut s, mut w, mut sh)
+        assert !state_said(w).contains(s.tr("Sessão em uso", "Session in use"))
+        state_event(mut s, managed, "error", "busy")
+        live_draw(mut s, mut w, mut sh)
+        assert state_said(w).contains(s.tr("Sessão em uso", "Session in use")) && w.rect_of(state_again()) is .Some(_)
+        state_event(mut s, managed, "online", "")
+        live_draw(mut s, mut w, mut sh)
+        assert state_said(w).is_empty() && s.device.code.is_empty()
+        state_event(mut s, managed, "offline", "")
+        live_draw(mut s, mut w, mut sh)
+        assert !state_said(w).contains(s.tr("Sessão em uso", "Session in use"))
+    } } } }
+}
+
+test "a reconnect nobody answers goes back to saying who holds the account" {
+    let s = state_reopened(STATE_SIZES[0], false, false, true)
+    state_event(mut s, true, "error", "busy")
+    live_do(mut s, "liveReconnect")
+    s.ms = 1000
+    assert !s.device_tick()
+    s.ms = 31000
+    assert s.device_tick()
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let sh = ui.FakeShell {}
+    live_draw(mut s, mut w, mut sh)
+    assert state_said(w).contains("Session in use") && w.rect_of(state_again()) is .Some(_)
+}
+
+test "an account held before its chats could be read says so in the middle of the window" {
+    for size in STATE_SIZES { for pt in [false, true] {
+        let s = live_page(size.0, size.1, false, pt)
+        state_event(mut s, false, "offline", "")
+        state_event(mut s, false, "error", "busy")
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let card = live_talk_id().child("middle").child("card")
+        assert state_read(w, card.child("t")).contains(s.tr("Sessão em uso", "Session in use"))
+        assert state_read(w, card.child("w")).contains(s.tr("Outro programa", "Another program"))
+        assert live_inside_window(s, w, card) && live_inside_window(s, w, card.child("again"))
+        live_click(mut s, mut w, card.child("again"))
+        assert live_asks(s, "reconnect").len() == 1
+    } }
+}
+
+test "a held account leaves drafts, messages and chats alone, and a busy send says nothing about the account" {
+    let s = live_shown(1180.0, 760.0, false, false, false)
+    s.live_edit("Hello")
+    live_press_send(mut s)
+    let seq = s.device.seq
+    live_do(mut s, "liveOpen:$ANA")
+    s.live_edit("For Ana")
+    let (gen, chats) = (s.device.gen, s.live.chats.len())
+    live_tell(mut s, DeviceEvent { event: "offline" })
+    live_tell(mut s, DeviceEvent { event: "error", code: "busy" })
+    assert s.setup.page == .Live && s.device.gen == gen && s.device.running && !s.live.down && s.device.managed
+    assert s.live.selected == ANA && s.live_draft() == "For Ana" && s.live.chats.len() == chats && s.live_gate() == .Offline
+    live_answered(mut s, "sent", "", TRAIL, seq)
+    assert s.device.code == "busy"
+    live_do(mut s, "liveOpen:$TRAIL")
+    assert s.live_draft().is_empty()
+    let t = live_shown(1180.0, 760.0, false, false, false)
+    t.live_edit("Hello")
+    live_press_send(mut t)
+    live_answered(mut t, "error", "busy", TRAIL, t.device.seq)
+    assert t.device.code.is_empty() && t.device.online && t.live_draft() == "Hello"
+}
+
+test "a session another program was syncing can always be taken over, and says when that is needed" {
+    for size in STATE_SIZES { for pt in [false, true] {
+        let s = state_reopened(size, false, pt, false)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        assert live_inside_window(s, w, state_again())
+        state_event(mut s, false, "online", "")
+        state_event(mut s, false, "offline", "")
+        live_draw(mut s, mut w, mut sh)
+        let said = state_said(w)
+        assert said.contains(s.tr("Sem conexão", "Offline")) && said.contains(s.tr("outro programa", "another program"))
+        assert live_inside_window(s, w, state_strip().child("words").child("why"))
+        live_click(mut s, mut w, state_again())
+        assert live_asks(s, "reconnect").len() == 1
+        let t = state_reopened(size, false, pt, true)
+        live_draw(mut t, mut w, mut sh)
+        assert w.rect_of(state_again()) is .None
+        state_event(mut t, true, "online", "")
+        state_event(mut t, true, "offline", "")
+        live_draw(mut t, mut w, mut sh)
+        assert w.rect_of(state_again()) is .Some(_) && !state_said(w).contains(t.tr("outro programa", "another program"))
+    } }
+}
+
+test "chats read while offline are called saved and never given a time" {
+    for size in STATE_SIZES { for pt in [false, true] { for met in [false, true] {
+        let s = state_reopened(size, false, pt, true)
+        if met { state_event(mut s, true, "online", ""); live_tell_as(mut s, true); state_event(mut s, true, "offline", "") }
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        for _ in 0..2 {
+            s.now += 3 * 3600
+            live_tell_as(mut s, true)
+            live_draw(mut s, mut w, mut sh)
+            let said = state_said(w)
+            assert said.contains(s.tr("Mostrando as conversas salvas neste Mac.", "Showing chats saved on this Mac.")) && !state_has_digit(said)
+            assert live_inside_window(s, w, state_strip().child("words").child("why"))
+        }
+    } } }
+}
+
+test "the small line under the state can be read on the strip in every look" {
+    for variant in 1..5 { for dark in [false, true] {
+        let s = state_reopened(STATE_SIZES[0], dark, false, true)
+        s.look = look_of(variant, dark)
+        s.rail = look_of(variant, dark)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let .Some(node) = w.slab.v.decl.find(state_strip().child("words").child("why")) else { assert false; return }
+        let drawn = w.slab.v.decl.styles[w.slab.v.decl.style[node.to_u64()].to_u64()].color
+        assert drawn == paint(s.rail.on_chosen) && legibility(s.rail.on_chosen, s.rail.mark) >= 4.5
+    } }
+}
+
+priv fn state_removed(mut s: Inbox, mut w: ui.Scene<Msg>) -> str {
+    live_tell(mut s, DeviceEvent { event: "error", code: "revoked" })
+    state_draw(mut s, mut w)
+    "${state_read(w, setup_body().child("lostDrafts"))}${state_read(w, setup_body().child("lostSends"))}"
+}
+
+test "an account removed on the phone says what went with it, and keeps none of it" {
+    for size in STATE_SIZES { for pt in [false, true] { for drafts in [false, true] { for unsure in [false, true] {
+        let s = live_shown(size.0, size.1, false, pt, false)
+        if unsure {
+            s.live_edit("Private reply")
+            live_press_send(mut s)
+            live_answered(mut s, "error", "uncertain", TRAIL, s.device.seq)
+        }
+        if drafts { live_do(mut s, "liveOpen:$ANA"); s.live_edit("Private draft") }
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let said = state_removed(mut s, mut w)
+        assert s.setup.page == .Failed && s.live.threads.is_empty() && s.live.chats.is_empty() && s.live_draft().is_empty()
+        assert said.contains(s.tr("rascunhos não enviados foram apagados", "Unsent drafts were cleared")) == drafts
+        assert said.contains(s.tr("Confira no celular", "Check your phone")) == unsure
+        assert said.is_empty() == (!drafts && !unsure)
+        assert !said.contains("Private") && !said.contains("Ana") && !std.json.encode(s.prefs).contains("Private")
+        let body = setup_body()
+        let above = body.child("why")
+        for (there, line) in [(drafts, "lostDrafts"), (unsure, "lostSends"), (true, "fix")] {
+            if !there { continue }
+            assert whole(s, w, body.child(line)) && below(w, above, body.child(line))
+            above = body.child(line)
+        }
+        assert pressable(s, w, body.child("setupBack")) && pressable(s, w, body.child("samples"))
+        s.act(action("setupBack"))
+        s.act(action("linkNew"))
+        link_event(mut s, "error", "revoked")
+        state_draw(mut s, mut w)
+        assert s.setup.page == .Failed && w.rect_of(body.child("lostDrafts")) is .None && w.rect_of(body.child("lostSends")) is .None
+    } } } }
+}
+
+test "a message still on its way when the account is removed is worth a look at the phone" {
+    let s = live_shown(820.0, 520.0, false, false, false)
+    s.live_edit("On its way")
+    live_press_send(mut s)
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    let said = state_removed(mut s, mut w)
+    assert said.contains("Check your phone") && !said.contains("drafts")
+    let t = live_shown(820.0, 520.0, false, false, false)
+    t.live_edit("On its way")
+    live_press_send(mut t)
+    t.live_edit("On its way, and then some")
+    let both = state_removed(mut t, mut w)
+    assert both.contains("Check your phone") && both.contains("Unsent drafts were cleared")
+}
+
+test "disconnecting and unlinking each say what is left on the phone and how to come back" {
+    for pt in [false, true] { for (managed, logout) in [(true, false), (true, true), (false, false)] {
+        let s = live_shown(820.0, 520.0, true, pt, false)
+        s.device.managed = managed
+        s.live_edit("Not confirmed")
+        live_press_send(mut s)
+        live_answered(mut s, "error", "uncertain", TRAIL, s.device.seq)
+        live_do(mut s, "liveOpen:$ANA")
+        s.live_edit("Not sent yet")
+        live_do(mut s, if logout { "liveLogout" } else { "liveDisconnect" })
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        let card = ui.key("root").child("leave").child("card")
+        for part in [card, card.child("what"), card.child("lost"), card.child("do").child("stay"), card.child("do").child("go")] { assert live_inside_window(s, w, part) }
+        let what = state_read(w, card.child("what"))
+        assert what.contains(s.tr("escanear outro código", "scan a new code")) == managed
+        assert what.contains(s.tr("continua em Dispositivos conectados", "stays in Linked Devices")) == (managed && !logout)
+        assert what.contains(s.tr("sai de Dispositivos conectados", "removes the Mac from Linked Devices")) == logout
+        assert what.contains(s.tr("pasta", "folder")) == !logout
+    } }
+}
+
+test "an account the phone linked during a cancel is offered, and never opened by itself" {
+    let s = at_welcome(820.0, 520.0, false, false)
+    s.act(action("pair"))
+    s.act(action("linkNew"))
+    link_event(mut s, "qr", "")
+    let old = s.device.gen
+    s.act(action("setupBack"))
+    assert s.setup.page == .Phone && !s.device.last
+    for event in ["offline", "online", "chats", "closed"] { s.device_event(DeviceEvent { gen: old, event: event.clone(), managed: true }) }
+    assert s.setup.page == .Phone && !s.device.last && !s.device.running
+    s.device.out.clear()
+    s.device_event(DeviceEvent { gen: s.device.gen, event: "available", last: true })
+    assert s.setup.page == .Phone && !s.device.running && s.device.out.is_empty()
+    let w = ui.Scene.new<Msg>(s.w, s.h)
+    state_draw(mut s, mut w)
+    assert pressable(s, w, setup_body().child("linkResume"))
+}

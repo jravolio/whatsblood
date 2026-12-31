@@ -1,0 +1,82 @@
+/// A link code as modules, and as pixels that keep every module whole. The generator in `link.m`
+/// only turns text into a grid. Which way up it is, its margin and its size are decided here.
+namespace desktop
+
+/// A code is always drawn at this size, with its white margin inside.
+pub const QR_PT: f32 = 224.0
+/// The white margin a scanner needs on each side, in modules.
+priv const QUIET: u64 = 4
+/// The longest text the largest code can hold.
+pub const QR_TEXT_MAX: u64 = 2953
+/// The generator's own margin is at most a few modules around the largest code.
+pub const QR_GRID: u64 = 200
+
+/// `dark` has `n` rows of `n` modules, 1 for a dark one. No code has `n` 0.
+pub struct QrCode { n: u64 = 0, dark: Vec<u8> = [] }
+
+/// One of the three 7 by 7 marks that tell a scanner where the corners are.
+priv fn QrCode.corner(q: QrCode, x: u64, y: u64) -> bool {
+    for j in 0..7 {
+        for i in 0..7 {
+            let ring = i == 0 || i == 6 || j == 0 || j == 6
+            let core = i >= 2 && i <= 4 && j >= 2 && j <= 4
+            if (q.dark[(y + j) * q.n + x + i] != 0) != (ring || core) { return false }
+        }
+    }
+    true
+}
+
+priv fn QrCode.flip(mut q: QrCode) {
+    let out: Vec<u8> = []
+    for y in 0..q.n { for x in 0..q.n { out.push(q.dark[(q.n - 1 - y) * q.n + x]) } }
+    q.dark = move out
+}
+
+/// Takes the code out of a `w` by `w` grid with any margin. Bitmaps start at the top or the bottom
+/// row depending on who made them. The corner without a mark is the lower right one, so that settles it.
+pub fn read_qr(grid: [u8], w: u64) -> Option<QrCode> {
+    if w == 0 || w > QR_GRID || grid.len() < w * w { return .None }
+    let (left, right, top, bottom) = (w, 0u64, w, 0u64)
+    for y in 0..w {
+        for x in 0..w {
+            if grid[y * w + x] == 0 { continue }
+            left = std.num.min(left, x)
+            right = std.num.max(right, x)
+            top = std.num.min(top, y)
+            bottom = std.num.max(bottom, y)
+        }
+    }
+    if left > right || right - left != bottom - top { return .None }
+    let n = right - left + 1
+    if n < 21 || n > 177 || n % 4 != 1 { return .None }
+    let q = QrCode { n }
+    for y in top..=bottom { for x in left..=right { q.dark.push(if grid[y * w + x] == 0 { 0 } else { 1 }) } }
+    if q.corner(n - 7, n - 7) { q.flip() }
+    if !q.corner(0, 0) || !q.corner(n - 7, 0) || !q.corner(0, n - 7) || q.corner(n - 7, n - 7) { return .None }
+    .Some(move q)
+}
+
+/// A black and white RGBA square of `edge` pixels. Every module covers the same whole number of them
+/// and the rest is margin. Empty when that leaves less than a pixel each.
+pub fn QrCode.pixels(q: QrCode, edge: u64) -> Vec<u8> {
+    if q.n == 0 { return [] }
+    let k = edge / (q.n + 2 * QUIET)
+    if k == 0 { return [] }
+    let px: Vec<u8> = Vec.filled(edge * edge * 4, 255)
+    let start = (edge - q.n * k) / 2
+    for y in 0..q.n * k {
+        for x in 0..q.n * k {
+            if q.dark[y / k * q.n + x / k] == 0 { continue }
+            let at = ((start + y) * edge + start + x) * 4
+            px[at] = 0
+            px[at + 1] = 0
+            px[at + 2] = 0
+        }
+    }
+    move px
+}
+
+pub fn QrCode.clear(mut q: QrCode) {
+    std.mem.volatile_zero(mut q.dark)
+    q = QrCode {}
+}

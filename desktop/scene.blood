@@ -182,18 +182,25 @@ pub fn Inbox.on_log(s: Inbox, e: ui.InputEvent) -> ui.Reply<Msg> {
 
 // Chat list
 
+/// The room between the buttons at the top of the left column.
+pub fn Inbox.top_room(s: Inbox) -> f32 { s.side_w() - s.side_lead() - 36.0 - GUTTER - DISC - 8.0 }
+
 /// The top of the left column. The title is centred in the column, clear of the window's own buttons.
-priv fn side_top(s: Inbox, mut v: ui.View<Msg>, title: str, act: |mut ui.View<Msg>| -> ()) {
+/// `under` is a quieter line below it, or empty.
+priv fn side_top(s: Inbox, mut v: ui.View<Msg>, title: str, under: str, act: |mut ui.View<Msg>| -> ()) {
     let l = s.rail
     let font = l.type(l.title_pt, l.title_line, ui.FACE_BOLD)
     // Centred in what is left once the middle of the column is too close to the buttons.
     let (before, after) = (s.side_lead() + 36.0, GUTTER + DISC + 8.0)
-    let tight = s.side_w() / 2.0 - v.measure_text(title, font) / 2.0 < before
+    let quiet = small(ui.FACE_REGULAR)
+    let wide = std.num.max(v.measure_text(title, font), v.measure_text(under, quiet))
+    let tight = s.side_w() / 2.0 - wide / 2.0 < before
     let pad = if tight { ui.Insets { left: before, right: after } } else { ui.Insets.zero() }
     v.stack("top", ui.Box { h: .Fixed { pt: l.header } }) { mut v =>
-        v.row("title", ui.Box { h: .Fill, align: .Center, justify: .Center, pad }) { mut v =>
-            say(mut v, "t", if tight { fit(mut v, title, font, s.side_w() - before - after) } else { title.clone() }, font, l.ink)
+        v.col("title", ui.Box { h: .Fill, align: .Center, justify: .Center, pad }) { mut v =>
+            say(mut v, "t", if tight { fit(mut v, title, font, s.top_room()) } else { title.clone() }, font, l.ink)
             v.describe_heading()
+            if !under.is_empty() { say(mut v, "u", if tight { fit(mut v, under, quiet, s.top_room()) } else { under.clone() }, quiet, l.soft) }
         }
         v.row("act", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: GUTTER } }) { mut v => act(mut v) }
         v.row("lead", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: s.side_lead() } }) { mut v =>
@@ -211,7 +218,7 @@ priv fn side(s: Inbox, mut v: ui.View<Msg>) {
     let archived = s.in_archives()
     v.col("side", ui.Box { w: .Fixed { pt: s.side_w() }, h: .Fill, style: bg }) { mut v =>
         let title = if archived { s.either("Arquivadas", "Archived") } else { s.label(.Chats) }
-        side_top(s, mut v, title) { mut v =>
+        side_top(s, mut v, title, "") { mut v =>
             disc(mut v, l, "new", "plus", s.label(.OpenChat), .Grey, DISC, .Menu { name: "new", chat: 0, id: 0 })
         }
         v.col("tools", ui.Box { h: .Fixed { pt: DISC + 17.0 }, pad: ui.Insets.xy(GUTTER, 0.0) }) { mut v => search_button(s, mut v) }
@@ -404,7 +411,7 @@ priv fn finder(s: Inbox, mut v: ui.View<Msg>) {
     let l = s.rail
     let bg = v.style(ui.Style { bg: paint(l.panel) })
     v.col("finder", ui.Box { w: .Fixed { pt: s.side_w() }, h: .Fill, style: bg }) { mut v =>
-        side_top(s, mut v, s.label(.Search)) { mut v => disc(mut v, l, "done", "xmark", s.label(.CloseSearch), .Grey, DISC, .Escape) }
+        side_top(s, mut v, s.label(.Search), "") { mut v => disc(mut v, l, "done", "xmark", s.label(.CloseSearch), .Grey, DISC, .Escape) }
         // The box sits in the margins by its own width, so the field keeps its place in the tree.
         let dated = s.day_allowed()
         let cal = s.find.day.open && dated

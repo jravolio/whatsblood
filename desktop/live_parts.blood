@@ -1,0 +1,26 @@
+/// A long chat list on its way from the connector. One line holds only so much, so it comes in parts, and
+/// the list on screen stays as it is until the last one is here.
+namespace desktop
+
+/// The connector never lists more than this. Anything past it is dropped, so a broken one can't fill memory.
+pub const LIVE_CHATS: u64 = 10000
+
+pub struct LiveParts {
+    chats: Vec<DeviceChat> = []
+    /// How many parts are here. 0 when none is on its way.
+    seen: u64 = 0
+}
+
+/// Takes one `chats` event and returns the list it completes. Part 0 starts over. A part that doesn't
+/// follow the last one belongs to a list that can't be completed, so that one is dropped.
+pub fn LiveInbox.gather(mut l: LiveInbox, move e: DeviceEvent) -> Option<Vec<DeviceChat>> {
+    let on_its_way = std.mem.replace(mut l.coming, LiveParts {})
+    if e.part != 0 && e.part != on_its_way.seen { return .None }
+    let chats = if e.part == 0 { [] } else { move on_its_way.chats }
+    chats.append_move(std.mem.take(mut e.chats))
+    let over = chats.len() > LIVE_CHATS
+    chats.truncate(LIVE_CHATS)
+    if e.more { l.coming = LiveParts { chats: move chats, seen: e.part + 1 }; return .None }
+    l.truncated = e.truncated || over
+    .Some(move chats)
+}

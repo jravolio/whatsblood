@@ -2,9 +2,11 @@
 
 Builds `build/WhatsBlood.app`, an ad hoc signed app that needs nothing but macOS 15 or later on Apple silicon.
 
+The published 0.4.1 downloads hold the sample inbox only. A build of this checkout also contains the unreleased [WhatsApp helper](#whatsapp-helper).
+
 ## Build
 
-From the WhatsBlood root, with `build/WhatsBloodUI`, `build/wblood-engine`, `build/wblood`, `build/seed.sqlite` and `build/voice.wav` in place:
+From the WhatsBlood root, with `WhatsBloodUI`, `wblood-engine`, `wblood`, `wblood-connector`, `wblood-wacli`, `connector-NOTICES.txt`, `connector-source.tar.gz`, `seed.sqlite` and `voice.wav` in `build/`:
 
 ```sh
 ./packaging/bundle.sh
@@ -14,8 +16,25 @@ From the WhatsBlood root, with `build/WhatsBloodUI`, `build/wblood-engine`, `bui
 
 - an input is missing, is a symlink, needs a library outside macOS or needs a newer macOS than `Info.plist` says
 - the seed has open journal files, fails SQLite's check, lacks exactly 100,000 messages, holds events or drafts, or was ever opened by an engine (it has tables that the fixtures do not create)
-- the WhatsBlood license or a Blood notice is missing, or signing fails
+- the WhatsBlood license or a Blood notice is missing, the helper's notices are missing or empty, its source archive is missing or damaged, or signing fails
 - WhatsBlood is running from `build/WhatsBlood.app`, or something else has that name
+
+## WhatsApp helper
+
+`./scripts/local connector` builds two programs. `bundle` runs it for you.
+
+- `wblood-connector` is [our worker](../connector/README.md), started by the launcher.
+- `wblood-wacli` is [wacli 0.31.0](https://github.com/openclaw/wacli/tree/v0.31.0) with [three changes](connector/README.md#our-changes). It reads its arguments from stdin, so message text never shows in a process list. It refuses a database that a newer wacli has upgraded, or whose version it can't read. It can still read a database after SQLite leaves an empty `-wal` file beside it.
+
+[connector-go](../scripts/connector-go) downloads Go 1.27.5 and checks its hash. [connector-build](../scripts/connector-build) fetches the wacli module, checks its sum and hash, and verifies its dependencies. Go, the modules and the build cache stay in `.tools/connector/`, which reached 2.5 GB on our Linux machine. Later builds reuse them. Your own Go settings are ignored.
+
+The same build writes `connector-NOTICES.txt`, with the license of every linked module, and `connector-source.tar.gz`, with the helper's source, its modules, our three changes, the build scripts and [rebuild instructions](connector/README.md). The bundle carries both in `Contents/Resources/Notices/`.
+
+`dmg` and `dist` run [connector_bundle.py](../qa/connector_bundle.py) before they package the app, and the full Mac test includes it. It starts copies of both programs from the finished app with no network and an empty home, and checks that they leave no files behind. Run it alone with `./scripts/local connector-bundle`.
+
+### Redistribution review
+
+**Don't publish a build that contains `wblood-wacli` until someone has reviewed its licenses.** That includes the app, the disk image and the Mac kit. The helper links `go.mau.fi/libsignal` under GPL-3.0 and [whatsmeow](https://github.com/tulir/whatsmeow) under MPL-2.0, while WhatsBlood is MIT. The compiled helper is distributed under the [GPL's terms](connector/README.md#licenses), and our own files stay MIT. The bundle includes the notices and source to support that review. They don't settle whether this arrangement meets every obligation, and the question is open. The Linux CLI kit doesn't contain the helper.
 
 ## Disk image
 
@@ -31,6 +50,8 @@ Run `./scripts/local dmg` on Apple silicon to create `build/WhatsBlood.dmg` and 
 The [packager](../qa/dmg.py) uses dmgbuild to set the Finder window size and icon positions without opening Finder. The [background renderer](dmg/background.m) draws the Soft focus gradient, white cursor trail and drag instruction at 1× and 2×. Finder supplies the two interactive items and their labels. Keep the window and artwork dimensions in sync when changing the layout.
 
 Before packaging, the renderer reopens both PNGs and checks their dimensions, the background opacity at the corner and the white cursor nearest Applications. The build mounts the image read-only and checks the background, volume icon, Finder settings, app and Applications shortcut. It copies the app to a new folder, ejects the disk, verifies the copy’s signature and checks the sample through the bundled launcher before replacing the previous download.
+
+The [Verify workflow](../.github/workflows/verify.yml) builds and checks the disk image too. It saves the image as a download only when someone runs the workflow by hand with `upload_dmg` checked and the repository variable `WHATSBLOOD_UPLOAD_DMG` is `true`, because anyone can download a public repository's artifacts. Pull requests and pushes never save it. Neither setting changes the build or the checks. Leave the variable unset while the redistribution review is open.
 
 The disk image installs the app by drag and drop. To install the app and command-line tools together, use the [Homebrew tap](https://github.com/jravolio/homebrew-tap). The tap uses the portable Mac and Linux kits below, checks their SHA-256 digests and tests the installed commands outside the checkout.
 
@@ -52,7 +73,7 @@ Use [the Linux instructions](../README-linux.md) with the extracted kit. Its arc
 
 ## Run
 
-`Contents/MacOS/WhatsBlood` is the entry point. Do not start `WhatsBloodUI` directly: that skips the offline sandbox.
+`Contents/MacOS/WhatsBlood` is the entry point. Do not start `WhatsBloodUI` directly: that skips the offline sandbox and gives the window no WhatsApp connection.
 
 | Command | Effect |
 |---|---|
@@ -109,10 +130,11 @@ A launch from Finder shows the same reason in an alert. Alerts are off with `--h
 
 ## How it works
 
-1. `WhatsBlood` (`src/launcher.c`) turns off IP networking for itself and everything it starts, checks the folders, takes two locks and copies the seed if there is no archive yet.
-2. It starts `wblood-supervisor` (`src/supervisor.c`), which starts `wblood-engine` and waits until both sockets answer from that exact process.
-3. `WhatsBlood` replaces itself with `WhatsBloodUI`, or with the CLI for `--once`. The pid and app identity stay the same, so macOS sees one app.
-4. When that pid and every window opened from it have exited, for any reason, the supervisor stops `wblood-engine` (TERM, then KILL after 5 seconds) and removes the sockets.
+1. On an ordinary launch, `WhatsBlood` (`src/launcher.c`) starts `wblood-connector` ([connector.c](src/connector.c)) with one end of a private socket pair. It does this first, because the next step would cut the worker off.
+2. It blocks direct IP networking for itself and everything it starts from here on, checks the folders, takes two locks and copies the seed if there is no archive yet.
+3. It starts `wblood-supervisor` (`src/supervisor.c`), which starts `wblood-engine` and waits until both sockets answer from that exact process.
+4. `WhatsBlood` replaces itself with `WhatsBloodUI`, or with the CLI for `--once`. The pid and app identity stay the same, so macOS sees one app.
+5. When that pid and every window opened from it have exited, for any reason, the supervisor stops `wblood-engine` (TERM, then KILL after 5 seconds) and removes the sockets.
 
 The first `WhatsBloodUI` gets one end of a pipe as its stdin, and the supervisor holds the other end. `NSTask` passes stdin on, so each window opened from another one holds the pipe too. The kernel closes it when a window quits, crashes or is force quit. `wblood-engine` and the CLI never get it. In `desktop/`:
 
@@ -125,9 +147,23 @@ If `wblood-engine` crashes, it is restarted up to three times a minute. After th
 
 `wblood-engine` holds the same locks as the supervisor. If the supervisor is killed, the archive stays locked until `wblood-engine` is gone, so two engines never share it. The next launch stops such a leftover engine.
 
+### Which launches can connect
+
+`WhatsBlood` starts `wblood-connector` only when all of these are true:
+
+- It was started without arguments.
+- The only `WBLOOD_` variables are `WBLOOD_VARIANT`, `WBLOOD_THEME`, `WBLOOD_LANGUAGE` and `WBLOOD_SIZE`, or `WBLOOD_SOCKET` when it is empty or has its default path.
+- `HOME` is unset or exactly the home folder macOS has for your account. An empty, custom or symlinked `HOME` doesn't count. The sample inbox still follows it.
+
+Every other launch, and every extra window, gets no worker. If the worker can't start, the sample inbox still opens. The worker gets no settings from the launch except the home folder and `TMPDIR`.
+
+The worker stops when the first window closes, even if other windows stay open. It gives a send in progress up to three seconds. The window is gone by then, so nobody sees the result. A `wacli sync` that you started yourself keeps running.
+
 ## Data
 
 The data folder holds `whatsblood.sqlite`, `whatsblood.lock` and `whatsblood-engine.log`. Preferences, the profile picture and the private `clips/` directory appear there as needed. An existing `whatsblood.sqlite` is never replaced, even when it is damaged or the app is rebuilt with a new seed. To start over, quit WhatsBlood and move the folder away.
+
+A WhatsApp connection keeps its accounts in `~/Library/Application Support/WhatsBlood Live`, or in the wacli folder the person picked. `WBLOOD_DATA_HOME` doesn't move either. Both are unencrypted. See [what each folder holds](../connector/README.md#stores) and [how to erase it](../docs/GUIDE.md#disconnect-unlink-or-erase). `wblood-connector` and the helpers it starts are the only parts of the app with network access.
 
 The bundle includes a generated sheet of fictional contact portraits and a spoken voice sample. The app launcher and window have the audio input entitlement. The CLI, supervisor and engine do not. Recording requires an explicit action and macOS microphone permission.
 
@@ -137,7 +173,7 @@ The launcher checks both socket names before clearing either. A live listener ge
 
 ## Limits
 
-- Other programs running as you can reach the sockets and the archive.
+- Other programs running as you can reach the sockets and the archive. They can also read a connected WhatsApp account's messages and keys.
 - WhatsBlood cannot start inside another macOS sandbox, such as one an agent tool applies, because it cannot add its own network rule there. If that sandbox allows the socket, `Contents/Helpers/wblood` still works while WhatsBlood is running.
 - Ad hoc signing suits this Mac only. A downloaded copy would be blocked by Gatekeeper.
 - The network rule uses `sandbox_init`, which Apple has deprecated. If a macOS release removes it, WhatsBlood refuses to start instead of running with network access.

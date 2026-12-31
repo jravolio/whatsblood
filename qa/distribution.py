@@ -30,6 +30,9 @@ def verify_kit(path):
     client = path/'wblood'
     run(['/usr/bin/codesign', '--verify', '--strict', '--deep', bundle])
     assert 'synthetic' in (path/'AGENT.md').read_text()
+    # wblood-wacli may only be passed on together with its source and notices.
+    for name in ('connector-NOTICES.txt','connector-source.tar.gz'):
+        assert (bundle/'Contents/Resources/Notices'/name).read_bytes()==(BUILD/name).read_bytes(),name
     with isolated(launch=False) as app:
         def cli(*args):
             data = run([client,'--once',*args], env=app.env, cwd=app.home, text=True, capture_output=True)

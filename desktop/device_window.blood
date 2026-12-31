@@ -1,0 +1,225 @@
+/// The window's part of a linked account: the worker's channel, the code to scan, the folder panel and
+/// the reply being written. See `device.blood` for what any of it means.
+///
+/// The live chats share one native editor, which no sample chat ever uses.
+namespace desktop
+
+/// The live reply's place among the native composers. Sample chats count up from 1.
+pub const LIVE_EDITOR: u64 = std.u64.MAX - 1
+/// The most one line from the worker can hold.
+priv const LINK_LINE: u64 = 1048576
+/// Events read in one turn. The rest wait, so a burst never holds up typing.
+priv const LINK_BURST: u64 = 32
+
+/// Hands over what was asked for and takes in what the worker says. Until the person opens the linking
+/// page this touches nothing, and a window without `Stage.linked` never does.
+pub fn Stage.sync_device(mut g: Stage) needs { ui.WindowHost, Native } {
+    for r in move std.mem.take(mut g.app.device.out) { g.send_link(move r) }
+    let phone = g.app.setup.page == .Phone
+    if phone && !g.at_phone && g.linked && !g.app.device.gone { g.ask_last() }
+    g.at_phone = phone
+    if g.link_used { g.read_link() }
+    if g.app.device_tick() { g.dirty = true }
+    // Failing or giving up can leave a cancel to send. It goes now, not after another wait.
+    for r in move std.mem.take(mut g.app.device.out) { g.send_link(move r) }
+    g.sync_qr()
+}
+
+/// Asks only whether the worker remembers a confirmed session. It opens none, and nobody waits for the
+/// answer: without one the page simply does not offer to go back to it.
+priv fn Stage.ask_last(mut g: Stage) needs { Native } {
+    if Native.link_send(std.json.encode(DeviceRequest { op: "available", gen: g.app.device.gen })) == 1 { g.link_used = true }
+}
+
+priv fn Stage.send_link(mut g: Stage, move r: DeviceRequest) needs { Native } {
+    if r.gen != g.app.device.gen && r.op != "cancel" { return }
+    if g.linked && !g.app.device.gone && Native.link_send(std.json.encode(r)) == 1 { g.link_used = true; return }
+    g.dirty = true
+    if r.op != "cancel" { g.app.device_refused(move r); return }
+    // Work that can't be cancelled is ended with the channel instead.
+    if g.link_used { g.close_link(); g.app.device_lost() }
+}
+
+priv fn Stage.read_link(mut g: Stage) needs { Native } {
+    if g.link_in.is_empty() { g.link_in = Vec.filled(LINK_LINE, 0) }
+    for _ in 0..LINK_BURST {
+        let n = Native.link_next(mut g.link_in)
+        if n == 0 { return }
+        g.dirty = true
+        if n > LINK_LINE {
+            g.close_link()
+            g.app.device_lost()
+            return
+        }
+        let event: Option<DeviceEvent> = try { .Some(std.json.decode_bytes<DeviceEvent>(g.link_in[0..n])?) } catch { std.json.Bad { .. } => .None }
+        // The line can hold a code that links an account, so it goes as soon as it was read, or could not be.
+        std.mem.volatile_zero(mut g.link_in[0..n])
+        // What cannot be read says nothing, and is not worth repeating anywhere.
+        if move event is .Some(e) { g.app.device_event(move e) }
+    }
+}
+
+/// Ends the worker. It stops everything it started when the channel closes.
+pub fn Stage.close_link(mut g: Stage) needs { Native } {
+    if g.linked { Native.link_close() }
+    g.link_used = false
+    std.mem.volatile_zero(mut g.link_in)
+    g.link_in = []
+}
+
+/// Draws a new code, again when the window moves to a sharper display, and gives the picture back as
+/// soon as the code is replaced or its page is left.
+priv fn Stage.sync_qr(mut g: Stage) needs { ui.WindowHost, Native } {
+    if !g.app.device.qr_text.is_empty() {
+        let text = std.mem.replace(mut g.app.device.qr_text, "")
+        let grid: Vec<u8> = Vec.filled(QR_GRID * QR_GRID, 0)
+        let side = Native.link_qr(text, mut grid)
+        let found = read_qr(grid, side)
+        std.mem.volatile_zero(mut grid)
+        g.drop_code()
+        if move found is .Some(q) { g.app.device.qr = move q }
+        else { g.app.device_event(DeviceEvent { event: "error", code: "failed", gen: g.app.device.gen }) }
+    }
+    if g.app.setup.page != .QR || g.app.device.qr.n == 0 { g.drop_code(); return }
+    let size = g.sh.pixel_size()
+    let sharp = if size.w == 0 { 2.0 } else { size.w.to_f32() / g.app.w }
+    let edge = std.f32.round(QR_PT * sharp).to_u64()
+    if !g.app.device.qr_image.is_none() && g.qr_edge == edge { return }
+    g.drop_code()
+    let px = g.app.device.qr.pixels(edge)
+    if px.is_empty() { return }
+    g.app.device.qr_image = g.sh.upload_image(px, edge, edge)
+    std.mem.volatile_zero(mut px)
+    g.qr_edge = edge
+    g.dirty = true
+}
+
+priv fn Stage.drop_code(mut g: Stage) needs { ui.WindowHost } {
+    if g.app.device.qr_image.is_none() { return }
+    g.sh.release_image(g.app.device.qr_image)
+    g.app.device.qr_image = ui.ImageId.none()
+    g.dirty = true
+}
+
+/// The person points at the session. Nothing looks for one, and leaving the panel changes nothing.
+pub fn Stage.pick_session(mut g: Stage) needs { Native } {
+    if !g.linked { g.app.link_unusable("existing", "unavailable"); return }
+    let note = g.app.tr("Escolha a pasta exata de uma sessão do wacli. O WhatsBlood usa essa sessão, inicia a sincronização se for preciso e pode atualizar a pasta.",
+        "Choose the exact folder of an existing wacli session. WhatsBlood uses that session, starts syncing if needed and may update the folder.")
+    let path: Vec<u8> = Vec.filled(4096, 0)
+    let n = Native.link_folder(note, g.app.tr("Abrir e sincronizar", "Open and sync"), mut path)
+    if n == 0 || n > path.len() { return }
+    let exact = try { std.text.from_utf8_slice(path[0..n])? } catch { std.Malformed { .. } => { g.app.link_unusable("existing", "invalid"); return } }
+    g.app.begin_link("existing", exact)
+}
+
+// The reply. `device_reply.blood` decides whose words these are.
+
+/// Saves what the editor holds to the chat it was typed in. Not while a Return is still in line: these
+/// words are newer than it, and where they changed can only be asked once. The Return reads them after.
+pub fn Stage.read_live(mut g: Stage) needs { Native } {
+    if Native.composer_waiting(LIVE_EDITOR) > 0 { return }
+    let from = Native.composer_changed(LIVE_EDITOR)
+    g.app.read_reply(mut g.reply, composer_text(LIVE_EDITOR), from)
+}
+
+/// Takes the next Return with the words it found. One that came too `late` to say what it was meant for only
+/// leaves them in the reply.
+pub fn Stage.return_live(mut g: Stage, late: bool) needs { Native } {
+    let .Some(held) = move composer_return(LIVE_EDITOR) else { return }
+    g.app.read_reply(mut g.reply, held.text, held.from)
+    if !late && g.placed == LIVE_EDITOR && held.at < g.quit_ns && g.app.may_send(g.reply, g.reply.chat, true) { g.app.live_action(.Send) }
+    g.read_live()
+}
+
+/// Takes the clicks on Send before anything else reads the editor, which already has the keys that came
+/// in behind them. The first one counts: after it the chat waits for an answer.
+///
+/// A Return of the same poll is read after every click, also the ones the person made after it. So when a
+/// click changed what it would go out with, it sends nothing, and the words wait for another Return.
+pub fn Stage.live_clicks(mut g: Stage) needs { Native } {
+    // With no room left the host drops clicks, and it keeps two events back together when only one fits.
+    let crowded = g.ev[g.ev.len() - 2].kind != 0
+    if crowded || g.app.live.moved { g.late = true }
+    let presses: Vec<u64> = []
+    for i in 0..g.ev.len() {
+        let e = g.ev[i]
+        if e.kind == ui.engine.EV_UP || e.kind == ui.engine.EV_KEY || e.kind == ui.engine.EV_A11Y_ACTION { presses.push(e.t_ns) }
+        g.ev[i].kind = 0
+    }
+    let sends: Vec<(str, u64)> = []
+    for a in g.app.acts { if a is .LiveSend { chat, by } { sends.push((chat.clone(), by)) } }
+    if sends.is_empty() { return }
+    g.app.acts.retain { a => !(a is .LiveSend { .. }) }
+    g.dirty = true
+    if crowded { return }
+    let (first, last) = click_span(presses, sends.len(), sends[0].1)
+    g.live_send(sends[0].0, first, last)
+}
+
+/// Sends the reply to `chat`, the one selected at a click on Send, as it was between `first` and `last`.
+/// When that is no longer the chat on screen, or the words changed in between, nothing goes out and every
+/// word stays with its own chat.
+pub fn Stage.live_send(mut g: Stage, chat: str, first: u64, last: u64) needs { Native } {
+    let placed = g.placed == LIVE_EDITOR
+    if !placed { g.read_live() }
+    if !g.app.may_send(g.reply, chat, placed) { return }
+    if !placed { g.app.live_action(.Send); return }
+    if Native.composer_click(LIVE_EDITOR, first, last) == 1 { g.return_live(false) }
+    Native.focus_composer(LIVE_EDITOR)
+}
+
+/// Gives the editor the selected chat's words. Runs before the page is laid out, so its height fits.
+pub fn Stage.sync_live(mut g: Stage) needs { Native } {
+    if g.reply.gen != g.app.device.gen { g.forget_live(); g.reply.gen = g.app.device.gen }
+    if g.app.reply_settled(g.reply) { return }
+    let before = g.reply.chat.clone()
+    let from = Native.composer_changed(LIVE_EDITOR)
+    if move g.app.follow_reply(mut g.reply, composer_text(LIVE_EDITOR), from) is .Some(text) {
+        // Each chat gets an editor of its own, so undo can't bring back another chat's words.
+        if g.reply.chat != before { Native.composer_drop(LIVE_EDITOR) }
+        Native.composer_set(LIVE_EDITOR, text)
+    }
+    let sent = g.app.reply_sent(g.reply)
+    if sent > 0 {
+        if Native.composer_cut(LIVE_EDITOR, sent) == 0 { return }
+        g.app.reply_cleared(g.reply)
+    }
+    g.dirty = true
+}
+
+/// Puts the editor where the page left room for it.
+pub fn Stage.place_live(mut g: Stage) needs { Native } {
+    if g.app.live_editor() && !g.reply.chat.is_empty() && g.reply.chat == g.app.live.selected && g.w.surface(COMPOSER_SLOT) is .Some(p) {
+        let arrived = g.placed != LIVE_EDITOR || g.live_shown != g.reply.chat
+        Native.composer_place(LIVE_EDITOR, p.rect.x.to_f64(), p.rect.y.to_f64(), p.rect.w.to_f64(), p.rect.h.to_f64(), g.app.live_hint())
+        g.placed = LIVE_EDITOR
+        if arrived {
+            // A search that was open behind a question keeps the keyboard.
+            if !g.app.live.finding { Native.focus_composer(LIVE_EDITOR) }
+            g.live_shown = g.reply.chat.clone()
+        }
+    } else if g.placed != 0 { g.hide_composer() }
+}
+
+pub fn Stage.hide_composer(mut g: Stage) needs { Native } {
+    Native.composer_place(0, 0.0, 0.0, 0.0, 0.0, "")
+    g.placed = 0
+    Native.focus_scene()
+}
+
+/// The keyboard goes back to the reply unless a control on the page has it. An open menu keeps it, or
+/// Tab and Return would go to the reply behind it.
+pub fn Stage.focus_live(mut g: Stage) needs { Native } {
+    if g.app.live.menu { if Native.composer_focused() != 0 { Native.focus_scene() }; return }
+    if g.placed == LIVE_EDITOR && g.w.focused().is_none() && Native.composer_focused() == 0 { Native.focus_composer(LIVE_EDITOR) }
+}
+
+/// Drops the editor with its words, selection and undo. The next account starts with a new one.
+pub fn Stage.forget_live(mut g: Stage) needs { Native } {
+    if g.placed == LIVE_EDITOR { g.hide_composer() }
+    else if g.reply.chat.is_empty() && g.reply.text.is_empty() { return }
+    Native.composer_drop(LIVE_EDITOR)
+    g.reply = Reply {}
+    g.live_shown = ""
+}

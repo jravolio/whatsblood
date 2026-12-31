@@ -99,6 +99,10 @@ pub enum Insertion { Paragraph, Inline, Append }
 
 /// Work for AppKit and AVFoundation, in order.
 pub enum Act {
+    /// Asks for the folder of a session that already exists.
+    PickSession
+    /// Sends the reply to this linked chat as it was at the click, which came no later than `by`.
+    LiveSend { chat: str, by: u64 }
     Media(str)
     Preferences(str)
     AnotherWindow(u64)
@@ -232,6 +236,9 @@ pub struct Sending {
 
 pub struct Inbox {
     setup: Setup = Setup {}
+    /// A linked account and its chats. Apart from everything below, which is the sample archive's.
+    device: Device = Device {}
+    live: LiveInbox = LiveInbox {}
     look: Look
     /// The same, with the colours of the chat list.
     rail: Look
@@ -240,7 +247,7 @@ pub struct Inbox {
     custom: CustomNote = CustomNote {}
     link: Link = .Connecting
     chats: Vec<WireChat> = []
-    /// The chats and the open one from before the tour, out of sight until the archive answers.
+    /// The chats and the open one from before setup, out of sight until the archive answers.
     held: Vec<WireChat> = []
     held_open: u64 = 0
     held_top: i64 = 0
@@ -323,8 +330,9 @@ pub fn Inbox.start(mut s: Inbox) {
     s.ask_changes()
 }
 
-/// Back from the tour. A chat may have been locked or deleted meanwhile, so nothing loaded before
-/// shows until a new chat list says it still can. Without the engine it stays hidden.
+/// Back from the setup pages or a linked account. A chat may have been locked or deleted meanwhile,
+/// so nothing loaded before shows until a new chat list says it still can. Without the engine it
+/// stays hidden.
 pub fn Inbox.back_to_chats(mut s: Inbox) {
     if s.held.is_empty() {
         s.held = std.mem.take(mut s.chats)
@@ -616,7 +624,7 @@ pub fn Inbox.apply(mut s: Inbox, move d: Done) {
             s.asking_chats = false
             let again = s.directory_changed
             s.directory_changed = false
-            // A list asked for before coming back from the tour may miss a lock. The next one won't.
+            // A list asked for before coming back from setup may miss a lock. The next one won't.
             if r.ok && (!again || s.held.is_empty()) { s.take_chats(move r.chats) }
             // Locked meanwhile, here or in another window.
             if s.find.day.open && !s.day_allowed() { s.find.day.shut() }
@@ -677,7 +685,7 @@ pub fn Inbox.apply(mut s: Inbox, move d: Done) {
 }
 
 priv fn Inbox.take_chats(mut s: Inbox, move chats: Vec<WireChat>) {
-    // The tour covers the chats, so nothing asks for attention from behind it.
+    // Setup covers the chats, so nothing asks for attention from behind it.
     if s.setup.page == .Sample {
         let notices = std.mem.replace(mut s.notices, Notices {})
         notices.arrive(s, chats, s.prefs.alerts)

@@ -1,8 +1,24 @@
 # WhatsBlood and WhatsApp for Mac
 
-WhatsBlood is a local prototype with its own sample inbox. The Mac app in Brazilian Portuguese informed the interaction design. WhatsBlood uses its own Blood renderer, generated sample portraits and local SQLite data. The engine has no WhatsApp transport, account credentials or browser session.
+WhatsBlood is a local prototype with its own sample inbox. The Mac app in Brazilian Portuguese informed the interaction design. WhatsBlood uses its own Blood renderer, generated sample portraits and local SQLite data. The engine has no WhatsApp transport or account credentials.
 
-## What the owner can do
+This source checkout also has an unreleased [WhatsApp connection](GUIDE.md#connect-whatsapp-on-mac) for Mac. The 0.4.1 downloads don't include it. It is separate from the sample inbox, does much less and doesn't aim to match WhatsApp.
+
+## What a WhatsApp connection can do
+
+| Area | Behavior in this checkout | Boundary |
+|---|---|---|
+| Accounts | Link this Mac with a QR code, use one compatible [wacli folder](GUIDE.md#choose-a-wacli-folder) you pick, or reopen the last confirmed account. | One account at a time, in the first window only. Nothing connects at launch by itself. There is no search for existing folders. |
+| Reading | See your most recent chats, search them by name and browse the messages already saved on this Mac, up to 200 at a time. Saved chats stay readable offline. | WhatsApp decides how much history arrives, and the phone is never asked for more. Long messages lower the count. There is no message search. Archived chats are left out. Reading clears the badge in this window only. No read receipts are sent. |
+| Sending | Send text and quoted replies to real people. | Acceptance by WhatsApp is not delivery. An uncertain send is reported and never retried. Drafts are lost on a disconnect, an unlink or a quit, each after a warning. No attachments, reactions, edits or calls. |
+| Attachments and alerts | See the type, caption or file name. | No download or playback. No notifications for linked chats. |
+| Disappearing and view-once messages | Read them like other messages when they are in the saved copy. | Timers aren't applied, so saved copies can stay. View-once messages are hidden only when wacli marks them, and it misses some. |
+| Leaving | Disconnect any account. Unlink one that was linked in WhatsBlood. | Neither erases saved messages, which are unencrypted. [Erase them yourself](GUIDE.md#disconnect-unlink-or-erase). |
+| Agents | None. | The CLI, add-ons and engine cannot see live chats. |
+
+Nobody has tested pairing or delivery with a real account. The tables below cover the offline sample inbox.
+
+## What the owner can do in the sample inbox
 
 | Area | Behavior in this checkout | Boundary |
 |---|---|---|
@@ -28,4 +44,4 @@ An agent can read visible messages and attachment descriptions, search, follow c
 
 The Linux suite exercises the compiled engine and CLI. The Apple silicon suite also covers the native renderer, AppKit controls, saved preferences, image and audio handling, signing and upgrades. The [verification report](VERIFICATION.md) distinguishes offscreen checks from gestures and hardware that still need a person at a Mac.
 
-There is no basis for a claim about account restrictions. Connecting a personal account would require a separate transport decision and authorization.
+WhatsApp could restrict or ban an account that uses the live connection. It relies on an unofficial client and violates WhatsApp’s terms. Read [WhatsApp’s notice](https://faq.whatsapp.com/1217634902127718/) before connecting a personal account.

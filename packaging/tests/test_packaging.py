@@ -1,5 +1,6 @@
 """Builds and runs a throwaway WhatsBlood.app made of mock programs. Opens no window and never touches
 build/ or the real data folder. Run it with packaging/tests/run.sh."""
+import gzip
 import json
 import os
 from pathlib import Path
@@ -61,20 +62,38 @@ def bodies(path):
         db.close()
 
 
+def move_defaults(root):
+    """Points the fixture's own copy of the launcher at a default socket and a system-reported home beside
+    the fixture, so that no test looks at a running WhatsBlood or the real home. The real launcher has no
+    setting for either."""
+    launcher, folder = root / 'packaging/src/launcher.c', root.parent / 'default'
+    source, usual = launcher.read_text(), '"/tmp/wblood-demo-%u/ipc", getuid()'
+    assert source.count('/tmp/wblood-demo-') == source.count(usual) == 1, 'the default socket is named in one place'
+    source = source.replace(usual, '"%s", ' + json.dumps(str(folder / 'ipc')))
+    account = 'getpwuid(getuid())'
+    assert source.count('getpw') == source.count(account) == 2, 'home_folder() and account_home() ask for the home'
+    home = '(&(struct passwd){.pw_dir = %s})' % json.dumps(str(root.parent / 'home'))
+    launcher.write_text(source.replace(account, home))
+
+
 def make_root(path):
     root = Path(path)
     build = root / 'build'
     build.mkdir(parents=True)
     shutil.copytree(PACKAGING, root / 'packaging')
+    move_defaults(root)
     shutil.copyfile(PACKAGING.parent / 'LICENSE', root / 'LICENSE')
     notices = root / '.tools/blood/toolchains/v0.0.25'
     notices.mkdir(parents=True)
     for name in ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt'):
         (notices / name).write_text('mock ' + name)
-    for source, target in (('mock_ui', 'WhatsBloodUI'), ('mock_engine', 'wblood-engine'), ('mock_cli', 'wblood')):
+    for source, target in (('mock_ui', 'WhatsBloodUI'), ('mock_engine', 'wblood-engine'), ('mock_cli', 'wblood'),
+                           ('mock_connector', 'wblood-connector'), ('mock_connector', 'wblood-wacli')):
         done = run('/usr/bin/clang', '-Wall', '-Wextra', '-Werror', '-mmacosx-version-min=15.0',
                    PACKAGING / 'tests' / (source + '.c'), '-framework', 'CoreFoundation', '-o', build / target)
         assert done.returncode == 0, done.stderr
+    (build / 'connector-NOTICES.txt').write_text('mock connector notices')
+    (build / 'connector-source.tar.gz').write_bytes(gzip.compress(b'mock connector source'))
     make_seed(build / 'seed.sqlite')
     with wave.open(str(build / 'voice.wav'), 'wb') as voice:
         voice.setparams((1, 2, 8000, 0, 'NONE', ''))
@@ -221,6 +240,8 @@ class Bundle(Case):
         files = sorted(str(p.relative_to(contents)) for p in contents.rglob('*') if p.is_file())
         self.assertEqual(files, sorted([
             'Info.plist', 'PkgInfo', 'MacOS/WhatsBlood', 'MacOS/WhatsBloodUI', 'Helpers/wblood', 'Helpers/wblood-engine', 'Helpers/wblood-supervisor',
+            'Helpers/wblood-connector', 'Helpers/wblood-wacli', 'Resources/Notices/connector-NOTICES.txt',
+            'Resources/Notices/connector-source.tar.gz',
             'Resources/WhatsBlood.icns', 'Resources/WhatsBloodDark.icns', 'Resources/Assets.car', 'Resources/Contacts.png',
             'Resources/seed.sqlite', 'Resources/voice.wav', 'Resources/Notices/LICENSE',
             'Resources/Notices/THIRD-PARTY-NOTICES.md', 'Resources/Notices/UNICODE-LICENSE.txt',
@@ -229,7 +250,8 @@ class Bundle(Case):
                          (PACKAGING.parent / 'LICENSE').read_bytes())
         self.assertEqual(run('/usr/bin/codesign', '--verify', '--strict', '--deep', self.app).returncode, 0)
         identifiers = {}
-        for name in ('MacOS/WhatsBlood', 'MacOS/WhatsBloodUI', 'Helpers/wblood', 'Helpers/wblood-engine', 'Helpers/wblood-supervisor'):
+        for name in ('MacOS/WhatsBlood', 'MacOS/WhatsBloodUI', 'Helpers/wblood', 'Helpers/wblood-engine', 'Helpers/wblood-supervisor',
+                     'Helpers/wblood-connector', 'Helpers/wblood-wacli'):
             info = run('/usr/bin/codesign', '-dv', contents / name).stderr
             self.assertIn('Signature=adhoc', info)
             self.assertRegex(info, r'flags=0x\w+\(adhoc,runtime\)')
@@ -240,7 +262,7 @@ class Bundle(Case):
                 if name == 'Helpers/wblood-engine':
                     self.assertNotIn('/libsqlite3', line, 'macOS 15 SQLite rejects the search triggers')
         self.assertEqual(identifiers['MacOS/WhatsBloodUI'], identifiers['MacOS/WhatsBlood'])
-        self.assertEqual(len(set(identifiers.values())), 4)
+        self.assertEqual(len(set(identifiers.values())), 6)
 
     def test_jade_appearances(self):
         contents = self.app / 'Contents'
@@ -292,6 +314,27 @@ class Bundle(Case):
         self.rejected(root, 'missing build/wblood-engine')
         (root / 'build/wblood-engine').symlink_to(root / 'build/wblood')
         self.rejected(root, 'missing build/wblood-engine')
+
+    def test_rejects_incomplete_connectors(self):
+        root = self.fixture()
+        notices, worker = root / 'build/connector-NOTICES.txt', root / 'build/wblood-connector'
+        notices.write_text('')
+        self.rejected(root, 'connector-NOTICES.txt is empty')
+        notices.unlink()
+        self.rejected(root, 'missing build/connector-NOTICES.txt')
+        notices.write_text('mock')
+        source = root / 'build/connector-source.tar.gz'
+        whole = source.read_bytes()
+        source.write_bytes(whole[:-4])
+        self.rejected(root, 'connector-source.tar.gz is damaged')
+        source.unlink()
+        self.rejected(root, 'missing build/connector-source.tar.gz')
+        source.write_bytes(whole)
+        worker.write_text('not a program')
+        self.rejected(root, 'wblood-connector is not an arm64 executable')
+        worker.unlink()
+        worker.symlink_to(root / 'build/wblood-wacli')
+        self.rejected(root, 'missing build/wblood-connector')
 
     def test_rejects_unsafe_seeds(self):
         root = self.fixture()
@@ -362,6 +405,7 @@ class Launch(Case):
         self.assertEqual(r['voice'], str(self.app / 'Contents/Resources/voice.wav'))
         self.assertEqual((r['variant'], r['theme'], r['fds'], r['umask']), ('3', 'dark', 0, 0o022))
         self.assertTrue(r['offline'])
+        self.assertIsNone(r['connector'], 'a launch with its own archive gets no connector')
         self.assertRegex(self.events()[0], r'^start \d+ offline=1 wblood_env=0 fds=2$')
         self.assertTrue(self.ask(self.agent)['agent'])
         self.assertEqual(run('/bin/ps', '-o', 'ppid=', '-p', self.supervisor()).stdout.strip(), '1')
@@ -425,22 +469,119 @@ class Launch(Case):
         self.assertEqual(bodies(self.data / 'whatsblood.sqlite'), ['seed'])
         self.quit(p)
 
-    def test_default_locations(self):
-        folder = Path('/tmp/wblood-demo-%d' % os.getuid())
-        if folder.exists() and any(folder.iterdir()):
-            self.skipTest('the default socket folder is in use')
-        existed = folder.exists()
-        (self.tmp / 'Library/Application Support').mkdir(parents=True)
-        self.data = self.tmp / 'Library/Application Support/WhatsBlood Offline'
+    def use_default_locations(self, home=None):
+        folder = Path(HOLDER) / 'default'
+        self.home = home or self.tmp
+        (self.home / 'Library/Application Support').mkdir(parents=True)
+        self.data = self.home / 'Library/Application Support/WhatsBlood Offline'
         self.sock = folder / 'ipc'
         self.agent, self.lock = folder / 'ipc.agent', folder / 'ipc.lock'
+        return folder
+
+    def test_default_locations(self):
+        folder = self.use_default_locations()
         p = self.open(HOME=str(self.tmp), WBLOOD_DATA_HOME=None, WBLOOD_SOCKET=None)
         self.assertEqual(p.report['socket'], str(folder / 'ipc'))
         self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
         self.assertEqual(bodies(self.data / 'whatsblood.sqlite'), ['seed'])
         self.quit(p)
-        if not existed:
-            folder.rmdir()
+
+    def own_home(self):
+        """The home that the fixture's launcher takes for the user's own. See move_defaults()."""
+        home = Path(HOLDER) / 'home'
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        return home
+
+    def connectors(self):
+        return run('/usr/bin/pgrep', '-f', self.tmp / 'WhatsBlood.app/Contents/Helpers/wblood-connector').stdout.split()
+
+    def ordinary(self, *args, **extra):
+        """A launch with no settings at all, the way Finder starts it, but with this test's HOME."""
+        report = Path(str(self.sock) + '.report')
+        report.unlink(missing_ok=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('WBLOOD_')}
+        env = {k: v for k, v in {**env, 'HOME': str(self.home), **extra}.items() if v is not None}
+        p = subprocess.Popen([str(self.app / 'Contents/MacOS/WhatsBlood'), *args], env=env, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p.probe = report
+        self.started.append(p)
+        return p
+
+    def ordinary_window(self, *args, **extra):
+        p = self.ordinary(*args, **extra)
+        until(lambda: p.probe.exists() or p.poll() is not None, what='the UI')
+        self.assertTrue(p.probe.exists(), p.poll() is not None and p.stderr.read())
+        return p, json.loads(p.probe.read_text())
+
+    def test_connector_belongs_to_one_ordinary_window(self):
+        self.use_default_locations(self.own_home())
+        self.app = self.tmp / 'WhatsBlood.app'
+        shutil.copytree(BASE / 'build/WhatsBlood.app', self.app)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            p, report = self.ordinary_window(WBLOOD_UI_LINK='5:1', SECRET='leak')
+            worker = report['connector']
+            self.assertEqual((report['pid'], report['fds'], report['offline']), (p.pid, 1, True))
+            self.assertEqual((worker['fds'], worker['blocked'], worker['ignored'], worker['umask']), (0, 0, 0, 0o077))
+            self.assertEqual((worker['parent'], worker['leader'], worker['quiet'], worker['cwd']), (1, True, True, '/'))
+            self.assertFalse(worker['offline'], 'only the connector keeps network access')
+            self.assertEqual({e.split('=')[0] for e in worker['env'].split('|')} - {'__CF_USER_TEXT_ENCODING'},
+                             {'HOME', 'TMPDIR', 'PATH', 'LANG'})
+            self.assertIn('HOME=%s|' % self.home, worker['env'])
+            self.assertRegex(self.events()[-1], r'offline=1 wblood_env=0 fds=2$')
+            self.assertEqual(self.connectors(), [str(worker['pid'])])
+            # A refused launch leaves no worker, and an attached window or a command never gets one.
+            refused = self.ordinary()
+            self.assertIn('already running', refused.communicate(timeout=30)[1])
+            attached, view = self.ordinary_window('--attach')
+            self.assertEqual((view['connector'], view['fds']), (None, 0))
+            attached.terminate()
+            attached.communicate()
+            command = self.ordinary('--once', 'status')
+            self.assertEqual(json.loads(command.communicate(timeout=15)[0].split('\n')[1])['fds'], 0)
+            until(lambda: self.connectors() == [str(worker['pid'])], what='one connector')
+            self.quit(p, sig)
+            until(lambda: not self.connectors(), what='the connector to stop')
+        for args, extra in ((('--headless',), {}), (('argument',), {}), ((), {'WBLOOD_OPEN_CHAT': '3'})):
+            if args == ('--headless',):
+                p = self.ordinary(*args)
+                self.assertTrue(p.stdout.readline().startswith('ready '))
+            else:
+                p, report = self.ordinary_window(*args, **extra)
+                self.assertEqual((report['connector'], report['fds']), (None, 0))
+            self.assertEqual(self.connectors(), [])
+            self.quit(p)
+
+    def test_connector_needs_the_users_own_home(self):
+        """The samples follow HOME anywhere. An account is only ever looked for in the user's own home."""
+        own = self.own_home()
+        self.app = self.tmp / 'WhatsBlood.app'
+        shutil.copytree(BASE / 'build/WhatsBlood.app', self.app)
+        (self.tmp / 'link').symlink_to(own)
+        self.use_default_locations(own)
+        for given, wanted in ((None, True), (str(own), True), ('', False), (str(self.tmp / 'link'), False)):
+            with self.subTest(HOME=given):
+                p, report = self.ordinary_window(HOME=given)
+                worker = report['connector']
+                self.assertEqual((worker is not None, report['fds'], len(self.connectors())), (wanted, wanted, wanted))
+                if wanted:
+                    self.assertIn('HOME=%s|' % own, worker['env'])
+                self.assertEqual(bodies(self.data / 'whatsblood.sqlite'), ['seed'])
+                self.quit(p)
+                until(lambda: not self.connectors(), what='the connector to stop')
+        self.use_default_locations(self.tmp)
+        p, report = self.ordinary_window()
+        self.assertEqual((report['connector'], report['fds'], self.connectors()), (None, 0, []))
+        self.assertEqual(bodies(self.data / 'whatsblood.sqlite'), ['seed'], 'the samples still follow HOME')
+        self.quit(p)
+
+    def test_window_opens_without_its_connector(self):
+        self.use_default_locations(self.own_home())
+        self.app = self.tmp / 'WhatsBlood.app'
+        shutil.copytree(BASE / 'build/WhatsBlood.app', self.app)
+        (self.app / 'Contents/Helpers/wblood-connector').unlink()
+        p, report = self.ordinary_window()
+        self.assertEqual((report['connector'], report['fds'], report['offline']), (None, 0, True))
+        self.quit(p)
 
 
 class Supervision(Case):

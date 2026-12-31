@@ -17,7 +17,8 @@ pub fn landscape_msl() -> str {
 }
 
 /// Slots on the quad: fill is scene + 8 * dark + 16 * second, tilt, heave; second_ink is part of a
-/// second, chop, tour. The sway is -1 to 1 and at rest it is 0, which draws the backdrop exactly as it is without a window to move.
+/// second, chop, phone; border.x is 1 + loading; radii.x is failure. The sway is -1 to 1 and at
+/// rest it is 0, which draws the backdrop exactly as it is without a window to move.
 priv const LANDSCAPE_BODY: str = r#"
 static inline float3 wb_dye(uint h) {
     return float3(float((h >> 16u) & 255u), float((h >> 8u) & 255u), float(h & 255u)) / 255.0f;
@@ -33,8 +34,8 @@ static inline float wb_hash(float2 p) {
     return fract((q.x + q.y) * q.z);
 }
 
-// Height of one ridge. tour is 0 on the welcome and 1 on the tour.
-static inline float wb_crest(int n, float x, float k, float t, float tour, float3 sway) {
+// Height of one ridge. stage is phone, loading, failure.
+static inline float wb_crest(int n, float x, float k, float t, float3 stage, float3 sway) {
     float side = x * x;
     float ax = abs(x);
     float base = 0.85f + 0.041f * k;
@@ -57,18 +58,22 @@ static inline float wb_crest(int n, float x, float k, float t, float tour, float
     }
     // Folded ground leans with the window. Peaks stand still.
     if (n != 3) e -= (0.055f * sway.x * x + 0.020f * sway.y * cos(3.1f * x) + 0.008f * sway.z * sin(8.0f * x + phase)) * (0.6f + 0.1f * k);
-    // Tour: the floor drops away and both flanks climb, layer over layer.
+    // Phone: the floor drops away and both flanks climb, layer over layer.
     float relief = e - (base - bowl * side);
     float climb = smoothstep(0.34f, 1.12f, ax);
     float valley = 0.955f + 0.017f * k - (0.77f - 0.050f * k) * climb + relief * (0.22f + 0.30f * climb);
-    e = mix(e, valley, tour);
-    return e;
+    // Loading eases the walls back, leaving room for the arcs.
+    valley += stage.y * (0.13f - 0.012f * k) * climb;
+    e = mix(e, valley, stage.x);
+    // Failure: one long, low, quiet horizon.
+    float calm = 0.835f + 0.024f * k + 0.016f * sin(2.6f * x + phase + 0.5f * sin(t)) - 0.035f * side + 0.16f * relief;
+    return mix(e, calm, stage.z);
 }
 
 struct WbWater { float3 ink; float left; float gap; };
 
 // Surface of one sheet of water: 0 is the far waterline, 1 the near one, 2 and 3 swells inside.
-static inline float wb_tide(float x, float k, float t, float tour, float3 sway) {
+static inline float wb_tide(float x, float k, float t, float3 stage, float3 sway) {
     float side = x * x;
     float ax = abs(x);
     // The far waterline follows the near one, so the surface between them never folds over.
@@ -78,19 +83,23 @@ static inline float wb_tide(float x, float k, float t, float tour, float3 sway) 
         + 0.006f * sin(11.0f * x + 2.1f * m - 2.0f * t) + 0.0028f * sin(23.0f * x - m + 3.0f * t);
     float e = 0.802f + 0.062f * m - (0.350f - 0.045f * m) * side * (1.0f - 0.22f * side) + swell * (0.50f + 0.80f * ax)
         + 0.080f * x * sin(2.4f * m + 0.7f) - 0.026f * wall;
-    // Tour: the water parts and stands along both sides.
+    // Phone: the water parts and stands along both sides.
     float climb = smoothstep(0.36f, 1.10f, ax);
     float parted = 0.975f + 0.020f * m - (0.86f - 0.125f * m) * climb + swell * (0.30f + 0.90f * climb) - 0.026f * wall;
-    e = mix(e, parted, tour);
+    parted += stage.y * (0.13f - 0.02f * m) * climb;
+    e = mix(e, parted, stage.x);
+    // Failure: it settles low and nearly flat.
+    float calm = 0.835f + 0.046f * m + 0.42f * swell - 0.035f * side - 0.016f * wall;
+    e = mix(e, calm, stage.z);
     // The sway: a slope that piles up on the glass, a standing wave, and a restless chop.
-    float reach = (0.76f + 0.10f * m) * (1.0f - 0.35f * tour);
+    float reach = (0.76f + 0.10f * m) * (1.0f - 0.35f * stage.x);
     float lean = 0.150f * sin(1.25f * x) + 0.018f * sin(4.4f * x + 0.9f * m);
     float stand = 0.010f + (0.022f + 0.026f * ax) * cos(3.0f * x + 0.35f * m);
     float chop = 0.018f * sin(7.3f * x + 1.7f * m + t) + 0.011f * sin(12.7f * x - 2.3f * m) + 0.006f * sin(23.0f * x + m - 2.0f * t);
     e -= reach * (sway.x * lean + sway.y * stand + sway.z * chop);
     if (k < 0.5f) {
         float open = 0.034f + 0.062f * side + 0.010f * sin(3.1f * x + 0.6f - t) + 0.005f * sin(8.3f * x + 2.0f * t);
-        e -= open * (1.0f - 0.30f * tour) * (1.0f + 0.35f * sway.y + 0.20f * sway.x * x);
+        e -= open * (1.0f - 0.30f * stage.x) * (1.0f - 0.45f * stage.z) * (1.0f + 0.35f * sway.y + 0.20f * sway.x * x);
     }
     return e;
 }
@@ -123,11 +132,11 @@ static inline float wb_net(float2 p, float t) {
 // A pool seen from just above its waterline: a lit surface, then thick clear liquid behind glass.
 // Nearest sheet first, and each one bends what stands behind it.
 static inline WbWater wb_water(int n, float2 pt, float2 from, float2 size, float x, float y, float t, float point, float room,
-                               bool dark, float tour, float3 sway, float3 air, float3 glow, float3 ridge, float3 deep) {
+                               bool dark, float3 stage, float3 sway, float3 air, float3 glow, float3 ridge, float3 deep) {
     WbWater w;
     w.ink = float3(0.0f);
     w.left = 1.0f;
-    w.gap = y - wb_tide(x, 0.0f, t, tour, sway) - room;
+    w.gap = y - wb_tide(x, 0.0f, t, stage, sway) - room;
     float thick = n == 5 ? 1.0f : 0.0f;
     float wide = size.x / max(size.y, 1.0f);
     float2 bent = float2(0.0f);
@@ -136,8 +145,8 @@ static inline WbWater wb_water(int n, float2 pt, float2 from, float2 size, float
     for (int i = 3; i >= 1; i--) {
         float k = float(i);
         float sx = x + bent.x;
-        float top = wb_tide(sx, k, t, tour, sway);
-        float rise = (wb_tide(sx + 0.004f, k, t, tour, sway) - wb_tide(sx - 0.004f, k, t, tour, sway)) / 0.008f * 2.0f / wide;
+        float top = wb_tide(sx, k, t, stage, sway);
+        float rise = (wb_tide(sx + 0.004f, k, t, stage, sway) - wb_tide(sx - 0.004f, k, t, stage, sway)) / 0.008f * 2.0f / wide;
         // Distance to the surface in points, measured across it.
         float upright = 1.0f / sqrt(1.0f + rise * rise);
         float d = y + bent.y - top - room;
@@ -204,6 +213,7 @@ static inline WbWater wb_water(int n, float2 pt, float2 from, float2 size, float
         c = mix(c, mix(glow, white, 0.5f), show * shell * saturate(0.10f + 0.65f * ring * ring * ring + spark));
 
         c = mix(c, deep, shade * (dark ? 1.0f : 0.75f));
+        c = mix(c, mix(air, glow, 0.35f), stage.z * (0.20f - 0.03f * k));
         float solid = cover * mix(0.66f + 0.16f * thick, 0.98f, saturate(far / 150.0f + (i == 1 ? 0.30f : 0.0f)));
         w.ink += w.left * solid * c;
         w.left *= 1.0f - solid;
@@ -215,10 +225,10 @@ static inline WbWater wb_water(int n, float2 pt, float2 from, float2 size, float
 
     // The surface itself, foreshortened between the two waterlines.
     float sx = x + bent.x;
-    float back = wb_tide(sx, 0.0f, t, tour, sway);
-    float front = wb_tide(sx, 1.0f, t, tour, sway);
+    float back = wb_tide(sx, 0.0f, t, stage, sway);
+    float front = wb_tide(sx, 1.0f, t, stage, sway);
     float d = y + bent.y - back - room;
-    float slant = (wb_tide(sx + 0.004f, 0.0f, t, tour, sway) - back) / 0.004f * 2.0f / wide;
+    float slant = (wb_tide(sx + 0.004f, 0.0f, t, stage, sway) - back) / 0.004f * 2.0f / wide;
     float far = d * size.y / sqrt(1.0f + slant * slant);
     float cover = saturate(far / point + 0.5f);
     if (cover > 0.0f) {
@@ -240,13 +250,14 @@ static inline WbWater wb_water(int n, float2 pt, float2 from, float2 size, float
         float rim = saturate(1.7f - far);
         float glint = 0.5f + 0.5f * cos(3.0f * x + t + 2.0f * sway.x);
         c = mix(c, mix(glow, white, 0.7f * glint * glint), rim * 0.85f);
+        c = mix(c, mix(air, glow, 0.35f), 0.22f * stage.z);
         w.ink += w.left * cover * c;
         w.left *= 1.0f - cover;
     }
     return w;
 }
 
-static inline float3 wb_sky(int n, float2 uv, float x, float e0, float t, float tour,
+static inline float3 wb_sky(int n, float2 uv, float x, float e0, float t, float3 stage,
                             float3 sky, float3 air, float3 glow, float3 ridge) {
     float y = uv.y;
     float side = x * x;
@@ -255,8 +266,8 @@ static inline float3 wb_sky(int n, float2 uv, float x, float e0, float t, float 
     float breath = 1.0f + 0.10f * sin(t);
     float3 ink = mix(sky, air, saturate(1.12f - 3.0f * (y - 0.48f) * (y - 0.48f) - 0.68f * side));
     if (n == 2) {
-        // The sun sits low on the tour, clear of the words.
-        float2 at = float2(0.675f + 0.09f * tour, 0.578f + 0.012f * sin(t) - 0.17f * tour);
+        // The sun sits low on the phone pages, clear of the words.
+        float2 at = float2(0.675f + 0.09f * stage.x, 0.578f + 0.012f * sin(t) - 0.17f * stage.x * (1.0f - stage.z) + 0.10f * stage.z);
         float haze = 0.0011f * sin(y * 95.0f - 3.0f * t) * smoothstep(at.y - 0.02f, at.y + 0.09f, y);
         float2 p = float2((x - at.x + haze) * 0.75f, y - at.y);
         float sun = dot(p, p);
@@ -270,7 +281,7 @@ static inline float3 wb_sky(int n, float2 uv, float x, float e0, float t, float 
         float fine = 0.5f + 0.5f * sin(97.0f * x + 4.0f * sin(5.0f * x + t) + 3.0f * t);
         float shape = (0.30f + 0.70f * fold) * (0.62f + 0.38f * ray) * (0.84f + 0.16f * fine);
         float open = smoothstep(0.16f, 0.85f, ax);
-        float rise = max(0.94f - 0.40f * ax - 0.24f * smoothstep(0.34f, 1.12f, ax) * tour - y, 0.0f);
+        float rise = max(0.94f - 0.40f * ax - 0.24f * smoothstep(0.34f, 1.12f, ax) * stage.x - y, 0.0f);
         float low = exp(-rise / (0.07f + 0.17f * fold + 0.05f * ray)) * shape * open;
         float line = 0.33f + 0.07f * sin(3.0f * x + t) + 0.025f * sin(8.0f * x - t);
         float up = line - y;
@@ -304,7 +315,7 @@ static inline float3 wb_sky(int n, float2 uv, float x, float e0, float t, float 
     float aura = saturate(1.0f - depth * 6.5f) * (0.12f + 0.64f * side) * breath;
     if (n == 3) aura *= 0.35f;
     // The window bar stays legible above the raised flanks.
-    aura *= mix(1.0f, smoothstep(0.03f, 0.22f, y), tour);
+    aura *= mix(1.0f, smoothstep(0.03f, 0.22f, y), stage.x);
     return mix(ink, n == 5 ? mix(glow, ridge, 0.62f) : glow, saturate(aura));
 }
 
@@ -316,8 +327,8 @@ fragment QuadFOut wb_landscape(QuadVOut in [[stage_in]], device const QuadInst *
     bool dark = (code / 8) % 2 == 1;
     float t = (float(code / 16) + float(q.second_ink.r)) * 0.2617993878f;
     float3 sway = clamp(float3(float(q.fill.g), float(q.fill.b), float(q.second_ink.g)), float3(-1.0f), float3(1.0f));
-    float tour = saturate(float(q.second_ink.b));
-    float strength = 1.0f - tour * (dark ? wb_fade.y : wb_fade.x);
+    float3 stage = saturate(float3(float(q.second_ink.b), float(q.border.x) - 1.0f, float(q.radii.x)));
+    float strength = 1.0f - stage.x * (dark ? wb_fade.y : wb_fade.x);
 
     int at = (dark ? 25 : 0) + (n - 1) * 5;
     float3 sky = wb_dye(wb_inks[at]);
@@ -325,6 +336,9 @@ fragment QuadFOut wb_landscape(QuadVOut in [[stage_in]], device const QuadInst *
     float3 glow = wb_dye(wb_inks[at + 2]);
     float3 ridge = wb_dye(wb_inks[at + 3]);
     float3 deep = wb_dye(wb_inks[at + 4]);
+    // Failure warms the light without borrowing an alarm red.
+    float3 ember = n == 1 ? float3(1.0f, 0.81f, 0.50f) : (n == 2 || n == 5 ? float3(1.0f, 0.74f, 0.45f) : float3(1.0f, 0.71f, 0.63f));
+    glow = mix(glow, ember, 0.85f * stage.z);
 
     float x = uv.x * 2.0f - 1.0f;
     float y = uv.y;
@@ -333,13 +347,13 @@ fragment QuadFOut wb_landscape(QuadVOut in [[stage_in]], device const QuadInst *
     float point = max(fwidth(in.pt.y), 1e-4f);
 
     // Short windows bring the last link down to the folds, so the valley floor makes room.
-    float room = 0.075f * (1.0f - smoothstep(520.0f, 660.0f, q.rect.w)) * (1.0f - smoothstep(0.30f, 0.80f, ax)) * (1.0f - tour);
+    float room = 0.075f * (1.0f - smoothstep(520.0f, 660.0f, q.rect.w)) * (1.0f - smoothstep(0.30f, 0.80f, ax)) * (1.0f - stage.x);
 
     float3 ink = float3(0.0f);
     float left = 1.0f;
     float gap = 0.0f;
     if (n == 1 || n == 5) {
-        WbWater water = wb_water(n, in.pt, q.rect.xy, q.rect.zw, x, y, t, point, room, dark, tour, sway, air, glow, ridge, deep);
+        WbWater water = wb_water(n, in.pt, q.rect.xy, q.rect.zw, x, y, t, point, room, dark, stage, sway, air, glow, ridge, deep);
         ink = water.ink;
         left = water.left;
         gap = water.gap;
@@ -348,7 +362,7 @@ fragment QuadFOut wb_landscape(QuadVOut in [[stage_in]], device const QuadInst *
         float drop[8];
         float slope[8];
         for (int i = 0; i < 8; i++) {
-            float d = y - wb_crest(n, x, float(i), t, tour, sway) - room;
+            float d = y - wb_crest(n, x, float(i), t, stage, sway) - room;
             drop[i] = d;
             slope[i] = max(length(float2(dfdx(d), dfdy(d))), 1e-6f);
         }
@@ -391,9 +405,11 @@ fragment QuadFOut wb_landscape(QuadVOut in [[stage_in]], device const QuadInst *
                 c = mix(c, glow, rim * (0.48f + 0.40f * glint));
                 c = mix(c, float3(1.0f), 0.45f * rim * glint);
             }
-            // Lit crests: a glint blooms into its fold, and the tour carves every edge.
+            // Lit crests: a glint blooms into its fold, and the phone pages carve every edge.
             c = mix(c, glow, 0.30f * glint * exp(-far / 9.0f));
-            c = mix(c, glow, tour * 0.34f * exp(-far / 16.0f) * smoothstep(0.35f, 0.9f, ax));
+            c = mix(c, glow, stage.x * (1.0f - stage.z) * 0.34f * exp(-far / 16.0f) * smoothstep(0.35f, 0.9f, ax));
+            // Failure lifts the shadows into haze.
+            c = mix(c, mix(air, glow, 0.35f), stage.z * (0.22f - 0.12f * k));
             ink += left * cover * c;
             left *= 1.0f - cover;
             if (left < 0.004f) break;
@@ -402,13 +418,35 @@ fragment QuadFOut wb_landscape(QuadVOut in [[stage_in]], device const QuadInst *
     }
     float ground = 1.0f - left;
     if (left > 0.0f) {
-        float3 c = wb_sky(n, uv, x, y - gap, t, tour, sky, air, glow, ridge);
+        float3 c = wb_sky(n, uv, x, y - gap, t, stage, sky, air, glow, ridge);
+        c = mix(c, glow, stage.z * (dark ? 0.34f : 0.55f) * exp(-abs(gap) * 7.0f));
         ink += left * c;
     }
 
-    // The tour rests behind the words but keeps its full colour along the edges.
-    float edge = max(smoothstep(0.44f, 0.80f, ax), ground);
-    float hold = mix(strength, max(strength, 0.94f), tour * edge);
+    // Loading: three arcs join the flanks beneath the words, each carrying a slow pulse.
+    float carry = 0.0f;
+    if (stage.y > 0.001f) {
+        for (int j = 0; j < 3; j++) {
+            float o = float(j);
+            float s = j == 1 ? -x : x;
+            float curve = 0.800f + 0.045f * o - (0.50f + 0.07f * o) * pow(ax, 2.3f) + 0.008f * sin(t + o * 2.1f + 2.0f * x);
+            float lean = (0.50f + 0.07f * o) * 2.3f * pow(ax, 1.3f) * 2.0f * q.rect.w / max(q.rect.z, 1.0f);
+            float span = abs(y - curve) * q.rect.w / sqrt(1.0f + lean * lean);
+            float head = -1.2f + 4.4f * fract(t * 0.9549296586f + o / 3.0f);
+            float trail = head - s;
+            float pulse = trail > 0.0f ? exp(-trail * 2.3f) : exp(trail * 60.0f);
+            float wire = saturate(1.9f - span);
+            carry += wire * (0.40f + 0.60f * pulse) + 0.55f * pulse * exp(-span / 7.0f);
+        }
+        carry = saturate(carry * stage.y);
+        float3 lamp = dark ? mix(glow, float3(1.0f), 0.30f) : mix(ridge, deep, 0.12f);
+        ink = mix(ink, lamp, carry);
+    }
+
+    // Later pages rest behind the words but keep their full colour along the edges.
+    float edge = max(smoothstep(0.44f, 0.80f, ax), max(ground, 0.85f * stage.z * smoothstep(0.64f, 0.84f, y)));
+    float hold = mix(strength, max(strength, 0.94f), stage.x * edge);
+    hold = max(hold, carry * 0.92f);
     float3 color = mix(wb_linear(air), wb_linear(saturate(ink)), hold);
     // A fixed grain, sized to the display curve, keeps the long ramps from banding.
     float noise = (wb_hash(floor(in.pos.xy)) - 0.5f) * 2.4f / 255.0f;

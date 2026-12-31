@@ -1,0 +1,129 @@
+/// Names with no ink: whole in what the Mac gets, and never a reason to miss words that are cut off.
+/// Made-up chats only.
+namespace desktop
+
+/// What the Mac probe asks of every state, less the padding rule it leaves out too.
+priv fn odd_layout(s: Inbox, w: ui.Scene<Msg>) -> Vec<str> {
+    let theme = if s.look.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let found = ui.lint_layout(w, ui.LayoutLintConfig { theme, viewport: ui.Rect { x: 0.0, y: 0.0, w: s.w, h: s.h } })
+    found.retain { f => !(f.rule is .PillPadAsymmetry) }
+    [f.detail.clone() for f in found]
+}
+
+/// The texts in the scene with nothing to see, by node.
+priv fn inkless(w: ui.Scene<Msg>) -> Vec<u64> {
+    let d = w.slab.v.decl
+    let out: Vec<u64> = []
+    for i in 0..d.len() {
+        if d.kind[i] is ui.engine.Kind.Text && d.text_len[i] > 0 && d.styles[d.style[i].to_u64()].color is .Some(c) && c.a == 0.0 { out.push(i) }
+    }
+    out
+}
+
+/// Every name without ink is whole in what the Mac calls the button around it, and nothing else goes
+/// unmeasured. How many there are.
+priv fn names_hold(w: ui.Scene<Msg>) -> u64 {
+    let d = w.slab.v.decl
+    let all = voice_tree(w)
+    let unseen = inkless(w)
+    for i in 0..d.len() { if d.styles[d.style[i].to_u64()].skip_text_measure { assert unseen.contains(i) } }
+    for i in unseen {
+        assert d.styles[d.style[i].to_u64()].skip_text_measure
+        let words = voice_drawn(w, d.id[i])
+        let up = d.parent[i]
+        while up != ui.NO_NODE && d.msg[up.to_u64()] is .None { up = d.parent[up.to_u64()] }
+        assert up != ui.NO_NODE
+        // `voice_name` answers only for a button.
+        let said = voice_name(all, d.id[up.to_u64()])
+        assert said == words || said.starts_with("$words ")
+    }
+    unseen.len()
+}
+
+priv const UNSEEN_SCENES: u64 = 13
+
+priv fn unseen_scene(n: u64, dark: bool, pt: bool, big: bool) -> Inbox {
+    let (width, height) = if big { (1180.0f32, 760.0f32) } else { (820.0f32, 520.0f32) }
+    if n == 0 || n == 1 || n == 2 || n == 3 || n == 4 {
+        let s = if n == 4 { held_mic() } else { at_home() }
+        s.look = look_of(1, dark)
+        s.rail = look_of(1, dark)
+        s.w = width
+        s.h = height
+        s.pt = pt
+        if n == 1 { s.act(.FindAnywhere) }
+        if n == 2 { s.act(action("settings")) }
+        if n == 3 { s.act(.Menu { name: "poll", chat: 1, id: 0 }) }
+        if n == 4 { s.media.take.held = false }
+        return s
+    }
+    if n == 5 { return paged(width, height, dark, pt) }
+    if n == 6 || n == 7 {
+        let s = paged_back(width, height, dark, pt)
+        if n == 7 { live_do(mut s, "liveOlder") }
+        return s
+    }
+    let s = live_shown(width, height, dark, pt, n == 8)
+    if n == 9 { s.live.stuck = .Logout; live_do(mut s, "liveReply:m11") }
+    if n == 10 { s.act(.FindAnywhere); live_do(mut s, "liveRefresh") }
+    if n == 11 { s.live_edit("Hello") }
+    if n == 12 { voice_sends(mut s, ANA, true, " and more") }
+    s
+}
+
+test "a name without ink is no words cut off, and is whole on a real button" {
+    let odd: Vec<str> = []
+    let seen: u64 = 0
+    for n in 0..UNSEEN_SCENES { for dark in [false, true] { for pt in [false, true] { for big in [false, true] {
+        let s = unseen_scene(n, dark, pt, big)
+        let w = ui.Scene.new<Msg>(s.w, s.h)
+        let sh = ui.FakeShell {}
+        live_draw(mut s, mut w, mut sh)
+        for f in odd_layout(s, w) { odd.push("scene $n, dark $dark, pt $pt, big $big: $f") }
+        seen += names_hold(w)
+    } } } }
+    assert std.text.join(odd, "\n") == ""
+    assert seen > 2000
+}
+
+priv struct Tight { words: str }
+
+/// The same words in the same room: named without ink, then drawn four ways.
+priv fn tight_draw(t: Tight, mut v: ui.View<Msg>) {
+    let l = look_of(1, false)
+    let room = ui.Sizing.Fixed { pt: 28.0 }
+    let inked = ui.Style { font: stamp_font(), color: paint(l.ink) }
+    v.col("root", ui.Box { gap: 4.0 }) { mut v =>
+        for size in [18.0f32, 20.0, 26.0, 28.0, 36.0] { disc(mut v, l, "disc${size.to_i64()}", "xmark", t.words, .Grey, size, .Escape) }
+        live_still_disc(mut v, l, "still", "clock", t.words)
+        live_page_disc(mut v, l, "page", "chevron.up", t.words, true, .Escape)
+        live_page_disc(mut v, l, "end", "chevron.up", t.words, false, .Escape)
+        v.text_box("seen", t.words, room, .Fixed { pt: 12.0 }, v.style(inked))
+        v.text_box("faint", t.words, room, .Fixed { pt: 12.0 }, v.style(ui.Style { color: wash(l.ink, 0.1), ..inked }))
+        v.button_box("button", t.words, room, room, v.style(inked), .Escape)
+        v.stack("inside", ui.Box { w: room, h: room }) { mut v => v.text_box("name", t.words, room, .Fixed { pt: 12.0 }, v.style(inked)) }
+        v.on_click(.Escape)
+    }
+}
+
+test "words with ink in the same room are still caught, and every round button says all of its name" {
+    for words in ["Tentar atualizar a lista de conversas de novo", "Refresh the list of chats once more"] {
+        let t = Tight { words: words.clone() }
+        let w = ui.Scene.new<Msg>(400.0, 700.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(t, mut sh, ui.OutlineText {}, tight_draw)
+        let root = ui.key("root")
+        let caught: Vec<ui.Id> = []
+        for f in ui.lint_layout(w, ui.LayoutLintConfig { theme: .Light }) {
+            if f.rule is .ContentOverflow { caught.push(w.slab.v.decl.id[f.node.to_u64()]) }
+        }
+        assert caught == [root.child("seen"), root.child("faint"), root.child("button"), root.child("inside").child("name")]
+        let all = voice_tree(w)
+        for key in ["disc18", "disc20", "disc26", "disc28", "disc36", "still", "page", "end"] {
+            let id = root.child(key)
+            assert voice_name(all, id) == words && voice_inside(all, id) == [words.clone()]
+            let .Some(n) = w.a11y.node(id) else { assert false; return }
+            assert ((n.flags & ui.DISABLED) != 0) == (key == "still" || key == "end")
+        }
+    }
+}

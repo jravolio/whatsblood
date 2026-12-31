@@ -32,11 +32,12 @@ test "a window in the background pauses the backdrop and picks up where it was" 
 }
 
 test "the backdrop asks for no frames without motion, a shader or a page that shows it" {
-    for i in 0..3 {
+    for i in 0..4 {
         let q = drifting_setup()
         match i {
             0 => q.reduced = true
             1 => q.shader = .Missing
+            2 => q.page = .Live
             _ => q.page = .Sample
         }
         assert !q.drifting(true) && !q.drift(5000, true) && !q.drift(6000, true) && q.clock == 0
@@ -52,6 +53,10 @@ test "changing page, theme or scene keeps the backdrop's place in the loop" {
     s.act(.Menu { name:"landscape", chat:0, id:3 })
     s.act(action("tour"))
     s.act(.Escape)
+    s.act(action("pair"))
+    s.act(action("linkNew"))
+    s.act(.Escape)
+    s.act(.Escape)
     assert s.setup.page == .Welcome && s.setup.landscape == 3 && s.setup.clock == 7250
 }
 
@@ -66,11 +71,11 @@ test "the shader gets plain numbers with the seconds split for 16-bit floats" {
     assert a.fill.r == 380.0 && a.fill.g == 0.0 && a.fill.b == 0.0 && a.fill.a == 1.0
     assert a.border_w == 1.0 && a.radius == 0.0
     assert a.border_color.r == 0.5 && a.border_color.g == 0.0 && a.border_color.b == 0.0 && a.border_color.a == 1.0
-    p.page = .Tour
-    p.from = p.page.near()
+    p.page = .Phone
+    p.from = p.page.mood()
     let dark = p.backdrop(0, true, 10.0, 10.0)
     assert dark.border_color.b == 1.0 && dark.border_w == 1.0 && dark.radius == 0.0
-    assert about(strength(p.near(0), true), 0.26) && about(strength(p.near(0), false), 0.42)
+    assert about(p.mood(0).strength(true), 0.26) && about(p.mood(0).strength(false), 0.42)
     // The theme and scene never reach into the seconds, and the largest number is still exact.
     p.landscape = LANDSCAPES
     for clock in [0u64, 999, 1000, 23999] {
@@ -82,74 +87,81 @@ test "the shader gets plain numbers with the seconds split for 16-bit floats" {
     }
 }
 
-test "changing course halfway starts from what is on screen" {
-    let p = drifting_setup()
-    p.clock = 7250
-    p.go(.Tour, 1000)
-    let _ = p.follow(1000)
-    let turns: Vec<(SetupPage, u64)> = [(SetupPage.Welcome, 1100), (SetupPage.Tour, 1200), (SetupPage.Welcome, 1300)]
-    for (page, at) in turns {
-        let shown = p.near(at)
-        assert shown > 0.0 && shown < 1.0
-        p.go(page, at)
-        assert p.near(at) == shown
-        assert p.follow(at) && p.near(at) == shown && p.turning()
-    }
-    let _ = p.follow(1300 + TURN_MS)
-    assert p.near(1300 + TURN_MS) == 0.0 && p.clock == 7250
+test "the tour rests in the same closer view as the linking page" {
+    assert SetupPage.Tour.mood().same(SetupPage.Phone.mood()) && SetupPage.Tour.mood().same(Mood { near: 1.0 })
 }
 
 test "each step eases the backdrop to its page and stops there" {
     let p = drifting_setup()
-    p.go(.Tour, 1000)
+    p.go(.Phone, 1000)
     // A click can be handled long after the clock was last read. The motion starts at its first frame.
-    assert p.near(1400) == 0.0
-    assert p.follow(1400) && p.near(1400) == 0.0
+    assert p.mood(1400).near == 0.0
+    assert p.follow(1400) && p.mood(1400).near == 0.0
     let last: f32 = 0.0
     for i in 1..40 {
         let ms = 1400 + i * 16
         assert p.follow(ms)
-        let near = p.near(ms)
-        assert near > last && near <= 1.0
-        last = near
+        let m = p.mood(ms)
+        assert m.near > last && m.near <= 1.0 && m.loading == 0.0 && m.failed == 0.0
+        last = m.near
     }
-    assert p.follow(1400 + TURN_MS) && p.near(1400 + TURN_MS) == 1.0
-    assert !p.follow(1400 + TURN_MS + 16) && !p.turning()
+    assert p.follow(1400 + MOOD_MS) && p.mood(1400 + MOOD_MS).same(Mood { near: 1.0 })
+    assert !p.follow(1400 + MOOD_MS + 16) && !p.turning()
     p.go(.Welcome, 3000)
     let _ = p.follow(3000)
-    assert p.near(3200) < 1.0 && p.near(3200) > 0.0
-    let _ = p.follow(3000 + TURN_MS)
-    assert p.near(3000 + TURN_MS) == 0.0 && !p.turning()
+    assert p.mood(3200).near < 1.0 && p.mood(3200).near > 0.0
+    let _ = p.follow(3000 + MOOD_MS)
+    assert p.mood(3000 + MOOD_MS).same(Mood {}) && !p.turning()
+}
+
+test "changing course halfway starts from what is on screen" {
+    let p = drifting_setup()
+    p.clock = 7250
+    p.go(.Phone, 1000)
+    let _ = p.follow(1000)
+    let turns: Vec<(SetupPage, u64)> = [(SetupPage.Loading, 1100), (SetupPage.Failed, 1200), (SetupPage.Loading, 1300), (SetupPage.Phone, 1400), (SetupPage.Welcome, 1500), (SetupPage.Tour, 1600), (SetupPage.Welcome, 1700)]
+    for (page, at) in turns {
+        let shown = p.mood(at)
+        p.go(page, at)
+        assert p.mood(at).same(shown)
+        assert p.follow(at) && p.mood(at).same(shown)
+        assert p.turning()
+    }
+    let _ = p.follow(1700 + MOOD_MS)
+    assert p.mood(1700 + MOOD_MS).same(Mood {}) && p.clock == 7250
 }
 
 test "a page that opens over nothing is already in place" {
     let s = Inbox.new(look_of(1, false))
-    s.launch(Options {})
-    assert s.setup.near(0) == 0.0 && !s.setup.turning()
-    s.act(action("tour"))
+    s.launch(Options { snapshot:"out.png", scene:"setup-loading" })
+    assert s.setup.mood(0).same(Mood { near: 1.0, loading: 1.0 }) && !s.setup.turning()
+    s.begin_link("pair", "")
+    s.device_event(DeviceEvent { event:"online", gen:s.device.gen, managed:true })
+    assert s.setup.page == .Live && !s.setup.turning() && !s.setup.follow(50)
+    s.device_event(DeviceEvent { event:"error", code:"revoked", gen:s.device.gen })
+    assert s.setup.page == .Failed && s.setup.mood(0).same(Mood { near: 1.0, failed: 1.0 }) && !s.setup.turning()
     s.act(action("samples"))
-    assert !s.setup.turning() && !s.setup.follow(50)
     s.show_setup()
-    assert s.setup.page == .Welcome && s.setup.near(0) == 0.0 && !s.setup.turning()
+    assert s.setup.page == .Welcome && s.setup.mood(0).same(Mood {}) && !s.setup.turning()
 }
 
 test "reduced motion goes straight to each page" {
     let p = drifting_setup()
     p.reduced = true
-    for page in [SetupPage.Tour, SetupPage.Welcome] {
+    for page in [SetupPage.Tour, SetupPage.Phone, SetupPage.Loading, SetupPage.Failed, SetupPage.Welcome] {
         p.go(page, 1000)
-        assert p.near(1000) == page.near() && !p.turning() && !p.follow(1000)
+        assert p.mood(1000).same(page.mood()) && !p.turning() && !p.follow(1000)
     }
 }
 
 test "setup snapshots show each page's finished backdrop" {
-    let cases: Vec<(str, f32)> = [("setup-welcome", 0.0), ("setup-tour", 1.0)]
-    for (scene, near) in cases {
+    let cases: Vec<(str, f32, f32)> = [("setup-tour", 0.0, 0.0), ("setup-phone", 0.0, 0.0), ("setup-android", 0.0, 0.0), ("setup-loading", 1.0, 0.0), ("setup-failed", 0.0, 1.0)]
+    for (scene, loading, failed) in cases {
         let s = Inbox.new(look_of(1, false))
         s.setup.reduced = true
         s.launch(Options { snapshot:"out.png", scene:scene.clone() })
         let mark = s.setup.backdrop(0, false, 10.0, 10.0)
-        assert mark.border_color.b == near && mark.border_w == 1.0 && mark.radius == 0.0
+        assert mark.border_color.b == 1.0 && mark.border_w == 1.0 + loading && mark.radius == failed
     }
 }
 
@@ -166,7 +178,7 @@ test "only a setup snapshot takes the backdrop clock" {
     }
 }
 
-test "setup paints the shader over the whole window and leaves it out of the inbox" {
+test "setup paints the shader over the whole window and leaves it out of a linked account" {
     let s = Inbox.new(look_of(1, false))
     s.w = 820.0
     s.h = 520.0
@@ -177,7 +189,7 @@ test "setup paints the shader over the whole window and leaves it out of the inb
     let _ = w.step(s, mut sh, ui.OutlineText {})
     assert w.slab.v.decl.paints.is_empty()
     s.setup.shader = .Ready
-    for page in [SetupPage.Welcome, SetupPage.Tour] {
+    for page in [SetupPage.Welcome, SetupPage.Tour, SetupPage.Phone, SetupPage.Loading, SetupPage.QR, SetupPage.Failed] {
         s.setup.page = page
         w.invalidate()
         let _ = w.step(s, mut sh, ui.OutlineText {})
@@ -185,7 +197,7 @@ test "setup paints the shader over the whole window and leaves it out of the inb
         let mark = w.slab.v.decl.paints[0].mark
         assert mark.material == LANDSCAPE_SLOT && mark.at.w == 820.0 && mark.at.h == 520.0
     }
-    s.setup.page = .Sample
+    s.setup.page = .Live
     w.invalidate()
     let _ = w.step(s, mut sh, ui.OutlineText {})
     assert w.slab.v.decl.paints.is_empty()
