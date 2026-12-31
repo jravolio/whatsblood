@@ -31,6 +31,8 @@ A linked account has its own list and conversation. Attachments show only their 
   <img src="linked-light.png" width="100%" alt="A linked inbox in WhatsBlood on macOS with invented chats, a quoted reply and unread messages">
 </picture>
 
+[Watch a 19-second Mac recording](connect-wacli-folder-dark.webp) of opening a wacli folder, replying and getting an answer. It shows the real app window, kept hidden during the test, with the real connector worker and bundled helper. The test supplies the selected folder in place of the system panel and simulates the running sync. The account and chats are invented. Nothing contacted WhatsApp, so this doesn’t show a delivered message.
+
 ## Review a suggestion
 
 A proposed reply sits above your own text. The CLI can check its status while you decide what to do. [Light](draft-light.png) · [Dark](draft-dark.png)

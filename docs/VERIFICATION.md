@@ -39,6 +39,16 @@ These checks use invented accounts and never contact WhatsApp. The first build d
 
 `./scripts/local test` runs all of them on a Mac. The Linux `portable` target runs the first two. The [Verify workflow](../.github/workflows/verify.yml) runs `portable` on Linux. On macOS it runs `check`, the disk image build, `link-window`, `qa/desktop.py setup-smoke` and the packaging tests. This table says what each command exercises. It doesn't record a result.
 
+### Source builds on December 31, 2026
+
+| Where | Result |
+| --- | --- |
+| Linux x86_64 | `./scripts/local portable dist-linux` passed, including 21 helper tests and 41 with synthetic account folders. All 14 session tests passed from source and from the unpacked kit, and its checksum matched. Four speech tests that need a Mac were skipped. |
+| Go race detector on Linux | All 106 worker tests passed with IP sockets blocked, including two that use the real helper. |
+| macOS 27.3 on Apple silicon | The workflow's Mac commands passed, including 62 window tests with a scripted worker, five round trips with the real worker and helper, and 70 packaging tests. IP sockets were blocked in the window and round-trip tests. All 3,552 layout checks across 16 configurations also passed. Two add-on tests for file names that aren't UTF-8 were skipped because they don't apply to Macs. |
+
+The round trips supply the chosen folder and simulate the running sync, so the folder panel remains untested.
+
 Pairing with a phone, history from a real account, reconnecting to WhatsApp, delivery and unlinking remain unverified. The checks above cannot establish them. Neither can they show how WhatsApp treats an account that uses this client. See the [risks and limits](GUIDE.md#connect-whatsapp-on-mac). The release measurements below describe the offline sample.
 
 ## Personalization checks
